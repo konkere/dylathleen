@@ -90,3 +90,7 @@ appimage.info.source_page=Source page
 appimage.info.update_source=Update source
 appimage.info.update_channel=Update channel
 appimage.info.source_status=Update check status
+appimage.operation.resolving=Checking the AppImage source and releases…
+appimage.operation.verifying=Verifying the AppImage…
+appimage.operation.completed=AppImage operation completed.
+appimage.downgrade.versions=Installed version: {current}. Roll back to: {target}.

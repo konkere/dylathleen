@@ -90,3 +90,7 @@ appimage.info.source_page=Страница источника
 appimage.info.update_source=Источник обновлений
 appimage.info.update_channel=Канал обновлений
 appimage.info.source_status=Статус проверки обновлений
+appimage.operation.resolving=Проверка источника и релизов AppImage…
+appimage.operation.verifying=Проверка файла AppImage…
+appimage.operation.completed=Операция с AppImage завершена.
+appimage.downgrade.versions=Установленная версия: {current}. Версия для отката: {target}.

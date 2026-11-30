@@ -142,6 +142,40 @@ class SourcesTest(TestCase):
         with self.assertRaisesRegex(SourceError, 'size'):
             artifact.verify(path, expected)
 
+    def test_download_progress_reports_start_intermediate_and_end(self):
+        res = response()
+        res.iter_content.return_value = iter([b'abc', b'd', b'ef'])
+        item = Artifact('1', 'Demo.AppImage', 'https://example.org/demo', 6)
+        watcher = Mock(should_stop=Mock(return_value=False))
+        path = self.root / 'image'
+        with patch.object(artifact, 'request', return_value=self.context_for(res)), \
+                patch.object(artifact, 'monotonic', side_effect=[0, 2, 2.1, 2.2]):
+            artifact.download(path, item, watcher, 'Downloading Demo.AppImage')
+        self.assertEqual(b'abcdef', path.read_bytes())
+        self.assertEqual([
+            '(0.00%) Downloading Demo.AppImage (0 / 6 B)',
+            '(50.00%) Downloading Demo.AppImage (3 B / 6 B)',
+            '(100.00%) Downloading Demo.AppImage (6 B / 6 B)',
+        ], [call.args[0] for call in watcher.print.call_args_list])
+
+    def test_download_progress_without_size_and_interrupted(self):
+        def interrupted():
+            yield b'abc'
+            raise SourceError('ConnectionError')
+
+        res = response()
+        res.iter_content.return_value = interrupted()
+        item = Artifact('1', 'Demo.AppImage', 'https://example.org/demo')
+        watcher = Mock(should_stop=Mock(return_value=False))
+        path = self.root / 'image'
+        with patch.object(artifact, 'request', return_value=self.context_for(res)), \
+                patch.object(artifact, 'monotonic', side_effect=[0, 2]):
+            with self.assertRaisesRegex(SourceError, 'ConnectionError'):
+                artifact.download(path, item, watcher, 'Downloading Demo.AppImage')
+        self.assertEqual(['Downloading Demo.AppImage (0 / ?)', 'Downloading Demo.AppImage (3 B / ?)'],
+                         [call.args[0] for call in watcher.print.call_args_list])
+        watcher.change_progress.assert_not_called()
+
     def test_authorization_is_stripped_from_other_https_hosts(self):
         session = Mock()
         session.get.side_effect = [

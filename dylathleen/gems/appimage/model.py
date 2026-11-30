@@ -104,6 +104,9 @@ class AppImage(SoftwarePackage):
     def can_be_downgraded(self):
         return self.has_history() and bool(self.current_release.get('release_id'))
 
+    def requires_downgrade_confirmation(self):
+        return False  # The manager confirms after resolving the target release.
+
     def get_type(self):
         return 'AppImage'
 

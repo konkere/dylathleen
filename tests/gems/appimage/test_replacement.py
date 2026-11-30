@@ -64,12 +64,13 @@ class ReplacementTest(TestCase):
         context = Mock()
         context.i18n = defaultdict(lambda: '{}')
         context.i18n['appimage.upgrade.failed'] = '{apps}'
+        context.i18n['appimage.downgrade.versions'] = 'Installed: {current}. Target: {target}.'
         context.logger = Mock()
         context.is_internet_available.return_value = True
         self.manager = controller.AppImageManager(context)
         self.downloads = []
 
-        def download(path, artefact, watcher):
+        def download(path, artefact, watcher, label):
             self.downloads.append(artefact.url)
             path.write_bytes(self.source.read_bytes())
 
@@ -181,8 +182,16 @@ class ReplacementTest(TestCase):
     def test_downgrade_with_newer_release_available(self):
         self.prepare_candidate()
         self.assertTrue(self.downgrade())
+        self.watcher.request_confirmation.assert_called_once()
+        self.assertEqual('Installed: 1. Target: 0.9.', self.watcher.request_confirmation.call_args.kwargs['body'])
         self.assertEqual([self.older_asset.url], self.downloads)
         self.assert_updated('0.9')
+
+    def test_downgrade_declined_before_download(self):
+        self.watcher.request_confirmation.return_value = False
+        self.assertFalse(self.downgrade())
+        self.download.assert_not_called()
+        self.assert_original()
 
     def test_manual_update_preserves_source(self):
         self.prepare_candidate()
@@ -409,6 +418,8 @@ class ReplacementTest(TestCase):
         self.watcher.request_confirmation.return_value = False
         with patch.object(controller.artifact, 'probe_x86_64'):
             self.assertFalse(self.downgrade())
+        self.watcher.request_confirmation.assert_called_once()
+        self.assertIn('Installed: 1. Target: 0.9.', self.watcher.request_confirmation.call_args.kwargs['body'])
         self.download.assert_not_called()
         self.assert_original()
 

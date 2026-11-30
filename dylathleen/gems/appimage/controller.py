@@ -156,8 +156,10 @@ class AppImageManager(SoftwareManager, SettingsController):
                                   signature_url=signature_url)
         return result, (name.get_value() or '').strip()
 
-    def _choose_artifact(self, source, watcher, history=False, reselect=False, target=None, result=None):
+    def _choose_artifact(self, source, watcher, history=False, reselect=False, target=None, result=None,
+                         downgrade_from=None):
         if result is None:
+            watcher.print(self.i18n['appimage.operation.resolving'])
             result = self.resolvers.releases(source, online=self.context.is_internet_available(), history=history)
         if not result.fresh:
             raise SourceError(self._source_label(result.problem))
@@ -191,6 +193,8 @@ class AppImageManager(SoftwareManager, SettingsController):
         select = self._select('appimage.source.artifact', options)
         location = (f'https://github.com/{source.location}' if source.kind == 'github_releases' else source.location)
         body = f'{escape(location)}<br>{escape(self.i18n["appimage.source.review"])}'
+        if downgrade_from is not None:
+            body = f'{self._downgrade_summary(downgrade_from, release.tag)}<br>{body}'
         if not watcher.request_confirmation(title=self.i18n['appimage.source.review_title'], body=body,
                                             components=[FormComponent([select])], min_width=540):
             return None
@@ -484,24 +488,34 @@ class AppImageManager(SoftwareManager, SettingsController):
                 self._check_updates(pkg, internet_available)
         return SearchResult([pkg for pkg, _, _ in installed], [], len(installed))
 
+    def _downgrade_summary(self, current, target):
+        return escape(self.i18n['appimage.downgrade.versions'].format(current=current, target=target))
+
     def downgrade(self, pkg: AppImage, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         source = pkg.update_source
         if not tracking.same_origin(pkg.current_release, source):
             self._report_source_error(watcher, self._source_label('source_current_unknown'))
             return False
+        watcher.print(self.i18n['appimage.operation.resolving'])
         result = self.resolvers.releases(source, online=self.context.is_internet_available(), history=True)
         if not result.fresh:
             self._report_source_error(watcher, self._source_label(result.problem))
             return False
+        current_version = pkg.version or pkg.current_release.get('tag') or '?'
         found_current = False
         for release, assets in tracking.matching_releases(replace(source, asset_glob=None), result):
             if found_current:
                 compatible = matching_assets(release, source)
                 if len(compatible) == 1:
+                    if not watcher.request_confirmation(
+                            title=self.i18n['manage_window.apps_table.row.actions.downgrade'],
+                            body=self._downgrade_summary(current_version, release.tag)):
+                        return False
                     selected = source, release, compatible[0]
                 else:
                     try:
-                        selected = self._choose_artifact(source, watcher, reselect=True, target=release, result=result)
+                        selected = self._choose_artifact(source, watcher, reselect=True, target=release, result=result,
+                                                         downgrade_from=current_version)
                     except (SourceError, OSError, ValueError) as error:
                         self._report_source_error(watcher, error)
                         return False
@@ -572,6 +586,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                     contents[metadata] = data
                     replacement.publish(work, image, desktop, contents)
                 pkg.__dict__.update(vars(candidate))
+                watcher.print(self.i18n['appimage.operation.completed'])
                 return True
         except Exception as error:
             self.logger.exception('Could not replace %s', pkg.name)
@@ -588,16 +603,20 @@ class AppImageManager(SoftwareManager, SettingsController):
                 raise SourceError(self.i18n['appimage.custom_action.install_file.invalid_file'])
             shutil.copyfile(source, staged)
         elif candidate.selected_artifact:
-            artifact.download(staged, candidate.selected_artifact, watcher)
+            file_name = ' '.join(candidate.selected_artifact.name.split())
+            artifact.download(staged, candidate.selected_artifact, watcher, f"{self.i18n['downloading']} {file_name}")
         else:
             raise SourceError(self.i18n['appimage.download.no_url'].format(app=candidate.name))
 
         keyring = candidate.update_source.keyring if candidate.update_source and not candidate.manual_update else None
+        watcher.print(self.i18n['appimage.operation.verifying'])
         digest = artifact.verify(staged, candidate.selected_artifact, keyring)
         if candidate.current_release:
             candidate.current_release = {**candidate.current_release, 'sha256': digest, 'size': staged.stat().st_size}
         staged.chmod(((image.stat().st_mode & 0o777) if image.exists() else 0o644) | 0o111)
-        watcher.change_substatus(self.i18n['appimage.install.extract'].format(candidate.name))
+        extracting = self.i18n['appimage.install.extract'].format(candidate.name)
+        watcher.change_substatus(extracting)
+        watcher.print(extracting)
         process = SimpleProcess([str(staged), '--appimage-extract'], cwd=str(work))
         with process.instance.stdout:
             extracted, output = ProcessHandler(watcher).handle_simple(process)
@@ -814,6 +833,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                         write_json(out / 'data.json', pkg.get_data_to_cache())
                 except OSError:
                     self.logger.warning('Could not save the AppImage command link for %s', pkg.name)
+                watcher.print(self.i18n['appimage.operation.completed'])
                 return TransactionResult(success=True, installed=[pkg], removed=[])
         except (OSError, ValueError, SourceError) as error:
             self._report_source_error(watcher, error)

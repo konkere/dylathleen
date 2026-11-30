@@ -1,9 +1,11 @@
 import shutil
 import subprocess
+from time import monotonic
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from dylathleen.commons.view_utils import format_download_progress
 from dylathleen.gems.appimage.transport import SourceError, bounded_body, request
 
 
@@ -64,12 +66,15 @@ def verify_signature(path, signature_url, keyring):
             raise SourceError('AppImage OpenPGP signature verification failed') from error
 
 
-def download(path, artifact, watcher):
+def download(path, artifact, watcher, label):
     headers = {'Accept-Encoding': 'identity'}
     if artifact.etag:
         headers['If-Match'] = artifact.etag
     elif artifact.last_modified:
         headers['If-Unmodified-Since'] = artifact.last_modified
+    watcher.print(format_download_progress(label, 0, artifact.size))
+    last_report = monotonic()
+    reported_size = 0
     with request(artifact.url, headers=headers, timeout=(7, 30)) as response:
         if response.status_code != 200:
             raise SourceError(f'AppImage download returned HTTP {response.status_code}')
@@ -77,6 +82,11 @@ def download(path, artifact, watcher):
             if expected is not None and response.headers.get(key) != expected:
                 raise SourceError('Download changed since the last source check')
         maximum = artifact.size if artifact.size is not None else 4 * 1024**3
+        total = artifact.size
+        length = response.headers.get('Content-Length', '')
+        if total is None and length.isascii() and length.isdecimal() and len(length) <= 10:
+            if response.headers.get('Content-Encoding', 'identity').lower() == 'identity':
+                total = int(length) or None
         with path.open('wb') as stream:
             size = 0
             for chunk in response.iter_content(1024 * 1024):
@@ -88,3 +98,11 @@ def download(path, artifact, watcher):
                 stream.write(chunk)
                 if artifact.size:
                     watcher.change_progress(int(size * 100 / artifact.size))
+                now = monotonic()
+                if size > reported_size and now - last_report >= 1:
+                    watcher.print(format_download_progress(label, size, total))
+                    last_report, reported_size = now, size
+        if watcher.should_stop():
+            raise SourceError('AppImage download cancelled')
+        if size > reported_size:
+            watcher.print(format_download_progress(label, size, total))

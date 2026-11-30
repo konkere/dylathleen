@@ -37,3 +37,9 @@ def get_human_size_str(size, positive_sign: bool = False, round_up: bool = False
                 localized_size = locale.format_string('%.2f', size_unit)
                 size_str = f'{int(size_unit)} {unit}' if unit == 'B' else f"{localized_size} {unit}"
                 return f'+{size_str}' if positive_sign and size_unit > 0 else size_str
+
+
+def format_download_progress(label: str, downloaded: int, total: int | None) -> str:
+    percentage = f'({downloaded / total:.2%}) ' if total else ''
+    total_display = get_human_size_str(total) if total else '?'
+    return f'{percentage}{label} ({get_human_size_str(downloaded)} / {total_display})'

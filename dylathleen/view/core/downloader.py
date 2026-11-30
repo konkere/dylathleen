@@ -15,7 +15,7 @@ from dylathleen.api.abstract.handler import ProcessWatcher
 from dylathleen.api.http import HttpClient
 from dylathleen.commons.html import bold
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
-from dylathleen.commons.view_utils import get_human_size_str
+from dylathleen.commons.view_utils import format_download_progress, get_human_size_str
 from dylathleen.view.util.translation import I18n
 
 RE_HAS_EXTENSION = re.compile(r'.+\.\w+$')
@@ -67,15 +67,13 @@ class SelfFileDownloader(FileDownloader):
 
         byte_stream = BytesIO()
         total_downloaded = 0
-        known_size = content_length and content_length > 0
-        total_size_str = get_human_size_str(content_length) if known_size > 0 else "?"
+        total_size = content_length if content_length > 0 else None
 
         try:
             for data in res.iter_content(chunk_size=1024):
                 byte_stream.write(data)
                 total_downloaded += len(data)
-                perc = f"({(total_downloaded / content_length) * 100:.2f}%) " if known_size > 0 else ""
-                watcher.change_substatus(f"{perc}{base_msg} ({get_human_size_str(total_downloaded)} / {total_size_str})")
+                watcher.change_substatus(format_download_progress(base_msg, total_downloaded, total_size))
         except Exception:
             self._logger.error(f"Unexpected exception while downloading file from '{file_url}'")
             traceback.print_exc()

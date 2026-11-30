@@ -112,6 +112,9 @@ class SoftwarePackage(ABC):
     def can_be_downgraded(self):
         pass
 
+    def requires_downgrade_confirmation(self):
+        return True
+
     def can_be_uninstalled(self):
         return self.installed
 

@@ -184,7 +184,7 @@ class PackagesTable(QTableWidget):
             if pkg.model.can_be_downgraded():
 
                 def downgrade():
-                    if ConfirmationDialog(
+                    if not pkg.model.requires_downgrade_confirmation() or ConfirmationDialog(
                             title=self.i18n['manage_window.apps_table.row.actions.downgrade'],
                             body=self._parag(self.i18n['manage_window.apps_table.row.actions.downgrade.popup.body'].format(self._bold(str(pkg)))),
                             i18n=self.i18n).ask():
