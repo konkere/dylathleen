@@ -2,6 +2,7 @@ import json
 import os
 from collections import defaultdict
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -128,6 +129,53 @@ class ReplacementTest(TestCase):
         self.assertEqual('example/other', result.new[0].update_source.location)
         self.assertIsNone(result.new[0].url_download)
         self.manager.resolvers.releases.assert_not_called()
+
+    def test_catalogue_explains_page_only_and_missing_links_without_resolving_them(self):
+        page = 'https://download.opensuse.org/repositories/example.AppImage.mirrorlist'
+        adapter = Mock(id='appimagehub')
+        adapter.fetch.return_value = CatalogueSnapshot((
+            CatalogueEntry('page', 'Example OBS', '', page=page),
+            CatalogueEntry('missing', 'Example no link', ''),
+        ), 'test')
+        self.manager.catalogue.refresh(adapter, 0)
+        self.manager.i18n['appimage.source.catalogue_unsupported'] = 'Use a publisher address'
+        self.manager.i18n['appimage.source.catalogue_no_link'] = 'The catalogue has no source link'
+
+        packages = {pkg.name: pkg for pkg in self.manager.search('example', None).new}
+        with_page, without_page = packages['Example OBS'], packages['Example no link']
+        self.assertFalse(any(pkg.can_be_installed() for pkg in packages.values()))
+        self.assertEqual('Use a publisher address', self.manager.get_info(with_page)['installation_status'])
+        self.assertEqual(page, self.manager.get_info(with_page)['source_page'])
+        self.assertEqual('The catalogue has no source link', self.manager.get_info(without_page)['installation_status'])
+        self.manager.resolvers.releases.assert_not_called()
+
+    def test_catalogue_install_confirms_canonical_publisher_and_keeps_catalogue_identity(self):
+        adapter = Mock(id='appimagehub')
+        adapter.fetch.return_value = CatalogueSnapshot((
+            CatalogueEntry('moved', 'Moved', '', 'previous/demo'),
+            CatalogueEntry('different', 'Moved', '', 'different/demo'),
+        ), 'test')
+        self.manager.catalogue.refresh(adapter, 0)
+        self.manager.resolvers.releases.return_value = ReleaseResult((self.new_release,), True, 8,
+                                                                      canonical_repository='example/demo')
+        pkg = next(pkg for pkg in self.manager.search('Moved', None).new if pkg.catalogue_id == 'moved')
+        self.prepare_candidate()
+        with patch.object(controller.artifact, 'probe_x86_64'), \
+                patch.object(controller.SymlinksVerifier, 'create_symlink'):
+            self.watcher.request_confirmation.return_value = False
+            self.assertFalse(self.manager.install(pkg, None, None, self.watcher).success)
+            self.download.assert_not_called()
+            self.assertEqual('previous/demo', pkg.update_source.location)
+            self.assertIn('https://github.com/example/demo', self.watcher.request_confirmation.call_args.kwargs['body'])
+            self.watcher.request_confirmation.return_value = True
+            self.assertTrue(self.manager.install(pkg, None, None, self.watcher).success)
+
+        result = self.manager.search('Moved', None)
+        installed, = result.installed
+        self.assertEqual('moved', installed.catalogue_id)
+        self.assertEqual('example/demo', installed.update_source.location)
+        self.assertEqual(8, installed.update_source.repository_id)
+        self.assertEqual(['different'], [item.catalogue_id for item in result.new])
 
     def prepare_candidate(self):
         self.source.write_bytes(image_bytes())
@@ -467,6 +515,17 @@ class ReplacementTest(TestCase):
         self.assertEqual('source_review', installed.source_problem)
         self.assertIsNone(installed.update_source)
         self.manager.resolvers.releases.assert_not_called()
+        self.assertEqual(data, json.loads(self.metadata.read_text()))
+
+    def test_legacy_transfer_does_not_change_publisher_without_explicit_review(self):
+        data = self.legacy_metadata()
+        moved = replace(self.old_asset, url=self.old_asset.url.replace('/example/demo/', '/new-owner/demo/'))
+        release = replace(self.old_release, artifacts=(moved,))
+        self.manager.resolvers.releases.return_value = ReleaseResult((release,), True, 8,
+                                                                      canonical_repository='new-owner/demo')
+        installed, = self.manager.read_installed(None, internet_available=True).installed
+        self.assertEqual('source_review', installed.source_problem)
+        self.assertIsNone(installed.update_source)
         self.assertEqual(data, json.loads(self.metadata.read_text()))
 
     def test_local_install_and_removal_preserve_the_original_file(self):

@@ -76,6 +76,7 @@ class ReleaseResult:
     fresh: bool
     repository_id: int | None = None
     problem: str | None = None
+    canonical_repository: str | None = None
 
 
 class ReleaseResolver(ABC):
@@ -166,6 +167,12 @@ def matching_assets(release, source):
                  and (not mask or fnmatchcase(asset.name, mask)))
 
 
+class GithubSourceError(SourceError):
+    def __init__(self, problem):
+        super().__init__(problem)
+        self.problem = problem
+
+
 class GithubReleases(ReleaseResolver):
     kind = 'github_releases'
     api = 'https://api.github.com'
@@ -192,27 +199,31 @@ class GithubReleases(ReleaseResolver):
             with self._locked(slug) as path:
                 original = read_json(path)
                 cached = dict(original) if isinstance(original, dict) else {}
+                problem = 'source_offline'
                 if online:
                     try:
-                        result = self._refresh(path, slug, source, cached, history, force)
-                        return result
-                    except (SourceError, OSError, ValueError, TypeError, KeyError):
-                        # Return only the last successful snapshot for this publisher.
-                        cached = original if isinstance(original, dict) else {}
+                        return self._refresh(path, slug, source, cached, history, force)
+                    except GithubSourceError as error:
+                        problem = error.problem
+                    except (SourceError, OSError):
+                        problem = 'source_unavailable'
+                    except (ValueError, TypeError, KeyError):
+                        problem = 'source_invalid_response'
                 try:
-                    return self._result(slug, source, cached, False, history,
-                                        'source_unavailable' if online else 'source_offline')
+                    # Return only the last successful snapshot for this publisher.
+                    return self._result(slug, source, original if isinstance(original, dict) else {},
+                                        False, history, problem)
                 except (SourceError, ValueError, TypeError, KeyError):
-                    return ReleaseResult((), False, problem='source_unavailable')
+                    return ReleaseResult((), False, problem=problem)
         except OSError:
             return ReleaseResult((), False, problem='source_unavailable')
 
     def _refresh(self, path, slug, source, cached, history, force):
         before = cached.copy()
-        cached['identity'] = self._api(f'/repos/{slug}', cached.get('identity'), force, dict)
-        repo_id = self._publisher(slug, source, cached)
+        cached['identity'] = self._api(f'/repos/{slug}', cached.get('identity'), force, dict, allow_repository_move=True)
+        repo_id, _ = self._publisher(slug, source, cached)
         if repo_id is None:
-            raise SourceError('Missing repository identity')
+            raise GithubSourceError('source_invalid_response')
         if cached.get('repository_id') != repo_id:
             cached['pages'] = {}
         cached['repository_id'] = repo_id
@@ -235,17 +246,30 @@ class GithubReleases(ReleaseResolver):
 
     @staticmethod
     def _publisher(slug, source, cached):
-        info = (cached.get('identity') or {}).get('value') or {}
-        if not info:
-            return None
+        identity = cached.get('identity')
+        if identity is None:
+            return None, None
+        info = identity.get('value') if isinstance(identity, dict) else None
+        if not isinstance(info, dict):
+            raise GithubSourceError('source_invalid_response')
         repo_id = info.get('id')
-        if (not isinstance(repo_id, int) or repo_id <= 0 or str(info.get('full_name', '')).casefold() != slug
+        name = info.get('full_name')
+        canonical = github_repository(name)
+        if type(repo_id) is not int or repo_id <= 0 or not canonical or canonical != name.casefold():
+            raise GithubSourceError('source_invalid_response')
+        redirected_id = identity.get('redirected_id')
+        if ((redirected_id is not None and redirected_id != repo_id)
+                or (canonical != slug and redirected_id is None)
                 or (source.repository_id is not None and source.repository_id != repo_id)):
-            raise SourceError('GitHub repository identity changed')
-        return repo_id
+            raise GithubSourceError('source_identity_changed')
+        if source.repository_id is not None and canonical.split('/')[0] != slug.split('/')[0]:
+            raise GithubSourceError('source_publisher_changed')
+        return repo_id, canonical
 
     def _result(self, slug, source, cached, fresh, history, problem=None):
-        repo_id = self._publisher(slug, source, cached)
+        repo_id, canonical = self._publisher(slug, source, cached)
+        if repo_id is None:
+            return ReleaseResult((), False, problem=problem)
         pages = cached.get('pages') or {}
         output = {}
         for page in range(1, (self.history_pages if history else 1) + 1):
@@ -253,37 +277,49 @@ class GithubReleases(ReleaseResolver):
             if not record:
                 break
             for item in record['value']:
-                release = self._release(slug, item)
+                release = self._release(canonical, item)
                 if release and release.prerelease == (source.channel == 'prerelease'):
                     output.setdefault(release.id, release)
             if not record.get('next'):
                 break
         ordered = sorted(output.values(), key=lambda r: r.published_at or datetime.min.replace(tzinfo=timezone.utc),
                          reverse=True)
-        return ReleaseResult(tuple(ordered), fresh, repo_id, problem)
+        return ReleaseResult(tuple(ordered), fresh, repo_id, problem, canonical)
 
-    def _api(self, path, previous, force, expected_type):
+    def _api(self, path, previous, force, expected_type, *, allow_repository_move=False):
         now = time.time()
-        if isinstance(previous, dict) and (not isinstance(previous.get('checked'), (int, float))
-                                           or not isinstance(previous.get('value'), expected_type)):
+        if (not isinstance(previous, dict) or not isinstance(previous.get('checked'), (int, float))
+                or not isinstance(previous.get('value'), expected_type)):
             previous = None
         if previous and not force and now - previous['checked'] < self.ttl:
             return previous
         pause = read_json(self.cache / 'rate-limit.json')
         if isinstance(pause, (int, float)) and pause > now:
-            raise SourceError('GitHub API is rate limited')
+            raise GithubSourceError('source_rate_limited')
 
         headers = {'Accept': 'application/vnd.github+json'}
         token = (os.environ.get('DYLATHLEEN_GITHUB_TOKEN') or os.environ.get('GITHUB_AUTH_TOKEN')
                  or os.environ.get('GITHUB_TOKEN'))
         if token:
             headers['Authorization'] = f'Bearer {token.strip()}'
-        if previous and previous.get('etag'):
-            headers['If-None-Match'] = previous['etag']
-        with request(self.api + path, headers=headers, hosts={'api.github.com'}, redirects=0) as response:
+        # A redirect record holds the ETag of the numeric endpoint, not the alias.
+        validator = previous if not (allow_repository_move and previous and previous.get('redirected_id')) else None
+        if validator and validator.get('etag'):
+            headers['If-None-Match'] = validator['etag']
+        with request(self.api + path, headers=headers, hosts={'api.github.com'}, follow_redirects=False) as response:
             status = response.status_code
-            if status == 304 and previous:
-                return {**previous, 'checked': now}
+            if status == 304 and validator:
+                return {**validator, 'checked': now}
+            if status in (301, 302, 303, 307, 308):
+                if allow_repository_move and status == 301:
+                    target = re.fullmatch(r'https://api\.github\.com/repositories/([1-9][0-9]{0,18})',
+                                          response.headers.get('Location', ''))
+                    if target:
+                        moved_id = int(target[1])
+                        prior = previous if previous and previous.get('redirected_id') == moved_id else None
+                        record = self._api(f'/repositories/{moved_id}', prior, force, dict)
+                        return {**record, 'redirected_id': moved_id}
+                raise GithubSourceError('source_redirect_invalid')
             retry = response.headers.get('Retry-After')
             if status == 429 or (status == 403 and (retry or response.headers.get('X-RateLimit-Remaining') == '0')):
                 try:
@@ -291,29 +327,34 @@ class GithubReleases(ReleaseResolver):
                 except ValueError:
                     retry_at = now + 60
                 write_json(self.cache / 'rate-limit.json', max(now + 60, retry_at))
+                raise GithubSourceError('source_rate_limited')
+            if status in (401, 403):
+                raise GithubSourceError('source_access_denied')
+            if status in (404, 410):
+                raise GithubSourceError('source_not_found')
             if status != 200:
-                raise SourceError(f'GitHub returned HTTP {status}')
+                raise GithubSourceError('source_unavailable')
             value = json.loads(bounded_body(response, 10 * 1024 * 1024))
             if not isinstance(value, expected_type):
-                raise SourceError('Unexpected GitHub API response')
+                raise GithubSourceError('source_invalid_response')
             return {'checked': now, 'etag': response.headers.get('ETag'), 'value': value,
                     'next': 'rel="next"' in response.headers.get('Link', '')}
 
     @staticmethod
     def _release(slug, item):
         if not isinstance(item, dict):
-            raise SourceError('Invalid GitHub release')
+            raise GithubSourceError('source_invalid_response')
         if item.get('draft') is True:
             return None
         tag, pub, release_id = item.get('tag_name'), item.get('published_at'), item.get('id')
         if not isinstance(tag, str) or not tag or not isinstance(release_id, int) or not isinstance(pub, str):
-            raise SourceError('Incomplete GitHub release')
+            raise GithubSourceError('source_invalid_response')
         date = datetime.fromisoformat(pub.replace('Z', '+00:00'))
         if date.tzinfo is None:
-            raise SourceError('GitHub release has an invalid publication time')
+            raise GithubSourceError('source_invalid_response')
         files = item.get('assets')
         if not isinstance(files, list) or any(not isinstance(asset, dict) for asset in files):
-            raise SourceError('Invalid GitHub assets')
+            raise GithubSourceError('source_invalid_response')
         valid = {}
         for data in files:
             name, url = data.get('name'), data.get('browser_download_url')

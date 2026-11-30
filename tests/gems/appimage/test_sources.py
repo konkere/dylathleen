@@ -25,10 +25,10 @@ def response(status=200, data=None, headers=None):
     return res
 
 
-def github_release(tag, release_id=1, prerelease=False, names=None):
+def github_release(tag, release_id=1, prerelease=False, names=None, repository='owner/demo'):
     files = []
     for idx, name in enumerate(names or [f'Demo-{tag}-x86_64.AppImage']):
-        url = f'https://github.com/owner/demo/releases/download/{tag}/{name}'
+        url = f'https://github.com/{repository}/releases/download/{tag}/{name}'
         files.append(dict(id=release_id * 10 + idx, name=name, browser_download_url=url, state='uploaded',
                           digest='sha256:' + 'a' * 64, size=100))
     return dict(id=release_id, tag_name=tag, published_at=f'2026-11-{release_id:02}T00:00:00Z',
@@ -87,6 +87,7 @@ class SourcesTest(TestCase):
         self.assertTrue(self.resolver.releases(self.source, online=True).fresh)
         result = self.resolver.releases(self.source, online=True, force=True)
         self.assertFalse(result.fresh)
+        self.assertEqual('source_rate_limited', result.problem)
         self.assertEqual('v1', result.releases[0].tag)
         self.assertFalse(self.resolver.releases(self.source, online=True, force=True).fresh)
         self.assertEqual(3, mock.call_count)
@@ -97,8 +98,77 @@ class SourcesTest(TestCase):
         self.resolver.releases(self.source, online=True)
         result = self.resolver.releases(self.source, online=True, force=True)
         self.assertFalse(result.fresh)
+        self.assertEqual('source_identity_changed', result.problem)
         self.assertEqual(7, result.repository_id)
         self.assertEqual(3, mock.call_count)
+
+    def test_verified_transfer_uses_canonical_repository_and_its_assets(self):
+        redirect = {'Location': 'https://api.github.com/repositories/7'}
+        moved = github_release('v1', repository='new-owner/demo')
+        moved['assets'] += github_release('v1', names=['Foreign-v1-x86_64.AppImage'])['assets']
+        mock = self.setup_responses(response(301, headers=redirect),
+                                    response(data={'id': 7, 'full_name': 'New-Owner/Demo'}, headers={'ETag': '"repo"'}),
+                                    response(data=[moved], headers={'ETag': '"releases"'}),
+                                    response(301, headers=redirect), response(304), response(304))
+        source = UpdateSource('github_releases', 'owner/demo')
+        result = self.resolver.releases(source, online=True)
+        self.assertTrue(result.fresh)
+        self.assertEqual((7, 'new-owner/demo'), (result.repository_id, result.canonical_repository))
+        self.assertEqual(['Demo-v1-x86_64.AppImage'], [a.name for a in result.releases[0].artifacts])
+        self.assertEqual(['https://api.github.com/repos/owner/demo', 'https://api.github.com/repositories/7',
+                          'https://api.github.com/repositories/7/releases?per_page=30&page=1'],
+                         [call.args[0] for call in mock.call_args_list])
+        self.assertFalse(any(call.kwargs['follow_redirects'] for call in mock.call_args_list))
+
+        self.assertTrue(self.resolver.releases(source, online=True, force=True).fresh)
+        self.assertEqual([None, '"repo"', '"releases"'],
+                         [call.kwargs['headers'].get('If-None-Match') for call in mock.call_args_list[3:]])
+        self.assertEqual(result.releases, self.resolver.releases(source, online=False).releases)
+        pinned = self.resolver.releases(self.source, online=True)
+        self.assertEqual('source_publisher_changed', pinned.problem)
+        self.assertFalse(pinned.releases)
+
+    def test_pinned_same_owner_rename_requires_matching_numeric_id(self):
+        redirect = {'Location': 'https://api.github.com/repositories/7'}
+        mock = self.setup_responses(response(301, headers=redirect),
+                                    response(data={'id': 7, 'full_name': 'Owner/Renamed'}),
+                                    response(data=[github_release('v1', repository='owner/renamed')]),
+                                    response(301, headers=redirect),
+                                    response(data={'id': 8, 'full_name': 'Owner/Renamed'}))
+        result = self.resolver.releases(self.source, online=True)
+        self.assertTrue(result.fresh)
+        self.assertEqual('owner/renamed', result.canonical_repository)
+        result = self.resolver.releases(self.source, online=True, force=True)
+        self.assertFalse(result.fresh)
+        self.assertEqual('source_identity_changed', result.problem)
+        self.assertEqual(7, result.repository_id)
+        self.assertEqual(5, mock.call_count)
+
+    def test_rejects_unexpected_redirects_without_sending_next_request(self):
+        for status, location in ((301, 'https://elsewhere.test/repositories/7'),
+                                 (301, 'https://api.github.com/repos/other/demo'),
+                                 (301, 'https://api.github.com/repositories/7?other=1'),
+                                 (302, 'https://api.github.com/repositories/7')):
+            with self.subTest(status=status, location=location):
+                with patch('dylathleen.gems.appimage.sources.request',
+                           return_value=self.context_for(response(status, headers={'Location': location}))) as mock:
+                    result = self.resolver.releases(self.source, online=True)
+                self.assertEqual('source_redirect_invalid', result.problem)
+                self.assertFalse(result.releases)
+                mock.assert_called_once()
+
+    def test_unproven_name_change_and_release_redirect_are_rejected(self):
+        mock = self.setup_responses(response(data={'id': 7, 'full_name': 'Other/Demo'}),
+                                    response(data=self.identity),
+                                    response(301, headers={'Location': 'https://api.github.com/repositories/7'}))
+        self.assertEqual('source_identity_changed', self.resolver.releases(self.source, online=True).problem)
+        self.assertEqual('source_redirect_invalid', self.resolver.releases(self.source, online=True).problem)
+        self.assertEqual(3, mock.call_count)
+
+    def test_distinguishes_missing_repository_from_denied_access(self):
+        self.setup_responses(response(404), response(403))
+        self.assertEqual('source_not_found', self.resolver.releases(self.source, online=True).problem)
+        self.assertEqual('source_access_denied', self.resolver.releases(self.source, online=True).problem)
 
     def test_selects_only_one_variant_for_the_saved_mask(self):
         res = github_release('v2', 2, names=['Demo-2-x86_64.AppImage', 'Demo-2-GTK-x86_64.AppImage',

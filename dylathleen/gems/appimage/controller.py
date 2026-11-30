@@ -163,8 +163,10 @@ class AppImageManager(SoftwareManager, SettingsController):
             result = self.resolvers.releases(source, online=self.context.is_internet_available(), history=history)
         if not result.fresh:
             raise SourceError(self._source_label(result.problem))
+        canonical = result.canonical_repository or source.location
         if source.kind == 'github_releases':
-            source = replace(source, repository_id=result.repository_id)
+            source = replace(source, repository_id=result.repository_id,
+                             location=source.location if source.repository_id is not None else canonical)
         selector = replace(source, asset_glob=None) if reselect else source
         matches = [(target, matching_assets(target, selector))] if target else list(
             tracking.matching_releases(selector, result))
@@ -189,9 +191,9 @@ class AppImageManager(SoftwareManager, SettingsController):
                     continue
             options.append((f'{candidate.name} · {release.tag or "AppImage"} · x86-64', candidate))
         if not options:
-            raise SourceError(self._source_label('source_review'))
+            raise SourceError(self._source_label('source_asset_unavailable'))
         select = self._select('appimage.source.artifact', options)
-        location = (f'https://github.com/{source.location}' if source.kind == 'github_releases' else source.location)
+        location = (f'https://github.com/{canonical}' if source.kind == 'github_releases' else source.location)
         body = f'{escape(location)}<br>{escape(self.i18n["appimage.source.review"])}'
         if downgrade_from is not None:
             body = f'{self._downgrade_summary(downgrade_from, release.tag)}<br>{body}'
@@ -241,6 +243,14 @@ class AppImageManager(SoftwareManager, SettingsController):
                 result = self.resolvers.releases(source, online=self.context.is_internet_available(), force=True)
                 if not result.fresh:
                     raise SourceError(self._source_label(result.problem))
+                canonical = result.canonical_repository
+                if canonical and canonical != source.location and source.repository_id is None:
+                    message = self.i18n['appimage.source.confirm_repository_move'].format(
+                        old=source.location, new=canonical)
+                    if not watcher.request_confirmation(title=self.i18n['appimage.source.configure'],
+                                                        body=escape(message)):
+                        return False
+                    source = replace(source, location=canonical)
                 source = replace(source, repository_id=result.repository_id)
             path = Path(pkg.get_disk_data_path())
             expected_source = pkg.update_source.to_dict() if pkg.update_source else None
@@ -440,16 +450,20 @@ class AppImageManager(SoftwareManager, SettingsController):
                      if needle in pkg.name.casefold() or needle in (pkg.description or '').casefold()]
         identities = {(pkg.name.casefold(), pkg.update_source.location) for pkg in installed
                       if pkg.update_source and pkg.update_source.kind == 'github_releases'}
+        catalogue_ids = {pkg.catalogue_id for pkg in installed if pkg.catalogue_id}
         found = []
         for entry in self.catalogue.search(words, -1):
-            if (entry.name.casefold(), entry.repository) in identities:
+            if entry.entry_id in catalogue_ids or (entry.name.casefold(), entry.repository) in identities:
                 continue
             source = UpdateSource('github_releases', entry.repository) if entry.repository else None
-            found.append(AppImage(name=entry.name, description=entry.description, url_icon=entry.icon,
-                                  url_screenshot=entry.screenshot, repository=(
-                                      f'https://github.com/{entry.repository}' if entry.repository else None),
-                                  author=entry.author, license=entry.license, update_source=source,
-                                  source_page=entry.page, catalogue_id=entry.entry_id, i18n=self.i18n))
+            pkg = AppImage(name=entry.name, description=entry.description, url_icon=entry.icon,
+                           url_screenshot=entry.screenshot, repository=(
+                               f'https://github.com/{entry.repository}' if entry.repository else None),
+                           author=entry.author, license=entry.license, update_source=source,
+                           source_page=entry.page, catalogue_id=entry.entry_id, i18n=self.i18n)
+            if not source:
+                pkg.source_problem = 'catalogue_unsupported' if entry.page else 'catalogue_no_link'
+            found.append(pkg)
         if limit > 0:
             installed = installed[:limit]
             found = found[:max(0, limit - len(installed))]
@@ -723,7 +737,8 @@ class AppImageManager(SoftwareManager, SettingsController):
 
     def get_info(self, pkg: AppImage) -> dict:
         data = pkg.get_data_to_cache()
-        for key in ('categories', 'update_source', 'current_release', 'schema_version', 'install_id', 'desktop_entry'):
+        for key in ('categories', 'update_source', 'current_release', 'schema_version', 'install_id', 'desktop_entry',
+                    'catalogue_id'):
             data.pop(key, None)
         if pkg.source_page:
             data['source_page'] = pkg.source_page
@@ -732,7 +747,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             if pkg.update_source.kind == 'github_releases':
                 data['update_channel'] = self.i18n[f'appimage.source.{pkg.update_source.channel}']
         if pkg.source_problem:
-            data['source_status'] = self._source_label(pkg.source_problem)
+            data['source_status' if pkg.installed else 'installation_status'] = self._source_label(pkg.source_problem)
         if pkg.installed:
             directory = pkg.get_disk_cache_path()
             launcher = self._launch_path(pkg)
@@ -778,7 +793,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         if not pkg.manual_update and not pkg.selected_artifact:
             try:
                 if not pkg.update_source:
-                    raise SourceError(self._source_label('source_missing'))
+                    raise SourceError(self._source_label(pkg.source_problem or 'source_missing'))
                 choice = self._choose_artifact(pkg.update_source, watcher)
                 if not choice:
                     return TransactionResult.fail()
@@ -874,7 +889,8 @@ class AppImageManager(SoftwareManager, SettingsController):
         problems = {pkg.source_problem for pkg in installed if pkg.source_problem and not pkg.updates_ignored}
         self._update_check_status = UpdateCheckStatus(incomplete=bool(problems - {'source_pinned'}),
                                                       review_required=bool(problems & {'source_review',
-                                                                                       'source_republished'}))
+                                                                                       'source_republished',
+                                                                                       'source_publisher_changed'}))
         return [PackageUpdate(pkg_id=pkg.id, pkg_type='AppImage', version=pkg.latest_version, name=pkg.name)
                 for pkg in installed if pkg.update and not pkg.updates_ignored]
 

@@ -22,7 +22,7 @@ def https_url(value):
 
 
 @contextmanager
-def request(url, *, headers=None, hosts=None, redirects=4, timeout=(5, 12), session=None):
+def request(url, *, headers=None, hosts=None, redirects=4, timeout=(5, 12), session=None, follow_redirects=True):
     owned = session is None
     if owned:
         session = requests.Session()
@@ -36,7 +36,7 @@ def request(url, *, headers=None, hosts=None, redirects=4, timeout=(5, 12), sess
             outgoing = {k: v for k, v in (headers or {}).items()
                         if k.lower() != 'authorization' or parts.hostname == 'api.github.com'}
             with session.get(url, headers=outgoing, allow_redirects=False, stream=True, timeout=timeout) as response:
-                if response.status_code not in (301, 302, 303, 307, 308):
+                if not follow_redirects or response.status_code not in (301, 302, 303, 307, 308):
                     yield response
                     return
                 location = response.headers.get('Location')

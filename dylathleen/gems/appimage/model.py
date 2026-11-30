@@ -38,7 +38,7 @@ class AppImage(SoftwarePackage):
         if cls.__cached_attrs is None:
             cls.__cached_attrs = ('name', 'description', 'version', 'url_download', 'author', 'license', 'source',
                                   'icon_path', 'repository', 'imported', 'install_dir',
-                                  'symlink')
+                                  'symlink', 'catalogue_id')
 
         return cls.__cached_attrs
 
@@ -79,6 +79,7 @@ class AppImage(SoftwarePackage):
         self.symlink = symlink
         self.manual_update = manual_update  # True when the user is manually installing/upgrading an AppImage file
         self.install_id = install_id
+        self.catalogue_id = catalogue_id
         self.desktop_entry = desktop_entry
         self.source_page = source_page
         self.manual_source = manual_source
