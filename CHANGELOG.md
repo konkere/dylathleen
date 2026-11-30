@@ -1,4 +1,4 @@
-# Unreleased
+# Dylath-Leen 0.6.1 — 2026-11-30
 
 - deb-get operations continue after deb-get upgrades itself. The system service validates APT commands at runtime and blocks direct APT transactions outside the guard.
 - Background checks for GitHub and direct-download deb-get packages work without prompting for authorization.

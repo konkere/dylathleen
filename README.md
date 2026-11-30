@@ -6,7 +6,7 @@ Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinif
 
 ## Install and run
 
-Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.6.0-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
+Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.6.1-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
 
 Refresh to list installed software, search by name, select updates and review the confirmation before applying them. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
 
