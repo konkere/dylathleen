@@ -117,7 +117,7 @@ class BinRegistry:
             with artifact.open('rb') as source:
                 return transact(config_path(), request, source)
 
-        from dylathleen.daemon.client import change_bin, refresh
+        from dylathleen.daemon.client import AuthorizationDenied, change_bin, refresh
         try:
             if request['operation'] == 'read':
                 data, error = refresh(False)
@@ -125,6 +125,8 @@ class BinRegistry:
                     raise BinError(error)
                 return {'bins': data.get('bins', {})}
             return change_bin(request, artifact)
+        except AuthorizationDenied:
+            raise
         except Exception as error:
             raise BinError(str(error)) from error
 

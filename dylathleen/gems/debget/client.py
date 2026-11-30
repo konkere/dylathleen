@@ -44,10 +44,10 @@ PROGRESS = re.compile(r'\b(\d{1,3})%(?:\s|$)')
 
 
 def invoke(request, watcher, confirm, password=None):
-    from dylathleen.daemon.client import debget
+    from dylathleen.daemon.client import AuthorizationDenied, debget
     try:
         return debget(request, user_token() if request['operation'] == 'native' else '', watcher, confirm)
-    except Cancelled:
+    except (AuthorizationDenied, Cancelled):
         raise
     except Exception as error:
         raise DebGetError(str(error)) from error

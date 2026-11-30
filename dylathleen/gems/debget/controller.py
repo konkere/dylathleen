@@ -285,7 +285,7 @@ class DebGetManager(SoftwareManager, SettingsController):
         if verb in {'install', 'reinstall', 'upgrade_one', 'upgrade-one'} and (not info or info[1] != 'installed' or not marked):
             raise DebGetError(self.i18n['debget.state_unchanged'])
 
-    def _apply(self, pkg, verb, password, watcher):
+    def _apply(self, pkg, verb, password, watcher, *, stop_on_denial=False):
         try:
             self._transaction(pkg, verb, password, watcher)
             return True
@@ -293,6 +293,8 @@ class DebGetManager(SoftwareManager, SettingsController):
             return False
         except FAILURES as error:
             self._error(watcher, error)
+            if stop_on_denial and isinstance(error, backend.AuthorizationDenied):
+                raise
             return False
 
     def install(self, pkg, root_password, disk_loader, watcher):
@@ -311,7 +313,10 @@ class DebGetManager(SoftwareManager, SettingsController):
         for index, item in enumerate(requirements.to_upgrade):
             if watcher.should_stop():
                 return False
-            success = self._apply(item.pkg, 'install', root_password, watcher) and success
+            try:
+                success = self._apply(item.pkg, 'install', root_password, watcher, stop_on_denial=True) and success
+            except backend.AuthorizationDenied:
+                return False
             watcher.change_progress(round((index + 1) * 100 / len(requirements.to_upgrade)))
         return success
 

@@ -8,6 +8,7 @@ import urllib3
 from PyQt5.QtCore import QCoreApplication, Qt
 
 from dylathleen import __app_name__, app_args
+from dylathleen.commons.polkit import tty_agent
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.util import logs
 
@@ -63,8 +64,13 @@ def main(tray: bool = False):
         from dylathleen.manage import new_manage_panel
         app, widget = new_manage_panel(args, app_config, logger)
 
-    widget.show()
-    sys.exit(app.exec_())
+    try:
+        tty_agent.start()
+        widget.show()
+        exit_code = app.exec_()
+    finally:
+        tty_agent.stop()
+    sys.exit(exit_code)
 
 
 def tray():

@@ -422,6 +422,9 @@ class BinManager(SoftwareManager, SettingsController):
                 self._update(requirement.pkg, watcher, root_password)
             except Cancelled:
                 return False
+            except backend.AuthorizationDenied as error:
+                self._error(watcher, error)
+                return False
             except FAILURES as error:
                 self._error(watcher, error)
                 success = False

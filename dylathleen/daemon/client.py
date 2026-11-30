@@ -6,8 +6,26 @@ import shutil
 import socket
 import time
 
+from dylathleen.commons.polkit import tty_agent
 from dylathleen.daemon.inventory import load
 from dylathleen.daemon.protocol import NAME, PATH
+
+
+class AuthorizationDenied(OSError):
+    pass
+
+
+def _authorized_call(method, *args, **kwargs):
+    from dbus import DBusException
+
+    try:
+        return method(*args, **kwargs)
+    except DBusException as error:
+        if error.get_dbus_name() != NAME + '.Denied':
+            raise
+        hint = tty_agent.failure_hint()
+        message = f'{error}\n{hint}' if hint else str(error)
+        raise AuthorizationDenied(message) from error
 
 
 def interface():
@@ -58,8 +76,8 @@ def change_bin(request, artifact):
         action = 'remove'
     else:
         action = 'pin' if entry.get('pinned') else 'unpin'
-    job = api.Bin(action, request.get('key', ''), fields(request.get('expected')), fields(entry),
-                  request['directory'], files, signature='ssa{ss}a{ss}sah', timeout=125)
+    job = _authorized_call(api.Bin, action, request.get('key', ''), fields(request.get('expected')), fields(entry),
+                           request['directory'], files, signature='ssa{ss}a{ss}sah', timeout=125)
     wait(api, job)
     return {'bins': load().get('bins', {})}
 
@@ -68,10 +86,12 @@ def debget(request, token, watcher, confirm):
     from dylathleen.gems.debget import client
     api = interface()
     if request['operation'] == 'native':
-        job, descriptor = api.DebGet(request['action'], request['packages'], signature='sas', timeout=125)
+        job, descriptor = _authorized_call(api.DebGet, request['action'], request['packages'],
+                                           signature='sas', timeout=125)
     else:
-        job, descriptor = api.Recipe(request['operation'], request['name'], request.get('expected') or '',
-                                     request.get('revision', ''), request.get('source', ''), signature='sssss', timeout=125)
+        job, descriptor = _authorized_call(api.Recipe, request['operation'], request['name'], request.get('expected') or '',
+                                           request.get('revision', ''), request.get('source', ''),
+                                           signature='sssss', timeout=125)
     lines, events = [], []
     cancelled = False
     with socket.socket(fileno=descriptor.take()) as peer, peer.makefile('r', errors='replace') as reader:

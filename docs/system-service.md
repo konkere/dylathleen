@@ -30,6 +30,8 @@ The system bus name and interface are `ru.konkere.DylathLeen1`, with object path
 
 The service validates the bus-assigned unique sender name with Polkit. It serializes system jobs, retains 32 recent operation states in memory, and exits after about a minute without work. A private Unix socket carries the deb-get token, progress, APT plan and responses. Closing the window after confirming a plan leaves the service in charge of the approved transaction. Further prompts require a connected client and expire after three minutes.
 
+To use the GUI over SSH, connect with `ssh -X -t host` and run `dylathleen` in the foreground. When the session has a controlling terminal, the GUI registers `pkttyagent` as a Polkit fallback. Check the SSH terminal for the password prompt if no graphical agent handles the request. Closing Dylath-Leen ends the terminal agent.
+
 ### Security review
 
 - **Input to root.** Executable paths and the service environment are fixed. Native operations require an executable `/usr/bin/deb-get` on a root-controlled path with no symlinks. The helper accepts package upgrades without a version or digest allowlist. The installed guard is copied into an owner-only transaction directory on the package filesystem. Each guard must successfully execute a probe using the transaction's Python helper. The native command search path contains a single private directory. It includes each guarded program once and excludes the system APT binaries under those names. Missing, inaccessible or non-executable guards stop the transaction before the native command starts.
