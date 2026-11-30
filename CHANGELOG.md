@@ -1,3 +1,9 @@
+# Dylath-Leen 0.6.2 — 2026-11-30
+
+- System package changes over SSH with X11 forwarding can request Polkit authorization in the SSH terminal. Dylath-Leen starts `pkttyagent` as a fallback and stops it when the GUI closes. The graphical agent takes precedence when available.
+- If authorization fails over SSH, Dylath-Leen reports a missing terminal or `pkttyagent` when applicable.
+- A Polkit denial stops the bin or deb-get update queue without requesting authorization again. An individual package update error is reported and the queue continues.
+
 # Dylath-Leen 0.6.1 — 2026-11-30
 
 - deb-get operations continue after deb-get upgrades itself. The system service validates APT commands at runtime and blocks direct APT transactions outside the guard.

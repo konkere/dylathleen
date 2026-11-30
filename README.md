@@ -6,13 +6,15 @@ Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinif
 
 ## Install and run
 
-Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.6.1-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
+Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.6.2-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
 
 Refresh to list installed software, search by name, select updates and review the confirmation before applying them. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
 
 ## System service
 
 The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. The timer checks for updates hourly by default. System changes require Polkit authorization, and deb-get package transactions show the APT plan for confirmation. [Timer, credentials, system directories and security review](docs/system-service.md)
+
+For SSH with X11 forwarding, connect with `ssh -X -t host` and run `dylathleen` in the foreground. If no graphical Polkit agent is available, look for the password prompt in the SSH terminal. [SSH authorization](docs/system-service.md#authorization-over-ssh)
 
 ## bin
 

@@ -6,7 +6,7 @@ A harbor for Linux applications.
 
 Самостоятельный форк [bauh](https://github.com/vinifmor/bauh) автора Vinícius Moreira под лицензией [Zlib](LICENSE). В нативном интерфейсе PyQt5 доступны Flatpak, Snap, AppImage, программы под управлением [marcosnils/bin](https://github.com/marcosnils/bin) и сторонние DEB из [deb-get](https://github.com/wimpysworld/deb-get).
 
-Скачайте DEB на странице [релизов GitHub](https://github.com/konkere/dylathleen/releases/latest) и выполните `sudo apt install ./dylathleen_0.6.1-1_all.deb` в каталоге загрузок. Для сборки из исходников выполните `./packaging/build-deb` и установите DEB из `dist/`. Запустите Dylath-Leen из меню или командой `dylathleen` от обычного пользователя. Внутри программы транзакции APT ограничены приложениями deb-get и их зависимостями.
+Скачайте DEB на странице [релизов GitHub](https://github.com/konkere/dylathleen/releases/latest) и выполните `sudo apt install ./dylathleen_0.6.2-1_all.deb` в каталоге загрузок. Для сборки из исходников выполните `./packaging/build-deb` и установите DEB из `dist/`. Запустите Dylath-Leen из меню или командой `dylathleen` от обычного пользователя. Внутри программы транзакции APT ограничены приложениями deb-get и их зависимостями.
 
 Обновите список, выберите приложения и проверьте версии в окне подтверждения. Если Flatpak сообщает ту же версию и новый коммит, интерфейс покажет обновление сборки. Если метаданных недостаточно, целевая версия останется неизвестной. Источник версии — каталог соответствующего репозитория. Параметр `--offline` позволяет посмотреть локальный список, `--settings` открывает настройки, `dylathleen-tray` запускает значок в области уведомлений.
 
@@ -16,6 +16,8 @@ A harbor for Linux applications.
 ## Системная служба
 
 DEB включает dylathleend. Служба активируется по D-Bus и завершается после простоя. Общее обновление списка проверяет системные bin и deb-get. При сбое источника интерфейс показывает последние известные данные. Таймер проверяет обновления раз в час. Отключить его можно командой `systemctl disable --now dylathleen-refresh.timer` с правами администратора. [Настройка интервала, токена и системных каталогов](docs/system-service.md)
+
+Для запуска через SSH с перенаправлением X11 подключитесь командой `ssh -X -t host` и запустите `dylathleen` на переднем плане. Если графический агент Polkit недоступен, запрос пароля появится в терминале SSH. [Авторизация через SSH](docs/system-service.md#authorization-over-ssh)
 
 ## bin
 

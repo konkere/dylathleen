@@ -4,6 +4,12 @@ The DEB installs dylathleend and its activation, policy and timer files. Launch 
 
 The system snapshot lives in `/var/lib/dylathleen/inventory.json`. Readers can open it when the service is offline. The daemon replaces it atomically after inventory and after transactions. Each refresh rereads local state. Network results can be reused for five minutes when the installed versions, system bin entries and selected recipes match. A failed source keeps the last candidate for the same installation and marks the row stale. A changed installation invalidates its old candidate. The interactive native catalogue refresh remains available for fetching new recipe definitions.
 
+## Authorization over SSH
+
+Connect with `ssh -X -t host` and run `dylathleen` in the foreground as your regular user. Dylath-Leen registers `pkttyagent` on the SSH host as a fallback for the graphical Polkit agent. If the fallback handles authorization, enter the password in the SSH terminal. Closing the GUI ends the terminal agent.
+
+If authorization fails, the GUI reports a missing TTY or `pkttyagent` when applicable. A Polkit denial stops the bin or deb-get update queue without another password prompt. An individual package update error is reported and the queue continues.
+
 ## Periodic checks
 
 The `dylathleen-refresh.timer` unit requests an hourly metadata check. The default calendar timer catches up after downtime. To disable it, use `systemctl disable --now dylathleen-refresh.timer` with administrator authorization. To set a new interval through Polkit, run the following from your user session. The reply contains the operation number. A value of zero disables the timer. Positive values are minutes from 5 through 10080.
@@ -29,8 +35,6 @@ The system bus name and interface are `ru.konkere.DylathLeen1`, with object path
 | ConfigureTimer | Polkit-protected interval change or disable |
 
 The service validates the bus-assigned unique sender name with Polkit. It serializes system jobs, retains 32 recent operation states in memory, and exits after about a minute without work. A private Unix socket carries the deb-get token, progress, APT plan and responses. Closing the window after confirming a plan leaves the service in charge of the approved transaction. Further prompts require a connected client and expire after three minutes.
-
-To use the GUI over SSH, connect with `ssh -X -t host` and run `dylathleen` in the foreground. When the session has a controlling terminal, the GUI registers `pkttyagent` as a Polkit fallback. Check the SSH terminal for the password prompt if no graphical agent handles the request. Closing Dylath-Leen ends the terminal agent.
 
 ### Security review
 
