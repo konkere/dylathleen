@@ -213,7 +213,7 @@ def infer_rule(asset, info, codename, selected_arch, previous):
         raise DebGetError('The tag version needs a manual recipe.')
     # Prefer a version present in both the asset and its actual dpkg metadata.
     possibilities = [info.version.split(':')[-1], release_version]
-    possibilities.extend(re.split('[~+\-]', info.version.split(':')[-1])[:1])
+    possibilities.extend(re.split(r'[~+\-]', info.version.split(':')[-1])[:1])
     for value in dict.fromkeys(possibilities):
         if value and value in asset.name and value in info.version:
             prefix, suffix = info.version.split(value, 1)
