@@ -13,6 +13,7 @@ from dataclasses import replace
 from html import escape
 from uuid import uuid4, uuid5, NAMESPACE_URL
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Set, Type, List, Tuple, Optional, Iterable, Generator
 
 from dylathleen.api.abstract.context import ApplicationContext
@@ -29,7 +30,7 @@ from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.html import bold
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
 from dylathleen.gems.appimage import artifact, replacement, tracking, INSTALLATION_DIR, \
-    APPIMAGE_CONFIG_DIR, UPDATES_IGNORED_FILE, util, get_default_manual_installation_file_dir, \
+    UPDATES_IGNORED_FILE, util, get_default_manual_installation_file_dir, \
     APPIMAGE_CACHE_DIR, get_icon_path
 from dylathleen.gems.appimage.catalogue import AppImageHub, CatalogueIndex, github_repository
 from dylathleen.gems.appimage.sources import GithubReleases, HttpsSource, SourceResolvers, UpdateSource, \
@@ -465,7 +466,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                         continue
                     pkg = AppImage(installed=True, i18n=self.i18n, **data)
                     pkg.install_dir = str(path.parent)
-                    pkg.install_id = pkg.id = pkg.install_id or uuid5(NAMESPACE_URL, path.absolute().as_uri()).hex
+                    pkg.install_id = pkg.id = self._installation_id(path, pkg.install_id)
                     pkg.icon_url = pkg.icon_path
                     pkg.updates_ignored = pkg.name in ignored or f'id:{pkg.install_id}' in ignored
                     installed.append((pkg, path, data))
@@ -687,7 +688,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             if live.is_dir():
                 shutil.rmtree(live)
                 desktop.unlink(missing_ok=True)
-                self.revert_ignored_update(pkg)
+                self._set_update_ignored(pkg, False)
             if owned_link:
                 link.unlink()
             return TransactionResult(success=True, installed=None, removed=[pkg])
@@ -795,6 +796,10 @@ class AppImageManager(SoftwareManager, SettingsController):
                         metadata.write_text(json.dumps(pkg.get_data_to_cache()))
                         if watcher.should_stop():
                             raise SourceError(self.i18n['cancel'].capitalize())
+                        current_ignored = self._read_ignored_updates()
+                        specific = self._resolve_legacy_ignore(pkg.name, current_ignored)
+                        if specific != current_ignored:
+                            self._write_ignored_updates(specific)
                         replacement.publish(work, image, desktop, {**files, out / 'data.json': metadata})
                 finally:
                     if not image.exists() and out.is_dir() and not any(out.iterdir()):
@@ -970,35 +975,53 @@ class AppImageManager(SoftwareManager, SettingsController):
         return ignored
 
     def ignore_update(self, pkg: AppImage):
-        current_ignored = self._read_ignored_updates()
-
-        if pkg.name not in current_ignored:
-            current_ignored.add(pkg.name)
-            self._write_ignored_updates(current_ignored)
-
-        pkg.updates_ignored = True
+        with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
+            self._set_update_ignored(pkg, True)
 
     def _write_ignored_updates(self, names: Set[str]):
-        Path(APPIMAGE_CONFIG_DIR).mkdir(parents=True, exist_ok=True)
-        ignored_list = [*names]
-        ignored_list.sort()
-
-        with open(UPDATES_IGNORED_FILE, 'w+') as f:
-            if ignored_list:
-                for ignored in ignored_list:
-                    f.write(f'{ignored}\n')
-            else:
-                f.write('')
+        path = Path(UPDATES_IGNORED_FILE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as stream:
+            staged = Path(stream.name)
+            try:
+                stream.writelines(f'{name}\n' for name in sorted(names))
+                stream.flush()
+                os.fsync(stream.fileno())
+                staged.replace(path)
+            finally:
+                staged.unlink(missing_ok=True)
 
     def revert_ignored_update(self, pkg: AppImage):
+        with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
+            self._set_update_ignored(pkg, False)
+
+    def _set_update_ignored(self, pkg, ignore):
         current_ignored = self._read_ignored_updates()
+        specific = self._resolve_legacy_ignore(pkg.name, current_ignored)
+        key = 'id:' + self._installation_id(Path(pkg.get_disk_data_path()), pkg.install_id)
+        updated = specific | {key} if ignore else specific - {key}
+        if updated != current_ignored:
+            self._write_ignored_updates(updated)
+        pkg.updates_ignored = ignore
 
-        if current_ignored and pkg.name in current_ignored:
-            current_ignored.remove(pkg.name)
+    @staticmethod
+    def _installation_id(path, installation_id):
+        return installation_id or uuid5(NAMESPACE_URL, path.absolute().as_uri()).hex
 
-            self._write_ignored_updates(current_ignored)
-
-        pkg.updates_ignored = False
+    def _resolve_legacy_ignore(self, name, ignored):
+        if name not in ignored:
+            return ignored
+        specific = ignored - {name}
+        for path in Path(INSTALLATION_DIR).glob('*/data.json'):
+            if path.parent.is_symlink() or path.is_symlink() or path.parent.name.startswith('.'):
+                continue
+            try:
+                data = json.loads(path.read_text())
+                if data.get('name') == name:
+                    specific.add('id:' + self._installation_id(path, data.get('install_id')))
+            except (OSError, ValueError, TypeError, AttributeError):
+                self.logger.warning('Could not read AppImage metadata at %s', path)
+        return specific
 
     def update_database(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         try:

@@ -79,7 +79,7 @@ class ReplacementTest(TestCase):
             (self.new_release, self.old_release, self.older_release), True, 8)
         self.manager.catalogue = CatalogueIndex(root / 'catalogue.sqlite')
         for name, value in dict(INSTALLATION_DIR=self.live.parent, DESKTOP_ENTRIES_DIR=self.desktop.parent,
-                                APPIMAGE_CONFIG_DIR=root, UPDATES_IGNORED_FILE=self.ignored).items():
+                                UPDATES_IGNORED_FILE=self.ignored).items():
             stack.enter_context(patch.object(controller, name, str(value)))
 
     def upgrade(self):
@@ -475,6 +475,37 @@ class ReplacementTest(TestCase):
         self.assertTrue(self.manager.uninstall(installed, None, self.watcher).success)
         self.assertFalse(desktop.exists())
         self.assertEqual(data_before, self.source.read_bytes())
+
+    def test_new_same_name_installation_has_independent_update_preferences(self):
+        self.prepare_candidate()
+        with patch.object(controller.SymlinksVerifier, 'create_symlink'):
+            result = self.manager.install(AppImage(name='Demo', version='2', imported=True, manual_update=True,
+                                                   local_file_path=str(self.source), i18n=self.pkg.i18n),
+                                          None, None, self.watcher)
+        self.assertTrue(result.success)
+
+        current = {pkg.version: pkg for pkg in self.manager.read_installed(None).installed}
+        self.assertTrue(current['1'].updates_ignored)
+        self.assertFalse(current['2'].updates_ignored)
+        self.manager.ignore_update(current['2'])
+        self.manager.revert_ignored_update(current['1'])
+        current = {pkg.version: pkg for pkg in self.manager.read_installed(None).installed}
+        self.assertFalse(current['1'].updates_ignored)
+        self.assertTrue(current['2'].updates_ignored)
+        self.assertEqual({'Other', f'id:{current["2"].install_id}'}, set(self.ignored.read_text().splitlines()))
+
+    def test_resume_one_of_existing_same_name_legacy_installations(self):
+        other = self.live.parent / 'other-publisher'
+        other.mkdir()
+        (other / 'data.json').write_text(json.dumps({'name': 'Demo', 'version': '2', 'install_id': 'other'}))
+        installed = self.manager.read_installed(None).installed
+        self.assertTrue(all(pkg.updates_ignored for pkg in installed))
+
+        original = next(pkg for pkg in installed if pkg.version == '1')
+        self.manager.revert_ignored_update(original)
+        current = {pkg.version: pkg.updates_ignored for pkg in self.manager.read_installed(None).installed}
+        self.assertEqual({'1': False, '2': True}, current)
+        self.assertEqual({'Other', 'id:other'}, set(self.ignored.read_text().splitlines()))
 
     def test_changing_channel_does_not_replace_the_installed_artifact(self):
         chosen = UpdateSource('github_releases', 'example/demo', 'prerelease',
