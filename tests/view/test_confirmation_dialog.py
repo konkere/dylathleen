@@ -1,10 +1,12 @@
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 from PyQt5.QtWidgets import QApplication, QScrollArea, QWidget
 
 from dylathleen.api.abstract.view import FormComponent, InputOption, SelectViewType, SingleSelectComponent, TextInputComponent
 from dylathleen.view.qt.components import to_widget
 from dylathleen.view.qt.dialog import ConfirmationDialog
+from dylathleen.view.qt.thread import DowngradePackage
 from dylathleen.view.util.translation import I18n, get_locale_keys
 
 
@@ -44,3 +46,22 @@ class ConfirmationDialogTest(TestCase):
         widget.setMinimumHeight(self.qt.primaryScreen().availableGeometry().height() * 2)
         scroll = self._show([widget])
         self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+
+    def test_declined_rollback_is_distinct_from_a_failed_retry(self):
+        manager = Mock()
+        action = DowngradePackage(manager=manager, i18n={}, pkg=Mock())
+        results = []
+        action.signal_finished.connect(results.append)
+        action.signal_confirmation.connect(lambda _: action.confirm(False))
+        manager.downgrade.side_effect = lambda pkg, password, watcher: watcher.request_confirmation('Rollback', None)
+
+        with patch.object(action, 'request_backup', return_value=(True, None)), \
+                patch('dylathleen.view.qt.thread.CoreConfigManager'):
+            action.run()
+            action.pkg = Mock()
+            manager.downgrade.side_effect = None
+            manager.downgrade.return_value = False
+            action.run()
+
+        self.assertEqual([(False, True), (False, False)],
+                         [(res['success'], res['cancelled']) for res in results])

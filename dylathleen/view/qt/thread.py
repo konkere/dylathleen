@@ -659,13 +659,15 @@ class DowngradePackage(AsyncAction):
                 self.root_pwd = None
                 return
 
+            self.confirmation_res = None
             try:
                 success = self.manager.downgrade(self.pkg.model, self.root_pwd, self)
             except (requests.exceptions.ConnectionError, NoInternetException) as e:
                 success = False
                 self.print(self.i18n['internet.required'])
             finally:
-                self.notify_finished({'app': self.pkg, 'success': success})
+                self.notify_finished({'app': self.pkg, 'success': success,
+                                      'cancelled': not success and self.confirmation_res is False})
                 self.pkg = None
                 self.root_pwd = None
 

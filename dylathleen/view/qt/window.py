@@ -1263,10 +1263,11 @@ class ManageWindow(QWidget):
             notify_tray()
         else:
             self.comp_manager.restore_state(ACTION_DOWNGRADE)
-            self._show_console_errors()
+            if not res.get('cancelled'):
+                self._show_console_errors()
 
-            if self._can_notify_user():
-                util.notify_user(self.i18n['notification.downgrade.failed'])
+                if self._can_notify_user():
+                    util.notify_user(self.i18n['notification.downgrade.failed'])
 
     def begin_show_info(self, pkg: dict):
         self._begin_action(self.i18n['manage_window.status.info'], action_id=ACTION_INFO)
