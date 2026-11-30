@@ -123,6 +123,54 @@ fi''')
         credential.unlink()
 
 
+def cached_upgrades(fixtures, folder, base, public_updates):
+    name = 'dylath-test-cache'
+    releases = [fixtures.build(folder, name, f'{number}.0') for number in (1, 2, 3)]
+    subprocess.run(['dpkg', '-i', releases[0]], check=True)
+    fixtures.STATE.write_text(f'{name} 1 website\n')
+    metadata = folder / 'latest.txt'
+    recipe = fixtures.RECIPES / name
+    recipe.write_text(fixtures.FIXTURE.split('VERSION_PUBLISHED=', 1)[0] + f'get_website "{base}/{metadata.name}"\n'
+                      'URL=$(cat "${CACHE_FILE}")\nVERSION_PUBLISHED=${URL##*-}\nVERSION_PUBLISHED=${VERSION_PUBLISHED%.deb}\n')
+    cache = Path('/var/cache/deb-get') / f'{name}.html'
+    untouched = cache.with_name('dylath-test-unrelated-release.html')
+    cache.parent.mkdir(exist_ok=True)
+    untouched.write_text('outside the requested packages')
+    indexes = {p: p.stat().st_mtime_ns for p in Path('/var/lib/apt/lists').iterdir() if p.is_file()}
+
+    for action, before, after in (('upgrade-one', 1, 2), ('upgrade', 2, 3)):
+        stale = f'{base}/{releases[before - 1].name}\n'
+        current = f'{base}/{releases[after - 1].name}\n'
+        metadata.write_text(current)
+        cache.write_text(stale)
+        # The native cache can look recent even though its contents are old.
+        timestamp = time.time() + 60
+        os.utime(cache, (timestamp, timestamp))
+        cached_mtime = cache.stat().st_mtime_ns
+        report = public_updates()
+        key = 'debget:' + name
+        assert report['updates'][key] == f'{after}.0' and key not in report['stale'], report
+        assert cache.read_text() == stale and cache.stat().st_mtime_ns == cached_mtime
+
+        request = {'operation': 'native', 'action': action, 'packages': [name] if action == 'upgrade-one' else []}
+        plans = []
+        backend.debget(request, '', Watcher(), lambda plan: plans.append(plan) or True)
+        assert plans and name in plans[0] and fixtures.version(name) == f'{after}.0', plans
+        assert cache.read_text() == current
+        try:
+            backend.debget(request, '', Watcher(), lambda _: True)
+        except OSError as error:
+            expected = f'{name} was not upgraded' if action == 'upgrade-one' else 'No registered deb-get package was upgraded'
+            assert expected in str(error), error
+        else:
+            raise AssertionError('An unchanged dpkg version was reported as an upgrade')
+        assert fixtures.version(name) == f'{after}.0'
+
+    assert untouched.read_text() == 'outside the requested packages'
+    assert {p: p.stat().st_mtime_ns for p in Path('/var/lib/apt/lists').iterdir() if p.is_file()} == indexes
+    print('Fresh background data, a stale native cache, selected and bulk upgrades, and unchanged dpkg versions verified.')
+
+
 def upgrade_debget(fixtures, previous, candidate):
     """Exercise the upstream DEBs with deterministic local recipes and downloads."""
     repo = fixtures.ROOT / '01-main.repo'
@@ -189,6 +237,7 @@ def upgrade_debget(fixtures, previous, candidate):
             plans.clear()
             operation('upgrade-one', tool, lambda plan: plans.append(plan) or True)
             assert plans and tool in plans[0] and fixtures.version(tool) == '2.0', plans
+            cached_upgrades(fixtures, folder, f'http://127.0.0.1:{server.server_port}', public_updates)
             print('Public checks on both upstream versions, deb-get self-upgrade and a subsequent guarded upgrade verified.')
         finally:
             server.shutdown()

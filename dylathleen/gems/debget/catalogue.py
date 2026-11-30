@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote
 
-from dylathleen.gems.debget.privileged import PKG, ROOT, DebGetError, package, recipe_text, registered
+from dylathleen.gems.debget.privileged import PKG, ROOT, DebGetError, installed_versions, package, recipe_text, registered
 
 PLATFORM = {
     'bookworm': ('debian', '12'), 'trixie': ('debian', '13'),
@@ -133,21 +133,6 @@ def read_catalogue(root=ROOT):
     if len(result['deb-get']) > 1:
         result['deb-get'].append(result['deb-get'].pop(0))
     return result
-
-
-def installed_versions(names):
-    if not names:
-        return {}
-    result = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${Package}\t${Version}\t${db:Status-Status}\n', '--', *names],
-                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
-    if result.returncode not in (0, 1):
-        raise DebGetError('Could not read installed package versions from dpkg.')
-    statuses = {}
-    for line in result.stdout.splitlines():
-        parts = line.split('\t')
-        if len(parts) == 3 and parts[0] in names and parts[2] in {'installed', 'config-files'}:
-            statuses[parts[0]] = (parts[1], parts[2])
-    return statuses
 
 
 def apt_candidate(name):

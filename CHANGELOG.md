@@ -1,3 +1,8 @@
+# Unreleased
+
+- Refresh deb-get release metadata for selected packages before upgrading, without refreshing system-wide APT indexes.
+- Verify upgrades against dpkg and report when no installed package advances to a newer version.
+
 # Dylath-Leen 0.6.2 — 2026-11-30
 
 - System package changes over SSH with X11 forwarding can request Polkit authorization in the SSH terminal. Dylath-Leen starts `pkttyagent` as a fallback and stops it when the GUI closes. The graphical agent takes precedence when available.

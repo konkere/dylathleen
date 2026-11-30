@@ -314,7 +314,7 @@ class DebGetManager(SoftwareManager, SettingsController):
             if watcher.should_stop():
                 return False
             try:
-                success = self._apply(item.pkg, 'install', root_password, watcher, stop_on_denial=True) and success
+                success = self._apply(item.pkg, 'upgrade-one', root_password, watcher, stop_on_denial=True) and success
             except backend.AuthorizationDenied:
                 return False
             watcher.change_progress(round((index + 1) * 100 / len(requirements.to_upgrade)))

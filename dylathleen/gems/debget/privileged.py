@@ -28,6 +28,7 @@ MARKER = 'DYLATHLEEN_DEBGET '
 LIMIT = 256 * 1024
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C',
        'HOME': '/root', 'DISABLE_APT': 'y'}
+DPKG_ENV = {'PATH': ENV['PATH'], 'LC_ALL': 'C'}
 
 
 class DebGetError(Exception):
@@ -86,6 +87,28 @@ def registered(root=ROOT):
         if len(fields) == 3 and PKG.fullmatch(fields[0]) and fields[1].isdigit() and fields[2] in METHODS:
             result[fields[0]] = fields[2]
     return result
+
+
+def installed_versions(names):
+    if not names:
+        return {}
+    result = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${Package}\t${Version}\t${db:Status-Status}\n', '--', *names],
+                            env=DPKG_ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    if result.returncode not in (0, 1):
+        raise DebGetError('Could not read installed package versions from dpkg.')
+    statuses = {}
+    for line in result.stdout.splitlines():
+        parts = line.split('\t')
+        if len(parts) == 3 and parts[0] in names and parts[2] in {'installed', 'config-files'}:
+            statuses[parts[0]] = (parts[1], parts[2])
+    return statuses
+
+
+def version_is_newer(version, installed):
+    result = subprocess.run(['/usr/bin/dpkg', '--compare-versions', version, 'gt', installed], env=DPKG_ENV, timeout=5)
+    if result.returncode not in (0, 1):
+        raise DebGetError('Could not compare Debian package versions.')
+    return result.returncode == 0
 
 
 def emit(event, **fields):
@@ -346,6 +369,31 @@ def install_guards(folder):
             raise DebGetError('Failed to verify deb-get transaction guard: ' + name)
 
 
+def expire_metadata(names):
+    if not names:
+        return
+    # Older deb-get versions do not create the cache directory during show.
+    if not secure(CACHE, directory=True, missing=True):
+        CACHE.mkdir(mode=0o755, exist_ok=True)
+        secure(CACHE, directory=True)
+    # deb-get otherwise decides whether to reuse these files from their mtime.
+    # Invalidate just the selected recipe data, regardless of its timestamp.
+    for name in names:
+        for suffix in ('json_extract', 'html'):
+            path = CACHE / f'{name}.{suffix}'
+            if secure(path, missing=True):
+                path.unlink(missing_ok=True)
+
+
+def verify_upgrade(before, name=None):
+    for package_name, (version, status) in installed_versions(before).items():
+        if status == 'installed' and version != before[package_name] and version_is_newer(version, before[package_name]):
+            return
+    if name:
+        raise DebGetError(f'{name} was not upgraded from version {before[name]}. Review the deb-get output.')
+    raise DebGetError('No registered deb-get package was upgraded. Review the deb-get output.')
+
+
 def native_request(request):
     action = request['action']
     names = [package(name) for name in request.get('packages', [])]
@@ -372,6 +420,12 @@ def native_request(request):
     token = request.get('token', '')
     if token and not re.fullmatch(r'[a-zA-Z0-9_-]{1,512}', token):
         raise DebGetError('Invalid DEBGET_TOKEN format.')
+    upgrading = action in {'upgrade', 'upgrade-one'}
+    if upgrading:
+        before = {name: version for name, (version, status) in installed_versions(sorted(allowed)).items()
+                  if status == 'installed'}
+        if not before:
+            raise DebGetError('No selected deb-get package is installed.')
     # /run can be mounted noexec. Keep a private copy of the executable guards
     # on the package filesystem so a self-update or removal cannot replace them.
     guard_root = Path('/usr/lib/dylathleen')
@@ -395,12 +449,24 @@ def native_request(request):
                'DG_APT_HOOK': str(tools / 'apt-hook'), 'APT_CONFIG': str(config)}
         if action in {'update', 'catalogue', 'show'}:
             env['DEBGET_CACHE_RTN'] = '0' if action in {'update', 'catalogue'} else '60'
-        if action == 'reinstall' and state.get(names[0]) in {'github', 'gitlab', 'website'}:
-            code = run_native(['show', *names], {**env, 'DG_ACTION': 'show'})
+        refresh = []
+        if upgrading:
+            # Native upgrade and reinstall consume cached releases. Native show
+            # fetches them without a catalogue update or an APT index refresh.
+            refresh = names or [name for name in before if has_recipe(name)]
+            expire_metadata(refresh)
+        elif action == 'reinstall' and state.get(names[0]) in {'github', 'gitlab', 'website'}:
+            refresh = names
+        if refresh:
+            code = run_native(['show', *refresh], {**env, 'DG_ACTION': 'show'})
             if code or (folder / 'failed').exists():
                 return code or 1
         code = run_native([*arguments, *names], env)
-        return code or int((folder / 'failed').exists())
+        if code or (folder / 'failed').exists():
+            return code or 1
+        if upgrading:
+            verify_upgrade(before, names[0] if names else None)
+        return 0
 
 
 def check_native_paths():

@@ -95,7 +95,8 @@ def test_removal(directory):
     assert STATE.read_bytes() == before and status(first) == 'installed'
     (RECIPES / first).write_text(FIXTURE)
     code, output = invoke('upgrade', user=True)
-    assert code == 0 and status(keep) == 'installed' and '"event": "transaction"' in output, output
+    assert code and 'No registered deb-get package was upgraded' in output and status(keep) == 'installed', output
+    assert '0 upgraded, 0 newly installed' in output and version(apt_fixture) == '1.0', output
     code, output = invoke('remove', first, 'no')
     assert code and status(first) == 'installed' and STATE.read_bytes() == before, output
     code, output = invoke('remove', keep)

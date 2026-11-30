@@ -1,13 +1,12 @@
 """Public inventory. Never serialize native registry extensions or recipe text."""
 import json
 import re
-import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from dylathleen.gems.bin import registry
 from dylathleen.gems.debget import catalogue
-from dylathleen.gems.debget.privileged import atomic_file, secure
+from dylathleen.gems.debget.privileged import atomic_file, secure, version_is_newer
 
 STATE = Path('/var/lib/dylathleen')
 CACHE = STATE / 'inventory.json'
@@ -71,4 +70,4 @@ def persist(data):
 def newer(version, installed):
     if not re.fullmatch(r'[0-9][0-9A-Za-z.+:~\-]{0,199}', version):
         raise ValueError('Invalid published Debian version')
-    return subprocess.run(['/usr/bin/dpkg', '--compare-versions', version, 'gt', installed], timeout=5).returncode == 0
+    return version_is_newer(version, installed)

@@ -96,7 +96,10 @@ class AptBoundaryTest(TestCase):
                 mock.patch.object(helper, 'check_native_paths'),
                 mock.patch.object(helper, 'install_guards'),
                 mock.patch.object(helper, 'verify_native'),
-                mock.patch.object(helper, 'registered', return_value={}),
+                mock.patch.object(helper, 'registered', return_value={'fixture': 'apt'}),
+                mock.patch.object(helper, 'has_recipe', return_value=False),
+                mock.patch.object(helper, 'installed_versions', side_effect=[{'fixture': ('1', 'installed')},
+                                                                            {'fixture': ('2', 'installed')}]),
                 mock.patch.object(subprocess, 'check_output', side_effect=AssertionError('Unexpected version probe')),
                 mock.patch.object(helper, 'TemporaryDirectory', return_value=TemporaryDirectory()),
             ):
@@ -121,12 +124,34 @@ class AptBoundaryTest(TestCase):
     def test_missing_guard_never_invokes_debget(self):
         with (mock.patch.object(helper, 'GUARD', Path('/missing/dylathleen/guard')),
               mock.patch.object(helper, 'secure'), mock.patch.object(helper, 'check_native_paths'),
-              mock.patch.object(helper, 'verify_native'), mock.patch.object(helper, 'registered', return_value={}),
+              mock.patch.object(helper, 'verify_native'), mock.patch.object(helper, 'registered', return_value={'fixture': 'apt'}),
+              mock.patch.object(helper, 'installed_versions', return_value={'fixture': ('1', 'installed')}),
               mock.patch.object(helper, 'TemporaryDirectory', return_value=TemporaryDirectory()),
               mock.patch.object(helper, 'run_native') as native):
-            with self.assertRaises(helper.DebGetError):
+            with self.assertRaisesRegex(helper.DebGetError, 'cannot execute'):
                 helper.native_request({'action': 'upgrade', 'packages': []})
             native.assert_not_called()
+
+    def test_upgrade_requires_a_newer_installed_debian_version(self):
+        before = {'fixture': '1:2.0'}
+        for value in (('1:2.0', 'installed'), ('1:2.0~rc1', 'installed'), ('1:3.0', 'config-files'), None):
+            with self.subTest(value=value), mock.patch.object(helper, 'installed_versions',
+                                                               return_value={'fixture': value} if value else {}):
+                with self.assertRaisesRegex(helper.DebGetError, 'fixture was not upgraded from version 1:2.0'):
+                    helper.verify_upgrade(before, 'fixture')
+        with mock.patch.object(helper, 'installed_versions', return_value={'fixture': ('1:2.0-1', 'installed')}):
+            helper.verify_upgrade(before, 'fixture')
+
+    def test_metadata_refresh_creates_the_cache_and_expires_only_selected_files(self):
+        with TemporaryDirectory() as root:
+            cache = Path(root) / 'cache'
+            with (mock.patch.object(helper, 'CACHE', cache),
+                  mock.patch.object(helper, 'secure', side_effect=lambda path, **_: path.exists())):
+                helper.expire_metadata(['fixture'])
+                for name in ('fixture.json_extract', 'fixture.html', 'fixture.deb', 'unrelated.html'):
+                    (cache / name).touch()
+                helper.expire_metadata(['fixture'])
+                self.assertEqual({entry.name for entry in cache.iterdir()}, {'fixture.deb', 'unrelated.html'})
 
     def test_final_plan_cannot_remove_unrelated_package(self):
         lines = ['VERSION 2\n', 'name=value\n', '\n', 'fixture 1 > - **REMOVE**\n']

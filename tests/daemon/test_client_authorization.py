@@ -50,4 +50,6 @@ class AuthorizationTest(TestCase):
                     setattr(manager, operation, update)
                     self.assertFalse(manager.upgrade(requirements, None, watcher))
                     self.assertEqual([entry.args[0] for entry in update.call_args_list], packages)
+                    if manager_class is DebGetManager:
+                        self.assertEqual([entry.args[1] for entry in update.call_args_list], ['upgrade-one'] * len(packages))
                     manager._error.assert_called_once_with(watcher, failure)
