@@ -1,9 +1,22 @@
+from pathlib import Path
 from unittest import TestCase
 
+from dylathleen.gems import appimage
 from dylathleen.gems.appimage.util import replace_desktop_entry_exec_command
+from dylathleen.view.util.translation import get_locale_keys
 
 
 class TestUtil(TestCase):
+
+    def test_supported_locale_labels_for_source_actions(self):
+        directory = str(Path(appimage.__file__).parent / 'resources' / 'locale')
+        for locale in ('en', 'ru'):
+            with self.subTest(locale=locale):
+                _, labels = get_locale_keys(locale, directory)
+                self.assertEqual('AppImage', labels['gem.appimage.label'])
+                self.assertTrue(labels['appimage.source.install'])
+                self.assertTrue(labels['appimage.source.choose_release'])
+                self.assertTrue(labels['appimage.source.source_review'])
 
     def test_replace_desktop_entry_exec_command__only_one_exec_field_no_spaces_and_no_params(self):
         desktop_entry = """

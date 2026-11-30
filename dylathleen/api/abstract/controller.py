@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import List, Set, Type, Tuple, Optional, Generator, TypeVar
@@ -15,6 +16,12 @@ from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, Packag
 from dylathleen.api.abstract.view import ViewComponent
 
 P = TypeVar('P', bound=SoftwarePackage)
+
+
+@dataclass(frozen=True)
+class UpdateCheckStatus:
+    incomplete: bool = False
+    review_required: bool = False
 
 
 class SearchResult:
@@ -368,8 +375,8 @@ class SoftwareManager(ABC):
         """
         pass
 
-    def updates_incomplete(self) -> bool:
-        return False
+    def update_check_status(self) -> UpdateCheckStatus:
+        return UpdateCheckStatus()
 
     @abstractmethod
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:

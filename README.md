@@ -10,6 +10,16 @@ Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/re
 
 Refresh to list installed software, search by name, or filter the list by package manager. Select updates and review the confirmation before applying them. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
 
+## AppImage
+
+Search uses a local SQLite snapshot of [AppImageHub](https://appimage.github.io/). The last good snapshot is searchable offline. Each installed x86-64 AppImage tracks its own publisher, release channel and filename rule independently of the catalogue. GitHub releases are fetched on demand. You can set `DYLATHLEEN_GITHUB_TOKEN` in the launching environment to increase the GitHub API allowance. The token is sent only to `api.github.com`.
+
+Open **Actions → Install AppImage from a source** to enter a GitHub repository or a direct HTTPS URL. Use **Install AppImage file** to install a local copy. GitHub provides release history and downgrade candidates. Direct HTTPS sources can detect changes through a strong ETag or Last-Modified value and can be pinned by SHA-256. For detached OpenPGP verification, provide a trusted keyring and have `gpgv` available.
+
+If a release no longer matches the saved filename rule or matches several files, use **Choose release or build variant** in the application row. Dylath-Leen displays the publisher, version, filename and verified architecture before asking you to confirm. The replacement and new rule are saved together. **Configure AppImage update source** lets you explicitly choose a source or channel. **Upgrade file** remains available for existing installations without a confirmed source. Existing Dylath-Leen installations retain their files and desktop integration during migration.
+
+The tray reports incomplete checks and highlights AppImages that need review. `dylathleen-cli updates --format json --with-status` includes the `incomplete` and `review_required` fields alongside `updates`.
+
 ## System service
 
 The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. The timer checks for updates hourly by default. System changes require Polkit authorization, and deb-get package transactions show the APT plan for confirmation. [Timer, credentials, system directories and security review](docs/system-service.md)
@@ -45,7 +55,7 @@ The inventory joins installed deployments to the remote update list by user/syst
 
 ## Formats and platform targets
 
-Flatpak 1.12 or newer is required. Configure a Flatpak remote for the desired installation. Snap needs a running snapd. The AppImage backend targets x86-64 and uses the SQLite catalogue archive provided by [bauh-files](https://github.com/vinifmor/bauh-files/tree/master/appimage). Network services, catalogue availability and desktop authorization affect individual transactions.
+Flatpak 1.12 or newer is required. Configure a Flatpak remote for the desired installation. Snap needs a running snapd. Network services, catalogue availability and desktop authorization affect individual transactions.
 
 CI targets Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13. Run `/usr/bin/python3 -m unittest discover` with the system dependencies installed. The build accepts SOURCE_DATE_EPOCH and uses a fixed default for repeatable archives. CI produces downloadable build artifacts. See [implementation notes](docs/iteration-1.md) for limitations and outstanding work.
 

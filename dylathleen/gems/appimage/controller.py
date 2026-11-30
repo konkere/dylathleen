@@ -20,7 +20,7 @@ from colorama import Fore
 
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, UpgradeRequirements, UpgradeRequirement, \
-    TransactionResult, SoftwareAction, SettingsView, SettingsController
+    TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, PackageUpdate, CustomSoftwareAction
@@ -90,7 +90,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         self.catalogue = CatalogueIndex(Path(APPIMAGE_CACHE_DIR) / 'catalogue.sqlite')
         self.catalogue_adapter = AppImageHub()
         self.resolvers = SourceResolvers((GithubReleases(Path(APPIMAGE_CACHE_DIR) / 'releases'), HttpsSource()))
-        self._incomplete_update_check = False
+        self._update_check_status = UpdateCheckStatus()
 
     def supports_offline_search(self):
         return True
@@ -353,8 +353,8 @@ class AppImageManager(SoftwareManager, SettingsController):
         pkg.url_download_latest_version = new.url
         pkg.update_candidate = source, release, new
 
-    def updates_incomplete(self):
-        return self._incomplete_update_check
+    def update_check_status(self):
+        return self._update_check_status
 
 
     def install_file(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
@@ -848,8 +848,10 @@ class AppImageManager(SoftwareManager, SettingsController):
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         installed = self.read_installed(None, internet_available=internet_available).installed
-        self._incomplete_update_check = any(pkg.source_problem and pkg.source_problem != 'source_pinned'
-                                            for pkg in installed if not pkg.updates_ignored)
+        problems = {pkg.source_problem for pkg in installed if pkg.source_problem and not pkg.updates_ignored}
+        self._update_check_status = UpdateCheckStatus(incomplete=bool(problems - {'source_pinned'}),
+                                                      review_required=bool(problems & {'source_review',
+                                                                                       'source_republished'}))
         return [PackageUpdate(pkg_id=pkg.id, pkg_type='AppImage', version=pkg.latest_version, name=pkg.name)
                 for pkg in installed if pkg.update and not pkg.updates_ignored]
 

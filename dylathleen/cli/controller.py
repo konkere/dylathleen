@@ -1,4 +1,5 @@
 import json
+from dataclasses import asdict
 
 from dylathleen.cli import __app_name__
 from dylathleen.view.core.controller import GenericSoftwareManager
@@ -14,12 +15,14 @@ class CLIManager:
 
     def list_updates(self, output_format: str, with_status: bool = False):
         updates = self.manager.list_updates()
-        incomplete = self.manager.updates_incomplete()
+        status = self.manager.update_check_status()
+        status_message = ('AppImage source or build variant needs review' if status.review_required else
+                          'AppImage update check incomplete')
 
         json_output = output_format == 'json'
 
         if not updates and not json_output:
-            self._print('AppImage update check incomplete' if incomplete else 'No updates available')
+            self._print(status_message if status.incomplete else 'No updates available')
             return
 
         if not json_output:
@@ -27,8 +30,8 @@ class CLIManager:
 
             for idx, u in enumerate(updates):
                 print('{}. Name: {}\tVersion: {}\tType: {}'.format(idx+1, u.name, u.version, u.type))
-            if incomplete:
-                self._print('AppImage update check incomplete')
+            if status.incomplete:
+                self._print(status_message)
         else:
             records = [u.__dict__ for u in updates]
-            print(json.dumps({'updates': records, 'incomplete': incomplete} if with_status else records))
+            print(json.dumps({'updates': records, **asdict(status)} if with_status else records))

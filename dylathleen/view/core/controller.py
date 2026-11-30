@@ -6,7 +6,7 @@ from threading import Thread
 from typing import List, Set, Type, Tuple, Dict, Optional, Generator, Callable
 
 from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, ApplicationContext, UpgradeRequirements, \
-    UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController
+    UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, CustomSoftwareAction
@@ -451,8 +451,10 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
 
         return updates
 
-    def updates_incomplete(self) -> bool:
-        return any(manager.updates_incomplete() for manager in self.working_managers)
+    def update_check_status(self) -> UpdateCheckStatus:
+        statuses = [manager.update_check_status() for manager in self.working_managers]
+        return UpdateCheckStatus(incomplete=any(status.incomplete for status in statuses),
+                                 review_required=any(status.review_required for status in statuses))
 
     def list_warnings(self, internet_available: bool = None) -> List[str]:
         warnings = []

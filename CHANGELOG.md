@@ -1,5 +1,7 @@
 # Unreleased
 
+- Use AppImageHub for discovery and each AppImage installation's own update source. Keep the last valid catalogue snapshot for offline search and remove the runtime dependency on bauh-files.
+- Install x86-64 AppImages from GitHub Releases, a direct HTTPS URL or a local file. Preserve existing installations and ask for an explicit choice when the saved build rule no longer identifies one artifact. The CLI and tray report when an update check needs review.
 - Removed application recommendations and category browsing. Search and package manager filters remain available, and AppImage launchers retain desktop menu metadata.
 - Refresh deb-get release metadata for selected packages before upgrading, without refreshing system-wide APT indexes.
 - Verify upgrades against dpkg and report when no installed package advances to a newer version.

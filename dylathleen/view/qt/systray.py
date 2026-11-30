@@ -33,7 +33,7 @@ def get_cli_path() -> str:
     return sibling if os.access(sibling, os.X_OK) else shutil.which(CLI_NAME)
 
 
-def list_updates(logger: logging.Logger) -> Optional[Tuple[List[PackageUpdate], bool]]:
+def list_updates(logger: logging.Logger) -> Optional[Tuple[List[PackageUpdate], bool, bool]]:
     cli_path = get_cli_path()
     if not cli_path:
         logger.warning('"%s" seems not to be installed', CLI_NAME)
@@ -46,7 +46,7 @@ def list_updates(logger: logging.Logger) -> Optional[Tuple[List[PackageUpdate], 
         result = json.loads(output)
         updates = [PackageUpdate(pkg_id=u['id'], name=u['name'], version=u['version'], pkg_type=u['type'])
                    for u in result['updates']]
-        return updates, bool(result['incomplete'])
+        return updates, bool(result['incomplete']), bool(result.get('review_required'))
     except (ValueError, KeyError, TypeError):
         logger.warning('Command "%s updates" returned invalid JSON', CLI_NAME)
         return None
@@ -54,7 +54,7 @@ def list_updates(logger: logging.Logger) -> Optional[Tuple[List[PackageUpdate], 
 
 class UpdateCheck(QThread):
 
-    signal = pyqtSignal(list, bool)
+    signal = pyqtSignal(list, bool, bool)
 
     def __init__(self, check_interval: int, lock: Lock, check_file: bool, logger: logging.Logger, parent=None):
         super(UpdateCheck, self).__init__(parent)
@@ -159,6 +159,7 @@ class TrayIcon(QSystemTrayIcon):
         self.update_notification = bool(config['system']['notifications'])
         self.lock_notify = Lock()
         self.check_incomplete = False
+        self.check_review_required = False
 
         self.check_lock = Lock()
         self.check_thread = UpdateCheck(check_interval=int(config['updates']['check_interval']), check_file=False, lock=self.check_lock, logger=logger)
@@ -190,12 +191,15 @@ class TrayIcon(QSystemTrayIcon):
         if result is not None:
             self.notify_updates(*result, notify_user=notify_user)
 
-    def notify_updates(self, updates: List[PackageUpdate], check_incomplete: bool = False, notify_user: bool = True):
+    def notify_updates(self, updates: List[PackageUpdate], check_incomplete: bool = False,
+                       review_required: bool = False, notify_user: bool = True):
         with self.lock_notify:
             update_keys = {f'{up.type}:{up.id}:{up.version}' for up in updates}
             changed = bool(update_keys.difference(self.last_updates))
             became_incomplete = check_incomplete and not self.check_incomplete
+            became_review_required = review_required and not self.check_review_required
             self.check_incomplete = check_incomplete
+            self.check_review_required = review_required
             if updates or not check_incomplete:
                 self.last_updates = update_keys
 
@@ -213,13 +217,15 @@ class TrayIcon(QSystemTrayIcon):
             else:
                 message = f"{self.i18n['tray.action.manage']} ({DISPLAY_NAME})"
 
-            if check_incomplete:
+            if review_required:
+                message += '\n' + self.i18n['tray.warning.appimage_review']
+            elif check_incomplete:
                 message += '\n' + self.i18n['tray.warning.incomplete_appimage']
             self.setToolTip(message)
             new_icon = self.icon_updates if self.last_updates else self.icon_default
             if self.icon().cacheKey() != new_icon.cacheKey():
                 self.setIcon(new_icon)
-            if self.update_notification and notify_user and (changed or became_incomplete):
+            if self.update_notification and notify_user and (changed or became_incomplete or became_review_required):
                 util.notify_user(msg=message)
 
     def show_manage_window(self):

@@ -333,7 +333,8 @@ class ReplacementTest(TestCase):
         self.manager.resolvers.releases.return_value = ReleaseResult((self.renamed_release(), self.old_release), True, 8)
 
         self.assertEqual([], self.manager.list_updates(True))
-        self.assertTrue(self.manager.updates_incomplete())
+        self.assertTrue(self.manager.update_check_status().incomplete)
+        self.assertTrue(self.manager.update_check_status().review_required)
         installed, = self.manager.read_installed(None, internet_available=True).installed
         self.assertEqual('source_review', installed.source_problem)
         self.assertFalse(installed.update)

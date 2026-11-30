@@ -49,7 +49,8 @@ appimage.task.symlink_check=Checking symlinks
 appimage.uninstall.error.remove_folder=Could not remove the application installation directory {}
 appimage.warning.missing_db_files={appimage} database files were not found. Some actions will not work properly.
 gem.appimage.info=Applications published at https://appimage.github.io/
-gem.appimage.label=AppImageappimage.source.install=Install AppImage from a source
+gem.appimage.label=AppImage
+appimage.source.install=Install AppImage from a source
 appimage.source.configure=Configure AppImage update source
 appimage.source.manual=Manual updates from a file
 appimage.source.type=Source type

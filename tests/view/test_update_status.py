@@ -1,31 +1,47 @@
 import io
 import json
 from contextlib import redirect_stdout
+from threading import Lock
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from dylathleen.api.abstract.controller import UpdateCheckStatus
 from dylathleen.cli.controller import CLIManager
-from dylathleen.view.qt.systray import list_updates
+from dylathleen.view.qt.systray import TrayIcon, list_updates
 
 
 class UpdateStatusTest(TestCase):
     def test_cli_preserves_json_list_and_exposes_explicit_incomplete_status(self):
         manager = Mock()
         manager.list_updates.return_value = []
-        manager.updates_incomplete.return_value = True
+        manager.update_check_status.return_value = UpdateCheckStatus(incomplete=True, review_required=True)
         cli = CLIManager(manager)
-        for with_status, expected in ((False, []), (True, {'updates': [], 'incomplete': True})):
+        for with_status, expected in ((False, []), (True, {'updates': [], 'incomplete': True,
+                                                         'review_required': True})):
             output = io.StringIO()
             with redirect_stdout(output):
                 cli.list_updates('json', with_status)
             self.assertEqual(expected, json.loads(output.getvalue()))
         with redirect_stdout(io.StringIO()) as output:
             cli.list_updates('text')
-        self.assertIn('AppImage update check incomplete', output.getvalue())
+        self.assertIn('AppImage source or build variant needs review', output.getvalue())
 
     def test_tray_receives_incomplete_check_without_mistaking_it_for_no_updates(self):
         with patch('dylathleen.view.qt.systray.get_cli_path', return_value='/path with spaces/dylathleen-cli'), \
                 patch('dylathleen.view.qt.systray.system.execute',
-                      return_value=(0, '{"updates": [], "incomplete": true}')) as execute:
-            self.assertEqual(([], True), list_updates(Mock()))
+                      return_value=(0, '{"updates": [], "incomplete": true, "review_required": true}')) as execute:
+            self.assertEqual(([], True, True), list_updates(Mock()))
         execute.assert_called_once_with("'/path with spaces/dylathleen-cli' updates -f json --with-status")
+
+    def test_tray_notifies_once_when_incomplete_check_becomes_actionable(self):
+        tray = Mock(lock_notify=Lock(), last_updates={'AppImage:demo:2'}, check_incomplete=True,
+                    check_review_required=False, update_notification=True,
+                    i18n={'tray.action.manage': 'Manage', 'tray.warning.appimage_review': 'Review AppImage'})
+
+        with patch('dylathleen.view.qt.systray.util.notify_user') as notify:
+            TrayIcon.notify_updates(tray, [], True, True)
+            TrayIcon.notify_updates(tray, [], True, True)
+
+        notify.assert_called_once_with(msg='Manage (Dylath-Leen)\nReview AppImage')
+        self.assertEqual({'AppImage:demo:2'}, tray.last_updates)
+        tray.show_manage_window.assert_not_called()

@@ -6,4 +6,5 @@ tray.settings=Настройки
 notification.update={} обновления доступно
 notification.updates={} обновлений доступно
 tray.warning.update_available=Новая версия {} доступна ({})
-tray.warning.incomplete_appimage=Проверка обновлений AppImage не завершена. Откройте Dylath-Leen, чтобы уточнить источник или сборку.
+tray.warning.incomplete_appimage=Проверка обновлений AppImage не завершена.
+tray.warning.appimage_review=Требуется уточнить источник или вариант сборки AppImage. Откройте Dylath-Leen для выбора.
