@@ -302,6 +302,19 @@ class ReplacementTest(TestCase):
         self.assertIsNone(self.pkg.symlink)
         self.assertFalse(self.link.exists())
 
+    def test_update_preserves_legacy_command_link_to_appimage_without_extension(self):
+        self.prepare_candidate()
+        executable = self.image.with_suffix('')
+        self.image.rename(executable)
+        executable.write_bytes(image_bytes())
+        self.image = executable
+        self.link.unlink()
+        self.link.symlink_to(executable)
+
+        self.assertEqual(str(executable), self.manager._launch_path(self.pkg))
+        self.assertTrue(self.upgrade())
+        self.assert_updated('2')
+
     def test_delayed_cache_write_cannot_restore_old_version(self):
         self.prepare_candidate()
         stale, = self.manager.read_installed(None).installed
@@ -419,6 +432,8 @@ class ReplacementTest(TestCase):
 
     def test_legacy_migration_keeps_files_and_pins_the_exact_publisher(self):
         old = self.legacy_metadata()
+        old['github'] = old.pop('repository')
+        self.metadata.write_text(json.dumps(old))
         offline, = self.manager.read_installed(None, internet_available=False).installed
         self.assertIsNone(offline.update_source)
         self.assertEqual(old, json.loads(self.metadata.read_text()))

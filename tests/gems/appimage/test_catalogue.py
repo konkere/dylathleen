@@ -89,3 +89,16 @@ class CatalogueTest(TestCase):
         self.adapter.fetch.return_value = CatalogueSnapshot((CatalogueEntry('new', 'New editor', ''),), 'c')
         self.index.refresh(self.adapter, 0)
         self.assertEqual(['Another editor', 'New editor'], [p.name for p in self.index.search('editor')])
+
+    def test_index_deduplicates_known_publishers_across_adapters_before_applying_limit(self):
+        self.index.refresh(self.adapter, 60)
+        other = Mock(id='other')
+        other.fetch.return_value = CatalogueSnapshot((
+            CatalogueEntry('copy', 'редактор', 'Text editor', 'owner/editor'),
+            CatalogueEntry('fork', 'редактор', 'Text editor', 'other/editor'),
+        ), 'b')
+        self.index.refresh(other, 60)
+
+        matches = self.index.search('editor', limit=2)
+        self.assertEqual(['owner/editor', 'other/editor'], [entry.repository for entry in matches])
+        self.assertEqual('first', matches[0].entry_id)

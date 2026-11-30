@@ -182,17 +182,29 @@ class CatalogueIndex:
 
     def search(self, words, limit=-1):
         word = words.casefold().strip()
-        if not word:
+        if not word or limit == 0:
             return ()
         try:
             with self._reader() as db:
                 rows = db.execute('''
                     SELECT entry_id, name, description, repository, page, icon, screenshot, license, author
-                    FROM entries WHERE instr(search_text, ?) > 0 ORDER BY name COLLATE NOCASE, adapter LIMIT ?
-                ''', (word, limit)).fetchall()
+                    FROM entries WHERE instr(search_text, ?) > 0 ORDER BY name COLLATE NOCASE, adapter, entry_id
+                ''', (word,))
+                results = []
+                identities = set()
+                for row in rows:
+                    entry = CatalogueEntry(*row)
+                    if entry.repository:
+                        identity = (entry.name.casefold(), entry.repository)
+                        if identity in identities:
+                            continue
+                        identities.add(identity)
+                    results.append(entry)
+                    if len(results) == limit:
+                        break
         except sqlite3.Error:
             return ()
-        return tuple(CatalogueEntry(*row) for row in rows)
+        return tuple(results)
 
     def refresh(self, adapter, max_age, *, force=False):
         self.path.parent.mkdir(parents=True, exist_ok=True)

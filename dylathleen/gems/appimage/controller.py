@@ -1,4 +1,3 @@
-import glob
 import json
 import os
 import platform
@@ -16,8 +15,6 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 from pathlib import Path
 from typing import Set, Type, List, Tuple, Optional, Iterable, Generator
 
-from colorama import Fore
-
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, UpgradeRequirements, UpgradeRequirement, \
     TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus
@@ -31,7 +28,7 @@ from dylathleen.commons.installed_files import InstalledFiles
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.html import bold
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
-from dylathleen.gems.appimage import artifact, replacement, tracking, INSTALLATION_DIR, APPIMAGE_SHARED_DIR, \
+from dylathleen.gems.appimage import artifact, replacement, tracking, INSTALLATION_DIR, \
     APPIMAGE_CONFIG_DIR, UPDATES_IGNORED_FILE, util, get_default_manual_installation_file_dir, \
     APPIMAGE_CACHE_DIR, get_icon_path
 from dylathleen.gems.appimage.catalogue import AppImageHub, CatalogueIndex, github_repository
@@ -378,7 +375,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                                             confirmation_label=self.i18n['proceed'].capitalize(),
                                             deny_label=self.i18n['cancel'].capitalize(),
                                             min_height=100, max_width=max_width + 150):
-                if not file_chooser.file_path or not os.path.isfile(file_chooser.file_path) or not file_chooser.file_path.lower().strip().endswith('.appimage'):
+                if not file_chooser.file_path or not os.path.isfile(file_chooser.file_path):
                     watcher.request_confirmation(title=self.i18n['error'].capitalize(),
                                                  body=self.i18n['appimage.custom_action.install_file.invalid_file'],
                                                  deny_button=False)
@@ -415,7 +412,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                                             deny_label=self.i18n['cancel'].capitalize(),
                                             min_height=100, max_width=max_width + 150):
 
-                if not file_chooser.file_path or not os.path.isfile(file_chooser.file_path) or not file_chooser.file_path.lower().strip().endswith('.appimage'):
+                if not file_chooser.file_path or not os.path.isfile(file_chooser.file_path):
                     watcher.request_confirmation(title=self.i18n['error'].capitalize(),
                                                  body=self.i18n['appimage.custom_action.install_file.invalid_file'],
                                                  deny_button=False)
@@ -606,6 +603,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         if not extracted or 'Error: Failed to register AppImage in AppImageLauncherFS' in output:
             raise SourceError(self.i18n['appimage.source.extraction_failed'])
 
+    @staticmethod
     def _is_appimage(path):
         try:
             if path.is_file() and not path.is_symlink():
@@ -889,20 +887,6 @@ class AppImageManager(SoftwareManager, SettingsController):
     def get_screenshots(self, pkg: AppImage) -> Generator[str, None, None]:
         if pkg.url_screenshot:
             yield pkg.url_screenshot
-
-    def clear_data(self, logs: bool = True):
-        for f in glob.glob(f'{APPIMAGE_SHARED_DIR}/*.db'):
-            try:
-                if logs:
-                    print(f'[dylathleen][appimage] Deleting {f}')
-                os.remove(f)
-
-                if logs:
-                    print(f'{Fore.YELLOW}[dylathleen][appimage] {f} deleted{Fore.RESET}')
-            except Exception:
-                if logs:
-                    print(f'{Fore.RED}[dylathleen][appimage] An exception has happened when deleting {f}{Fore.RESET}')
-                    traceback.print_exc()
 
     def get_settings(self) -> Optional[Generator[SettingsView, None, None]]:
         config_ = self.configman.get_config()

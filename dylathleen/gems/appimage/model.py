@@ -62,8 +62,9 @@ class AppImage(SoftwarePackage):
                                        installed=installed)
         self.source = source
 
-        github_url = f"https://github.com/{github}" if github and not github.startswith("https://") else None
-        self.repository = repository if repository else (github_url if github_url else repository)
+        self.repository = repository
+        if not self.repository and isinstance(github, str) and github:
+            self.repository = github if github.startswith('https://') else f'https://github.com/{github}'
         self.desktop_categories = self._desktop_categories(categories)
         self.url_download = url_download
         self.icon_path = icon_path
@@ -117,7 +118,7 @@ class AppImage(SoftwarePackage):
 
     @staticmethod
     def _desktop_categories(categories):
-        # The catalogue and installed data.json both use the key "categories".
+        # Existing data.json files use "categories" for desktop menu metadata.
         values = categories.split(',') if isinstance(categories, str) else categories or ()
         names = (value.strip() for value in values if value)
         return [name for name in names if name and name.lower() != 'imported']
