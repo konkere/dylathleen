@@ -2,12 +2,13 @@ import json
 import logging
 import os
 import shutil
+import shlex
 import sys
 import traceback
 from io import StringIO
 from subprocess import Popen
 from threading import Lock, Thread
-from typing import List
+from typing import List, Optional, Tuple
 
 from PyQt5.QtCore import QThread, pyqtSignal, QCoreApplication, QSize
 from PyQt5.QtGui import QIcon
@@ -32,28 +33,28 @@ def get_cli_path() -> str:
     return sibling if os.access(sibling, os.X_OK) else shutil.which(CLI_NAME)
 
 
-def list_updates(logger: logging.Logger) -> List[PackageUpdate]:
+def list_updates(logger: logging.Logger) -> Optional[Tuple[List[PackageUpdate], bool]]:
     cli_path = get_cli_path()
-    if cli_path:
-        exitcode, output = system.execute(f'{cli_path} updates -f json')
-
-        if exitcode != 0:
-            output_log = output.replace('\n', ' ') if output else ' '
-            logger.warning(f'Command "{CLI_NAME} updates" returned an unexpected exitcode ({exitcode}). Output: {output_log}')
-        elif output:
-            return [PackageUpdate(pkg_id=o['id'], name=o['name'], version=o['version'], pkg_type=o['type']) for o in json.loads(output)]
-        else:
-            logger.info("No updates found")
-
-    else:
-        logger.warning(f'"{CLI_NAME}" seems not to be installed')
-
-    return []
+    if not cli_path:
+        logger.warning('"%s" seems not to be installed', CLI_NAME)
+        return None
+    exitcode, output = system.execute(f'{shlex.quote(cli_path)} updates -f json --with-status')
+    if exitcode != 0:
+        logger.warning('Command "%s updates" returned exit code %s', CLI_NAME, exitcode)
+        return None
+    try:
+        result = json.loads(output)
+        updates = [PackageUpdate(pkg_id=u['id'], name=u['name'], version=u['version'], pkg_type=u['type'])
+                   for u in result['updates']]
+        return updates, bool(result['incomplete'])
+    except (ValueError, KeyError, TypeError):
+        logger.warning('Command "%s updates" returned invalid JSON', CLI_NAME)
+        return None
 
 
 class UpdateCheck(QThread):
 
-    signal = pyqtSignal(list)
+    signal = pyqtSignal(list, bool)
 
     def __init__(self, check_interval: int, lock: Lock, check_file: bool, logger: logging.Logger, parent=None):
         super(UpdateCheck, self).__init__(parent)
@@ -64,10 +65,9 @@ class UpdateCheck(QThread):
 
     def _notify_updates(self):
         with self.lock:
-            updates = list_updates(self.logger)
-
-            if updates is not None:
-                self.signal.emit(updates)
+            result = list_updates(self.logger)
+            if result is not None:
+                self.signal.emit(*result)
 
         self.sleep(int(self.check_interval * 60))
 
@@ -155,6 +155,11 @@ class TrayIcon(QSystemTrayIcon):
         self.dialog_about = None
         self.settings_window = None
 
+        self.last_updates = set()
+        self.update_notification = bool(config['system']['notifications'])
+        self.lock_notify = Lock()
+        self.check_incomplete = False
+
         self.check_lock = Lock()
         self.check_thread = UpdateCheck(check_interval=int(config['updates']['check_interval']), check_file=False, lock=self.check_lock, logger=logger)
         self.check_thread.signal.connect(self.notify_updates)
@@ -166,10 +171,6 @@ class TrayIcon(QSystemTrayIcon):
 
         self.update_thread = AppUpdateCheck(http_client=self.http_client, logger=self.logger, i18n=self.i18n)
         self.update_thread.start()
-
-        self.last_updates = set()
-        self.update_notification = bool(config['system']['notifications'])
-        self.lock_notify = Lock()
 
         self.activated.connect(self.handle_click)
         self.set_default_tooltip()
@@ -185,53 +186,41 @@ class TrayIcon(QSystemTrayIcon):
         Thread(target=self._verify_updates, args=(notify_user,), daemon=True).start()
 
     def _verify_updates(self, notify_user: bool):
-        self.notify_updates(self.manager.list_updates(), notify_user=notify_user)
+        result = list_updates(self.logger)
+        if result is not None:
+            self.notify_updates(*result, notify_user=notify_user)
 
-    def notify_updates(self, updates: List[PackageUpdate], notify_user: bool = True):
-        self.lock_notify.acquire()
+    def notify_updates(self, updates: List[PackageUpdate], check_incomplete: bool = False, notify_user: bool = True):
+        with self.lock_notify:
+            update_keys = {f'{up.type}:{up.id}:{up.version}' for up in updates}
+            changed = bool(update_keys.difference(self.last_updates))
+            became_incomplete = check_incomplete and not self.check_incomplete
+            self.check_incomplete = check_incomplete
+            if updates or not check_incomplete:
+                self.last_updates = update_keys
 
-        try:
-            if len(updates) > 0:
-                self.logger.info(f"{len(updates)} updates available")
-                update_keys = {f'{up.type}:{up.id}:{up.version}' for up in updates}
+            if updates:
+                ups_by_type = {}
+                for update in updates:
+                    ups_by_type[update.type] = ups_by_type.get(update.type, 0) + 1
 
-                new_icon = self.icon_updates
-
-                if update_keys.difference(self.last_updates):
-                    self.last_updates = update_keys
-                    n_updates = len(updates)
-                    ups_by_type = {}
-
-                    for key in update_keys:
-                        ptype = key.split(':')[0]
-                        count = ups_by_type.get(ptype)
-                        count = 1 if count is None else count + 1
-                        ups_by_type[ptype] = count
-
-                    msg = StringIO()
-                    msg.write(self.i18n[f"notification.update{'' if n_updates == 1 else 's'}"].format(n_updates))
-
-                    if len(ups_by_type) > 1:
-                        for ptype in sorted(ups_by_type):
-                            msg.write(f'\n  * {ptype} ({ups_by_type[ptype]})')
-
-                    msg.seek(0)
-                    msg = msg.read()
-                    self.setToolTip(msg)
-
-                    if self.update_notification and notify_user:
-                        util.notify_user(msg=msg)
-
+                msg = StringIO()
+                msg.write(self.i18n[f"notification.update{'' if len(updates) == 1 else 's'}"].format(len(updates)))
+                if len(ups_by_type) > 1:
+                    for kind, count in sorted(ups_by_type.items()):
+                        msg.write(f'\n  * {kind} ({count})')
+                message = msg.getvalue()
             else:
-                self.last_updates.clear()
-                new_icon = self.icon_default
-                self.set_default_tooltip()
+                message = f"{self.i18n['tray.action.manage']} ({DISPLAY_NAME})"
 
-            if self.icon().cacheKey() != new_icon.cacheKey():  # changes the icon if needed
+            if check_incomplete:
+                message += '\n' + self.i18n['tray.warning.incomplete_appimage']
+            self.setToolTip(message)
+            new_icon = self.icon_updates if self.last_updates else self.icon_default
+            if self.icon().cacheKey() != new_icon.cacheKey():
                 self.setIcon(new_icon)
-
-        finally:
-            self.lock_notify.release()
+            if self.update_notification and notify_user and (changed or became_incomplete):
+                util.notify_user(msg=message)
 
     def show_manage_window(self):
         if self.manage_process is None:

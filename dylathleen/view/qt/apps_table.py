@@ -466,6 +466,11 @@ class PackagesTable(QTableWidget):
                 label_version.setText(preview)
                 tooltip = preview
 
+        check_message = pkg.model.get_update_check_message()
+        if check_message:
+            tooltip = f'{tooltip}\n{check_message}'
+            label_version.setText(f'{label_version.text()}\n{check_message}')
+
         if getattr(pkg.model, 'runtime', False) and pkg.model.installed and pkg.model.get_type() == 'flatpak':
             model = pkg.model
             if model.branch:

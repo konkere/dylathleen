@@ -11,5 +11,6 @@ def read() -> Namespace:
     sub_parsers = parser.add_subparsers(dest='command', help='commands')
     updates_parser = sub_parsers.add_parser('updates', help='List available software updates')
     updates_parser.add_argument('-f', '--format', help='Command output format. Default: %(default)s', choices=['text', 'json'], default='text')
+    updates_parser.add_argument('--with-status', action='store_true', help='Include update check status in JSON output')
 
     return parser.parse_args()

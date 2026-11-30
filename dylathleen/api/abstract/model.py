@@ -241,6 +241,9 @@ class SoftwarePackage(ABC):
         """
         return self.name
 
+    def get_update_check_message(self) -> Optional[str]:
+        return None
+
     def update_version_label(self, i18n):
         return None
 

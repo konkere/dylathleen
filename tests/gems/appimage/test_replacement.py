@@ -1,17 +1,21 @@
 import json
 import os
-import sqlite3
 from collections import defaultdict
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, Mock, patch
-from types import SimpleNamespace
+from datetime import datetime, timezone
 
 from dylathleen.api.abstract.controller import UpgradeRequirement, UpgradeRequirements
 from dylathleen.gems.appimage import controller
 from dylathleen.gems.appimage.model import AppImage
+from dylathleen.gems.appimage.catalogue import CatalogueEntry, CatalogueIndex, CatalogueSnapshot
+from dylathleen.gems.appimage.sources import Artifact, Release, ReleaseResult, UpdateSource
+from dylathleen.gems.appimage.tracking import select_current
+from dylathleen.gems.appimage.transport import SourceError
+from tests.gems.appimage.test_sources import image_bytes
 
 
 class ReplacementTest(TestCase):
@@ -35,11 +39,23 @@ class ReplacementTest(TestCase):
         self.ignored.write_text('Demo\nOther\n')
         self.source = root / 'Demo-v2.AppImage'
         self.source.write_bytes(b'incomplete download')
+        self.update_source = UpdateSource('github_releases', 'example/demo', repository_id=8)
+        self.old_asset = Artifact('10', 'Demo-1-x86_64.AppImage',
+                                  'https://github.com/example/demo/releases/download/1/Demo-1-x86_64.AppImage')
+        self.new_asset = Artifact('20', 'Demo-2-x86_64.AppImage',
+                                  'https://github.com/example/demo/releases/download/2/Demo-2-x86_64.AppImage')
+        self.older_asset = Artifact('05', 'Demo-0.9-x86_64.AppImage',
+                                    'https://github.com/example/demo/releases/download/0.9/Demo-0.9-x86_64.AppImage')
+        self.old_release = Release('1', '1', datetime(2026, 11, 20, tzinfo=timezone.utc), (self.old_asset,))
+        self.new_release = Release('2', '2', datetime(2026, 11, 27, tzinfo=timezone.utc), (self.new_asset,))
+        self.older_release = Release('0.9', '0.9', datetime(2026, 11, 11, tzinfo=timezone.utc), (self.older_asset,))
         self.pkg = AppImage(name='Demo', installed=True, install_dir=str(self.live), version='1',
                             symlink=str(self.link), icon_path=str(self.icon), updates_ignored=True,
-                            url_download='file:///v1.AppImage', url_download_latest_version='file:///v2.AppImage')
+                            url_download=self.old_asset.url, update_source=self.update_source,
+                            current_release=select_current(self.update_source, self.old_release, self.old_asset))
         self.pkg.latest_version = '2'
         self.pkg.update = True
+        self.pkg.update_candidate = self.update_source, self.new_release, self.new_asset
         self.metadata = self.live / 'data.json'
         self.metadata.write_text(json.dumps(self.pkg.get_data_to_cache()))
         self.original = {p: p.read_bytes() for p in (self.metadata, self.desktop, self.icon, self.image, self.ignored)}
@@ -49,18 +65,21 @@ class ReplacementTest(TestCase):
         context.i18n = defaultdict(lambda: '{}')
         context.i18n['appimage.upgrade.failed'] = '{apps}'
         context.logger = Mock()
+        context.is_internet_available.return_value = True
         self.manager = controller.AppImageManager(context)
         self.downloads = []
 
-        def download(file_url, output_path, **kwargs):
-            self.downloads.append(file_url)
-            Path(output_path).write_bytes(self.source.read_bytes())
-            return True
+        def download(path, artefact, watcher):
+            self.downloads.append(artefact.url)
+            path.write_bytes(self.source.read_bytes())
 
-        self.manager.file_downloader.download.side_effect = download
+        self.download = stack.enter_context(patch.object(controller.artifact, 'download', side_effect=download))
+        self.manager.resolvers = Mock()
+        self.manager.resolvers.releases.return_value = ReleaseResult(
+            (self.new_release, self.old_release, self.older_release), True, 8)
+        self.manager.catalogue = CatalogueIndex(root / 'catalogue.sqlite')
         for name, value in dict(INSTALLATION_DIR=self.live.parent, DESKTOP_ENTRIES_DIR=self.desktop.parent,
-                                DOWNLOAD_DIR=root / 'download', APPIMAGE_CONFIG_DIR=root,
-                                DATABASE_APPS_FILE=root / 'apps.db', UPDATES_IGNORED_FILE=self.ignored).items():
+                                APPIMAGE_CONFIG_DIR=root, UPDATES_IGNORED_FILE=self.ignored).items():
             stack.enter_context(patch.object(controller, name, str(value)))
 
     def upgrade(self):
@@ -96,22 +115,21 @@ class ReplacementTest(TestCase):
         self.assertNotIn('categories', self.manager.get_info(installed))
         self.assertEqual(previous_data, json.loads(self.metadata.read_text()))
 
-    def test_catalogue_search_reads_existing_sqlite_columns(self):
-        with sqlite3.connect(controller.DATABASE_APPS_FILE) as database:
-            database.execute('CREATE TABLE apps (name, description, repository, source, version, '
-                             'url_download, url_icon, url_screenshot, license, author, categories)')
-            database.execute('INSERT INTO apps VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                             ('Other', 'An editor', 'example/other', 'github', '2', 'file:///other.AppImage',
-                              None, None, 'MIT', 'Example', 'Utility,TextEditor'))
+    def test_catalogue_search_reads_index_without_resolving_releases(self):
+        adapter = Mock(id='appimagehub')
+        adapter.fetch.return_value = CatalogueSnapshot(
+            (CatalogueEntry('test', 'Other', 'An editor', 'example/other'),), 'test')
+        self.manager.catalogue.refresh(adapter, 0)
 
         result = self.manager.search('editor', None)
 
         self.assertEqual(1, result.total)
-        self.assertEqual('file:///other.AppImage', result.new[0].url_download)
-        self.assertIn('Categories=Utility;TextEditor;\n', result.new[0].to_desktop_entry())
+        self.assertEqual('example/other', result.new[0].update_source.location)
+        self.assertIsNone(result.new[0].url_download)
+        self.manager.resolvers.releases.assert_not_called()
 
     def prepare_candidate(self):
-        self.source.write_bytes(b'\x7fELF\x02\x01\x01\0AI\x02' + b'test payload')
+        self.source.write_bytes(image_bytes())
 
         def extract(cmd, cwd):
             root = Path(cwd) / 'squashfs-root'
@@ -128,8 +146,6 @@ class ReplacementTest(TestCase):
                                                     return_value=(True, '')))
 
     def downgrade(self):
-        self.manager.get_history = Mock(return_value=SimpleNamespace(pkg_status_idx=0, history=[
-            {}, {'0_version': '0.9', '2_url_download': 'file:///older.AppImage'}]))
         return self.manager.downgrade(self.pkg, None, self.watcher)
 
     def manual_update(self):
@@ -165,7 +181,7 @@ class ReplacementTest(TestCase):
     def test_downgrade_with_newer_release_available(self):
         self.prepare_candidate()
         self.assertTrue(self.downgrade())
-        self.assertEqual(['file:///older.AppImage'], self.downloads)
+        self.assertEqual([self.older_asset.url], self.downloads)
         self.assert_updated('0.9')
 
     def test_manual_update_preserves_source(self):
@@ -191,8 +207,7 @@ class ReplacementTest(TestCase):
         self.assert_original()
 
     def test_failed_download(self):
-        self.manager.file_downloader.download.return_value = False
-        self.manager.file_downloader.download.side_effect = None
+        self.download.side_effect = SourceError('fixture failed download')
         self.assertFalse(self.upgrade())
         self.assert_original()
 
@@ -280,7 +295,7 @@ class ReplacementTest(TestCase):
         self.pkg, = self.manager.read_installed(None).installed
         self.pkg.update = True
         self.pkg.latest_version = '2'
-        self.pkg.url_download_latest_version = 'file:///v2.AppImage'
+        self.pkg.update_candidate = self.update_source, self.new_release, self.new_asset
         self.assertTrue(self.upgrade())
         self.assertEqual('2', self.manager.read_installed(None).installed[0].version)
         self.assertEqual(self.source.read_bytes(), self.image.read_bytes())
@@ -293,3 +308,166 @@ class ReplacementTest(TestCase):
         self.assertTrue(self.upgrade())
         self.manager.cache_to_disk(stale, b'old icon', False)
         self.assert_updated('2')
+
+    def keep_rule(self, rule):
+        self.update_source = UpdateSource('github_releases', 'example/demo', asset_glob=rule, repository_id=8)
+        self.pkg.update_source = self.update_source
+        self.pkg.current_release = select_current(self.update_source, self.old_release, self.old_asset)
+        self.pkg.update_candidate = None
+        self.pkg.update = False
+        self.metadata.write_text(json.dumps(self.pkg.get_data_to_cache()))
+        self.original[self.metadata] = self.metadata.read_bytes()
+
+    def renamed_release(self):
+        assets = (
+            Artifact('21', 'Renamed-2-x86_64.AppImage',
+                     'https://github.com/example/demo/releases/download/2/Renamed-2-x86_64.AppImage'),
+            Artifact('22', 'Renamed-GTK-2-x86_64.AppImage',
+                     'https://github.com/example/demo/releases/download/2/Renamed-GTK-2-x86_64.AppImage'),
+        )
+        return Release('2', '2', self.new_release.published_at, assets)
+
+    def test_new_release_without_saved_variant_requires_review_and_never_falls_back(self):
+        self.keep_rule('Demo-{version}-x86_64.AppImage')
+        self.ignored.write_text('')
+        self.manager.resolvers.releases.return_value = ReleaseResult((self.renamed_release(), self.old_release), True, 8)
+
+        self.assertEqual([], self.manager.list_updates(True))
+        self.assertTrue(self.manager.updates_incomplete())
+        installed, = self.manager.read_installed(None, internet_available=True).installed
+        self.assertEqual('source_review', installed.source_problem)
+        self.assertFalse(installed.update)
+        self.assertEqual(self.original[self.metadata], self.metadata.read_bytes())
+        self.download.assert_not_called()
+
+    def test_ambiguous_update_does_not_choose_or_modify_any_asset(self):
+        self.keep_rule('Renamed*-{version}-x86_64.AppImage')
+        self.manager.resolvers.releases.return_value = ReleaseResult((self.renamed_release(), self.old_release), True, 8)
+        self.manager._check_updates(self.pkg, online=True)
+        self.assertEqual('source_review', self.pkg.source_problem)
+        self.assertIsNone(self.pkg.update_candidate)
+        self.assertFalse(self.pkg.update)
+        self.assert_original()
+
+    def choose_renamed(self, proceed):
+        release = self.renamed_release()
+        self.manager.resolvers.releases.return_value = ReleaseResult((release, self.old_release), True, 8)
+
+        def confirm(components, body, **kwargs):
+            select = components[0].components[0]
+            if 'x86-64' in select.options[0].label:
+                self.assertIn('https://github.com/example/demo', body)
+                self.assertEqual(['Renamed-2-x86_64.AppImage · 2 · x86-64',
+                                  'Renamed-GTK-2-x86_64.AppImage · 2 · x86-64'],
+                                 [option.label for option in select.options])
+                select.value = select.options[1]
+                return proceed
+            return True
+
+        self.watcher.request_confirmation.side_effect = confirm
+        with patch.object(controller.artifact, 'probe_x86_64') as probe:
+            result = self.manager.install_release(self.pkg, None, self.watcher)
+        self.assertEqual(2, probe.call_count)
+        return result
+
+    def test_cancelled_variant_review_preserves_installed_source(self):
+        self.keep_rule('Demo-{version}-x86_64.AppImage')
+        self.assertFalse(self.choose_renamed(False))
+        self.download.assert_not_called()
+        self.assert_original()
+
+    def test_confirmed_variant_review_persists_new_narrow_rule(self):
+        self.keep_rule('Demo-{version}-x86_64.AppImage')
+        self.prepare_candidate()
+        self.assertTrue(self.choose_renamed(True))
+        self.assert_updated('2')
+        data = json.loads(self.metadata.read_text())
+        self.assertEqual('Renamed-GTK-{tag}-x86_64.AppImage', data['update_source']['asset_glob'])
+        self.assertEqual('example/demo', data['update_source']['location'])
+        self.assertEqual('stable', data['update_source']['channel'])
+        self.assertEqual('22', data['current_release']['artifact_id'])
+
+    def test_downgrade_with_changed_filename_requires_confirmation(self):
+        self.keep_rule('Demo-{version}-x86_64.AppImage')
+        changed = Artifact('05', 'Earlier-0.9-x86_64.AppImage', self.older_asset.url)
+        old = Release('0.9', '0.9', self.older_release.published_at, (changed,))
+        self.manager.resolvers.releases.return_value = ReleaseResult((self.old_release, old), True, 8)
+        self.watcher.request_confirmation.return_value = False
+        with patch.object(controller.artifact, 'probe_x86_64'):
+            self.assertFalse(self.downgrade())
+        self.download.assert_not_called()
+        self.assert_original()
+
+        self.prepare_candidate()
+        self.watcher.request_confirmation.return_value = True
+        with patch.object(controller.artifact, 'probe_x86_64'):
+            self.assertTrue(self.downgrade())
+        self.assert_updated('0.9')
+        self.assertEqual('Earlier-{tag}-x86_64.AppImage',
+                         json.loads(self.metadata.read_text())['update_source']['asset_glob'])
+
+    def legacy_metadata(self, repository='https://github.com/example/demo'):
+        data = self.pkg.get_data_to_cache()
+        del data['update_source'], data['current_release']
+        data['repository'] = repository
+        data['categories'] = ['Utility']
+        data['custom_launch_field'] = '--existing-option'
+        self.metadata.write_text(json.dumps(data))
+        self.ignored.write_text('')
+        return data
+
+    def test_legacy_migration_keeps_files_and_pins_the_exact_publisher(self):
+        old = self.legacy_metadata()
+        offline, = self.manager.read_installed(None, internet_available=False).installed
+        self.assertIsNone(offline.update_source)
+        self.assertEqual(old, json.loads(self.metadata.read_text()))
+        self.manager.resolvers.releases.assert_not_called()
+
+        online, = self.manager.read_installed(None, internet_available=True).installed
+        self.assertTrue(online.update)
+        data = json.loads(self.metadata.read_text())
+        for key, value in old.items():
+            self.assertEqual(value, data[key])
+        self.assertEqual(8, data['update_source']['repository_id'])
+        self.assertEqual(self.old_asset.id, data['current_release']['artifact_id'])
+        for path in (self.image, self.icon, self.desktop):
+            self.assertEqual(self.original[path], path.read_bytes())
+        self.assertEqual(self.image, self.link.resolve())
+
+    def test_legacy_publisher_mismatch_requires_manual_review(self):
+        data = self.legacy_metadata('https://github.com/another/demo')
+        installed, = self.manager.read_installed(None, internet_available=True).installed
+        self.assertEqual('source_review', installed.source_problem)
+        self.assertIsNone(installed.update_source)
+        self.manager.resolvers.releases.assert_not_called()
+        self.assertEqual(data, json.loads(self.metadata.read_text()))
+
+    def test_local_install_and_removal_preserve_the_original_file(self):
+        self.prepare_candidate()
+        with patch.object(controller.SymlinksVerifier, 'create_symlink'):
+            result = self.manager.install(AppImage(name='Independent', version='2', imported=True, manual_update=True,
+                                                   local_file_path=str(self.source), i18n=self.pkg.i18n),
+                                          None, None, self.watcher)
+        self.assertTrue(result.success)
+        installed = result.installed[0]
+        data = json.loads(Path(installed.get_disk_data_path()).read_text())
+        self.assertTrue(data['install_id'])
+        self.assertNotIn('update_source', data)
+        desktop = Path(self.manager._gen_desktop_entry_path(installed))
+        self.assertIn('Categories=Game;', desktop.read_text())
+        data_before = self.source.read_bytes()
+        self.assertTrue(self.manager.uninstall(installed, None, self.watcher).success)
+        self.assertFalse(desktop.exists())
+        self.assertEqual(data_before, self.source.read_bytes())
+
+    def test_changing_channel_does_not_replace_the_installed_artifact(self):
+        chosen = UpdateSource('github_releases', 'example/demo', 'prerelease',
+                              'Demo-{tag}-x86_64.AppImage', repository_id=8)
+        with patch.object(self.manager, '_source_form', return_value=(chosen, '')):
+            self.assertTrue(self.manager.configure_source(self.pkg, None, self.watcher))
+        data = json.loads(self.metadata.read_text())
+        self.assertEqual('prerelease', data['update_source']['channel'])
+        self.assertEqual('1', data['current_release']['release_id'])
+        for path in (self.image, self.desktop, self.icon, self.ignored):
+            self.assertEqual(self.original[path], path.read_bytes())
+        self.download.assert_not_called()

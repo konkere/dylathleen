@@ -152,7 +152,9 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
 
         res = SearchResult.empty()
 
-        if self.context.is_internet_available():
+        online = self.context.is_internet_available()
+        managers = self.managers if online else [man for man in self.managers if man.supports_offline_search()]
+        if online or managers:
             norm_query = sanitize_command_input(words).lower()
             self.logger.info(f"Search query: {norm_query}")
 
@@ -162,7 +164,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
 
                 threads = []
 
-                for man in self.managers:
+                for man in managers:
                     if self._can_work(man):
                         t = Thread(target=self._search, args=(norm_query, man, disk_loader, res), daemon=True)
                         t.start()
@@ -448,6 +450,9 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                         updates.extend(man_updates)
 
         return updates
+
+    def updates_incomplete(self) -> bool:
+        return any(manager.updates_incomplete() for manager in self.working_managers)
 
     def list_warnings(self, internet_available: bool = None) -> List[str]:
         warnings = []

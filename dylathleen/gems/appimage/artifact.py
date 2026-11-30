@@ -15,6 +15,13 @@ def check_header(header):
         raise SourceError('The file is not an x86-64 AppImage')
 
 
+def probe_x86_64(artifact):
+    with request(artifact.url, headers={'Range': 'bytes=0-63', 'Accept-Encoding': 'identity'}) as response:
+        if response.status_code not in (200, 206):
+            raise SourceError(f'AppImage header request returned HTTP {response.status_code}')
+        check_header(next(response.iter_content(64), b''))
+
+
 def verify(path, artifact=None, keyring=None):
     if not path.is_file() or path.is_symlink():
         raise SourceError('Invalid AppImage file')

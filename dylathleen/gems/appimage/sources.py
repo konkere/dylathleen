@@ -33,9 +33,17 @@ class UpdateSource:
     def from_dict(cls, data):
         if isinstance(data, dict):
             try:
-                return cls(**data)
+                source = cls(**data)
             except TypeError:
-                pass
+                return None
+            if not all(isinstance(value, str) and value for value in (source.kind, source.location, source.channel)):
+                return None
+            if source.repository_id is not None and (type(source.repository_id) is not int or source.repository_id <= 0):
+                return None
+            if any(value is not None and not isinstance(value, str)
+                   for value in (source.asset_glob, source.expected_sha256, source.keyring, source.signature_url)):
+                return None
+            return source
 
     def to_dict(self):
         return {key: val for key, val in asdict(self).items() if val is not None}
@@ -154,7 +162,7 @@ def matching_assets(release, source):
         mask = mask.replace('{tag}', _literal_mask(release.tag))
         mask = mask.replace('{version}', _literal_mask(release.tag.removeprefix('v')))
     return tuple(asset for asset in release.artifacts
-                 if architecture_hint(asset.name) != 'other'
+                 if (source.kind != 'github_releases' or architecture_hint(asset.name) != 'other')
                  and (not mask or fnmatchcase(asset.name, mask)))
 
 

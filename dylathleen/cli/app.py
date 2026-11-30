@@ -60,7 +60,7 @@ def main():
     cli = CLIManager(GenericSoftwareManager(managers, context=context, config=app_config))
 
     if args.command == 'updates':
-        cli.list_updates(args.format)
+        cli.list_updates(args.format, args.with_status)
 
 
 if __name__ == '__main__':

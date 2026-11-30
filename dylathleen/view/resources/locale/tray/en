@@ -6,3 +6,4 @@ tray.settings=Settings
 notification.update={} available update
 notification.updates={} available updates
 tray.warning.update_available=New {} version available ({})
+tray.warning.incomplete_appimage=AppImage update check incomplete. Open Dylath-Leen to review the source or build.

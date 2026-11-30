@@ -1,6 +1,7 @@
 import glob
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -9,7 +10,9 @@ import subprocess
 import traceback
 from configparser import ConfigParser
 from copy import copy
-from datetime import datetime
+from dataclasses import replace
+from html import escape
+from uuid import uuid4, uuid5, NAMESPACE_URL
 from pathlib import Path
 from typing import Set, Type, List, Tuple, Optional, Iterable, Generator
 
@@ -22,23 +25,24 @@ from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, PackageUpdate, CustomSoftwareAction
 from dylathleen.api.abstract.view import MessageType, FormComponent, TextInputComponent, PanelComponent, \
-    FileChooserComponent, ViewObserver
+    FileChooserComponent, ViewObserver, InputOption, SingleSelectComponent, SelectViewType
 from dylathleen.api.paths import DESKTOP_ENTRIES_DIR
-from dylathleen.commons import resource
 from dylathleen.commons.installed_files import InstalledFiles
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.html import bold
-from dylathleen.commons.system import SystemProcess, new_subprocess, ProcessHandler, SimpleProcess
-from dylathleen.commons.version_util import normalize_version
-from dylathleen.gems.appimage import replacement, query, INSTALLATION_DIR, APPIMAGE_SHARED_DIR, ROOT_DIR, \
-    APPIMAGE_CONFIG_DIR, UPDATES_IGNORED_FILE, util, get_default_manual_installation_file_dir, DATABASE_APPS_FILE, \
-    DATABASE_RELEASES_FILE, APPIMAGE_CACHE_DIR, get_icon_path, DOWNLOAD_DIR
+from dylathleen.commons.system import ProcessHandler, SimpleProcess
+from dylathleen.gems.appimage import artifact, replacement, tracking, INSTALLATION_DIR, APPIMAGE_SHARED_DIR, \
+    APPIMAGE_CONFIG_DIR, UPDATES_IGNORED_FILE, util, get_default_manual_installation_file_dir, \
+    APPIMAGE_CACHE_DIR, get_icon_path
+from dylathleen.gems.appimage.catalogue import AppImageHub, CatalogueIndex, github_repository
+from dylathleen.gems.appimage.sources import GithubReleases, HttpsSource, SourceResolvers, UpdateSource, \
+    asset_mask, checksum, github_tag, matching_assets, write_json
+from dylathleen.gems.appimage.transport import SourceError, https_url
 from dylathleen.gems.appimage.config import AppImageConfigManager
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.appimage.util import replace_desktop_entry_exec_command
-from dylathleen.gems.appimage.worker import DatabaseUpdater, SymlinksVerifier
+from dylathleen.gems.appimage.worker import CatalogueUpdater, SymlinksVerifier
 
-RE_DESKTOP_ICON = re.compile(r'Icon\s*=\s*.+\n')
 RE_ICON_ENDS_WITH = re.compile(r'.+\.(png|svg)$')
 RE_APPIMAGE_NAME = re.compile(r'(.+)\.appimage', flags=re.IGNORECASE)
 
@@ -83,7 +87,275 @@ class AppImageManager(SoftwareManager, SettingsController):
         self._custom_actions: Optional[Iterable[CustomSoftwareAction]] = None
         self._action_self_install: Optional[CustomSoftwareAction] = None
         self._app_repository: Optional[str] = None
-        self._search_unfilled_attrs: Optional[Tuple[str, ...]] = None
+        self.catalogue = CatalogueIndex(Path(APPIMAGE_CACHE_DIR) / 'catalogue.sqlite')
+        self.catalogue_adapter = AppImageHub()
+        self.resolvers = SourceResolvers((GithubReleases(Path(APPIMAGE_CACHE_DIR) / 'releases'), HttpsSource()))
+        self._incomplete_update_check = False
+
+    def supports_offline_search(self):
+        return True
+
+    def _report_source_error(self, watcher, error):
+        watcher.show_message(self.i18n['error'].capitalize(), escape(str(error)), MessageType.ERROR)
+
+    def _source_label(self, status):
+        return self.i18n[f'appimage.source.{status or "source_unavailable"}']
+
+    def _select(self, label, options, default=None):
+        options = [InputOption(label, value) for label, value in options]
+        selected = next((option for option in options if option.value == default), options[0])
+        return SingleSelectComponent(SelectViewType.COMBO, self.i18n[label], options, selected, max_width=560)
+
+    def _source_form(self, watcher, source=None, with_name=False):
+        kinds = [('GitHub Releases', 'github_releases'), ('HTTPS', 'https')]
+        if not with_name:
+            kinds.append((self.i18n['appimage.source.manual'], 'manual'))
+        kind = self._select('appimage.source.type', kinds, source.kind if source else
+                            ('github_releases' if with_name else 'manual'))
+        address = TextInputComponent(self.i18n['appimage.source.address'], value=source.location if source else '',
+                                     min_width=420)
+        channel = self._select('appimage.source.channel', [(self.i18n['appimage.source.stable'], 'stable'),
+                                                           (self.i18n['appimage.source.prerelease'], 'prerelease')],
+                               source.channel if source else 'stable')
+        selector = TextInputComponent(self.i18n['appimage.source.selector'], value=source.asset_glob if source else '',
+                                      tooltip=self.i18n['appimage.source.selector.help'], min_width=420)
+        keyring = TextInputComponent(self.i18n['appimage.source.keyring'], value=source.keyring if source else '')
+        digest = TextInputComponent('SHA-256 (HTTPS)', value=source.expected_sha256 if source else '')
+        signature = TextInputComponent(self.i18n['appimage.source.signature'], value=source.signature_url if source else '')
+        name = TextInputComponent(self.i18n['name'].capitalize())
+        fields = [name] if with_name else []
+        fields.extend((kind, address, channel, selector, digest, keyring, signature))
+        title = self.i18n['appimage.source.install' if with_name else 'appimage.source.configure']
+        if not watcher.request_confirmation(title=title, body=self.i18n['appimage.source.form.help'],
+                                            components=[FormComponent(fields)], min_width=540):
+            return None
+        text = (address.get_value() or '').strip()
+        trust = (keyring.get_value() or '').strip() or None
+        kind_value = kind.get_selected()
+        if trust and (not Path(trust).expanduser().is_file() or not shutil.which('gpgv')):
+            raise SourceError(self.i18n['appimage.source.keyring_invalid'])
+        if kind_value == 'manual':
+            return None, None
+        if kind_value == 'github_releases':
+            slug = github_repository(text)
+            if not slug or github_tag(text):
+                raise SourceError(self.i18n['appimage.source.github_invalid'])
+            previous_id = source.repository_id if source and source.kind == kind_value and source.location == slug else None
+            result = UpdateSource(kind_value, slug, channel.get_selected(),
+                                  (selector.get_value() or '').strip() or None, previous_id, keyring=trust)
+        else:
+            https_url(text)
+            raw = (digest.get_value() or '').strip()
+            expected = checksum(raw)
+            if raw and not expected:
+                raise SourceError(self.i18n['appimage.source.sha_invalid'])
+            signature_url = (signature.get_value() or '').strip() or None
+            if signature_url:
+                https_url(signature_url)
+            if bool(trust) != bool(signature_url):
+                raise SourceError(self.i18n['appimage.source.signature_keyring'])
+            result = UpdateSource(kind_value, text, expected_sha256=expected, keyring=trust,
+                                  signature_url=signature_url)
+        return result, (name.get_value() or '').strip()
+
+    def _choose_artifact(self, source, watcher, history=False, reselect=False, target=None, result=None):
+        if result is None:
+            result = self.resolvers.releases(source, online=self.context.is_internet_available(), history=history)
+        if not result.fresh:
+            raise SourceError(self._source_label(result.problem))
+        if source.kind == 'github_releases':
+            source = replace(source, repository_id=result.repository_id)
+        selector = replace(source, asset_glob=None) if reselect else source
+        matches = [(target, matching_assets(target, selector))] if target else list(
+            tracking.matching_releases(selector, result))
+        if not matches:
+            raise SourceError(self._source_label('source_review'))
+        release, assets = matches[0]
+        if history and len(matches) > 1:
+            version = self._select('appimage.source.version', [
+                (candidate.tag or candidate.id, (candidate, candidates)) for candidate, candidates in matches])
+            if not watcher.request_confirmation(title=self.i18n['appimage.source.choose_release'],
+                                                body=escape(source.location), components=[FormComponent([version])]):
+                return None
+            release, assets = version.get_selected()
+        if len(assets) > 16:
+            raise SourceError(self.i18n['appimage.source.too_many_assets'])
+        options = []
+        for candidate in assets:
+            if source.kind == 'github_releases':
+                try:
+                    artifact.probe_x86_64(candidate)
+                except SourceError:
+                    continue
+            options.append((f'{candidate.name} · {release.tag or "AppImage"} · x86-64', candidate))
+        if not options:
+            raise SourceError(self._source_label('source_review'))
+        select = self._select('appimage.source.artifact', options)
+        location = (f'https://github.com/{source.location}' if source.kind == 'github_releases' else source.location)
+        body = f'{escape(location)}<br>{escape(self.i18n["appimage.source.review"])}'
+        if not watcher.request_confirmation(title=self.i18n['appimage.source.review_title'], body=body,
+                                            components=[FormComponent([select])], min_width=540):
+            return None
+        candidate = select.get_selected()
+        if source.kind == 'github_releases' and (reselect or not source.asset_glob):
+            source = replace(source, asset_glob=asset_mask(candidate.name, release.tag))
+        return source, release, candidate
+
+    def _set_artifact(self, pkg, source, release, selected):
+        pkg.update_source = source
+        pkg.selected_artifact = selected
+        pkg.current_release = tracking.select_current(source, release, selected)
+        pkg.version = pkg.latest_version = release.tag or pkg.version
+        pkg.url_download = selected.url
+        pkg.source_problem = None
+
+    def install_source(self, root_password, watcher):
+        try:
+            values = self._source_form(watcher, with_name=True)
+            if values is None:
+                return False
+            source, name = values
+            selected = self._choose_artifact(source, watcher, history=True)
+            if not selected:
+                return False
+            source, release, selected_artifact = selected
+            pkg = AppImage(name=name or (source.location.rsplit('/', 1)[-1] if source.kind == 'github_releases'
+                                         else selected_artifact.name.removesuffix('.AppImage')),
+                           repository='https://github.com/' + source.location if source.kind == 'github_releases' else None,
+                           i18n=self.i18n)
+            self._set_artifact(pkg, source, release, selected_artifact)
+            return self._install(pkg, watcher).success
+        except (SourceError, OSError, ValueError) as error:
+            self._report_source_error(watcher, error)
+            return False
+
+    def configure_source(self, pkg, root_password, watcher):
+        try:
+            values = self._source_form(watcher, source=pkg.update_source or tracking.legacy_source(pkg))
+            if values is None:
+                return False
+            source, _ = values
+            if source and source.kind == 'github_releases':
+                result = self.resolvers.releases(source, online=self.context.is_internet_available(), force=True)
+                if not result.fresh:
+                    raise SourceError(self._source_label(result.problem))
+                source = replace(source, repository_id=result.repository_id)
+            path = Path(pkg.get_disk_data_path())
+            expected_source = pkg.update_source.to_dict() if pkg.update_source else None
+            with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
+                data = json.loads(path.read_text())
+                if (path.is_symlink() or data.get('version') != pkg.version
+                        or data.get('update_source') != expected_source
+                        or (data.get('current_release') or {}) != pkg.current_release):
+                    raise SourceError(self.i18n['appimage.source.changed'])
+                if source:
+                    data['update_source'] = source.to_dict()
+                else:
+                    data.pop('update_source', None)
+                data.update(install_id=pkg.install_id or uuid4().hex, schema_version=1)
+                if not source:
+                    # Explicit manual choice prevents a later legacy auto-adoption.
+                    data['manual_source'] = True
+                else:
+                    data.pop('manual_source', None)
+                write_json(path, data)
+            pkg.update_source = source
+            pkg.update_candidate = None
+            pkg.update = False
+            return True
+        except (SourceError, OSError, ValueError) as error:
+            self._report_source_error(watcher, error)
+            return False
+
+    def install_release(self, pkg, root_password, watcher):
+        try:
+            selected = self._choose_artifact(pkg.update_source, watcher, history=True, reselect=True)
+            if not selected:
+                return False
+            candidate = copy(pkg)
+            self._set_artifact(candidate, *selected)
+            return self._replace_version(pkg, candidate, watcher)
+        except (SourceError, OSError, ValueError) as error:
+            self._report_source_error(watcher, error)
+            return False
+
+    def _adopt_legacy_source(self, pkg, path, previous):
+        source = tracking.legacy_source(pkg)
+        if not source or previous.get('manual_source') or previous.get('update_source'):
+            return
+        for channel in ('stable', 'prerelease'):
+            candidate = replace(source, channel=channel)
+            result = self.resolvers.releases(candidate, online=True, history=True)
+            if not result.fresh:
+                return
+            found = next(((release, asset) for release, assets in tracking.matching_releases(candidate, result)
+                          for asset in assets if tracking.same_legacy_artifact(pkg.url_download, asset)), None)
+            if found is None:
+                continue
+            candidate = replace(candidate, repository_id=result.repository_id)
+            current = tracking.select_current(candidate, *found)
+            with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
+                if path.is_symlink() or json.loads(path.read_text()) != previous:
+                    return
+                write_json(path, {**previous, 'update_source': candidate.to_dict(), 'current_release': current,
+                                  'install_id': pkg.install_id, 'schema_version': 1})
+            pkg.update_source = candidate
+            pkg.current_release = current
+            return
+
+    def _check_updates(self, pkg, online):
+        source = pkg.update_source
+        if not source:
+            has_legacy_evidence = not (pkg.imported or pkg.manual_source) and (pkg.repository or pkg.url_download)
+            pkg.source_problem = 'source_review' if has_legacy_evidence else 'source_missing'
+            return
+        if source.kind == 'https' and source.expected_sha256:
+            pkg.source_problem = 'source_pinned'
+            return
+        if online is None:
+            return
+        result = self.resolvers.releases(source, online=online)
+        if not result.fresh:
+            pkg.source_problem = result.problem or 'source_unavailable'
+            return
+        if not tracking.same_origin(pkg.current_release, source):
+            pkg.source_problem = 'source_current_unknown'
+            return
+        if not result.releases:
+            pkg.source_problem = 'source_review'
+            return
+        release = result.releases[0]
+        assets = matching_assets(release, source)
+        if len(assets) != 1:
+            pkg.source_problem = 'source_review'
+            return
+        new = assets[0]
+        current = pkg.current_release
+        if tracking.current_matches(current, release, new):
+            if new.sha256 and current.get('sha256') and new.sha256 != current['sha256']:
+                pkg.source_problem = 'source_republished'
+            return
+        if source.kind == 'https':
+            if not current.get('artifact_id') or not new.id:
+                pkg.source_problem = 'source_unversioned'
+                return
+        elif current.get('tag') == release.tag:
+            pkg.source_problem = 'source_republished'
+            return
+        elif tracking.old_version_is_newer(current, release):
+            pkg.source_problem = 'source_current_unknown'
+            return
+        elif not tracking.newer_release(current, release):
+            pkg.source_problem = 'source_current_unknown'
+            return
+        pkg.update = True
+        pkg.latest_version = release.tag or pkg.version or self.i18n['unknown']
+        pkg.url_download_latest_version = new.url
+        pkg.update_candidate = source, release, new
+
+    def updates_incomplete(self):
+        return self._incomplete_update_check
+
 
     def install_file(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         max_width = 350
@@ -125,13 +397,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         appim.version = input_version.get_value()
         appim.latest_version = input_version.get_value()
         appim.description = input_description.get_value()
-        res = self.install(root_password=root_password, pkg=appim, disk_loader=None, watcher=watcher).success
-
-        if res:
-            appim.installed = True
-            self.cache_to_disk(appim, None, False)
-
-        return res
+        return self.install(root_password=root_password, pkg=appim, disk_loader=None, watcher=watcher).success
 
     def update_file(self, pkg: AppImage, root_password: Optional[str], watcher: ProcessWatcher):
         max_width = 350
@@ -162,206 +428,110 @@ class AppImageManager(SoftwareManager, SettingsController):
         candidate.version = candidate.latest_version = input_version.get_value()
         candidate.manual_update = True
         candidate.local_file_path = file_chooser.file_path
+        candidate.selected_artifact = None
+        candidate.current_release = {}
         return self._replace_version(pkg, candidate, watcher)
 
-    def _get_db_connection(self, db_path: str) -> sqlite3.Connection:
-        if os.path.exists(db_path):
-            try:
-                return sqlite3.connect(db_path)
-            except Exception:
-                self.logger.error(f"Could not connect to database file '{db_path}'")
-                traceback.print_exc()
-        else:
-            self.logger.warning(f"Could not get a connection for database '{db_path}'")
-
-    def _gen_app_key(self, app: AppImage):
-        return f"{app.name.lower()}{app.repository.lower() if app.repository else ''}"
-
     def search(self, words: str, disk_loader: DiskCacheLoader, limit: int = -1) -> SearchResult:
-        apps_conn = self._get_db_connection(DATABASE_APPS_FILE)
-
-        if not apps_conn:
-            return SearchResult.empty()
-
-        not_installed, found_map = [], {}
-
-        try:
-            cursor = apps_conn.cursor()
-            cursor.execute(query.SEARCH_APPS_BY_NAME_OR_DESCRIPTION.format(words, words))
-
-            idx = 0
-            for r in cursor.fetchall():
-                app = AppImage(*r, i18n=self.i18n)
-                not_installed.append(app)
-                found_map[self._gen_app_key(app)] = {'app': app, 'idx': idx}
-                idx += 1
-        except Exception:
-            self.logger.error("An exception happened while querying the 'apps' database")
-            traceback.print_exc()
-
-        try:
-            installed = self.read_installed(connection=apps_conn, disk_loader=disk_loader, limit=limit, only_apps=False, pkg_types=None, internet_available=True).installed
-        except Exception:
-            installed = None
-
-        installed_found = []
-
-        if installed:
-            lower_words = words.lower()
-            for appim in installed:
-                found = False
-
-                if not_installed and found_map:
-                    key = self._gen_app_key(appim)
-                    new_found = found_map.get(key)
-
-                    if new_found:
-                        if not appim.imported:
-                            for attr in self.search_unfilled_attrs:
-                                if getattr(appim, attr) is None:
-                                    setattr(appim, attr, getattr(new_found['app'], attr))
-
-                        del not_installed[new_found['idx']]
-                        installed_found.append(appim)
-                        found = True
-
-                if not found and (lower_words in appim.name.lower() or (appim.description and lower_words in appim.description.lower())):
-                    installed_found.append(appim)
-        try:
-            apps_conn.close()
-        except Exception:
-            self.logger.error(f"An exception happened when trying to close the connection to database file '{DATABASE_APPS_FILE}'")
-            traceback.print_exc()
-
-        return SearchResult(new=not_installed, installed=installed_found, total=len(not_installed) + len(installed_found))
+        needle = words.casefold()
+        installed = [pkg for pkg in self.read_installed(None).installed
+                     if needle in pkg.name.casefold() or needle in (pkg.description or '').casefold()]
+        identities = {(pkg.name.casefold(), pkg.update_source.location) for pkg in installed
+                      if pkg.update_source and pkg.update_source.kind == 'github_releases'}
+        found = []
+        for entry in self.catalogue.search(words, -1):
+            if (entry.name.casefold(), entry.repository) in identities:
+                continue
+            source = UpdateSource('github_releases', entry.repository) if entry.repository else None
+            found.append(AppImage(name=entry.name, description=entry.description, url_icon=entry.icon,
+                                  url_screenshot=entry.screenshot, repository=(
+                                      f'https://github.com/{entry.repository}' if entry.repository else None),
+                                  author=entry.author, license=entry.license, update_source=source,
+                                  source_page=entry.page, catalogue_id=entry.entry_id, i18n=self.i18n))
+        if limit > 0:
+            installed = installed[:limit]
+            found = found[:max(0, limit - len(installed))]
+        return SearchResult(installed, found, len(installed) + len(found))
 
     def read_installed(self, disk_loader: Optional[DiskCacheLoader], limit: int = -1, only_apps: bool = False,
-                       pkg_types: Optional[Set[Type[SoftwarePackage]]] = None, internet_available: bool = None, connection: sqlite3.Connection = None) -> SearchResult:
+                       pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
+                       internet_available: Optional[bool] = None) -> SearchResult:
+        installed = []
         with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
-            return self._read_installed(connection)
-
-    def _read_installed(self, connection):
-        installed_apps = []
-        res = SearchResult(installed_apps, [], 0)
-
-        if os.path.exists(INSTALLATION_DIR):
-            installed = glob.glob(f'{INSTALLATION_DIR}/*/data.json')
-
-            if installed:
-                names = set()
-                for path in installed:
-                    if path:
-                        with open(path) as f:
-                            app = AppImage(installed=True, i18n=self.i18n, **json.loads(f.read()))
-                            app.install_dir = app.install_dir or os.path.dirname(path)
-                            app.icon_url = app.icon_path
-
-                        installed_apps.append(app)
-                        names.add(f"'{app.name.lower()}'")
-
-                if installed_apps:
-                    apps_con = self._get_db_connection(DATABASE_APPS_FILE) if not connection else connection
-
-                    if apps_con:
-                        try:
-                            cursor = apps_con.cursor()
-                            cursor.execute(query.FIND_APPS_BY_NAME.format(','.join(names)))
-
-                            for tup in cursor.fetchall():
-                                for app in installed_apps:
-                                    if app.name.lower() == tup[0].lower() and (not app.repository or app.repository.lower() == tup[1].lower()):
-                                        continuous_version = app.version == 'continuous'
-                                        continuous_update = tup[2] == 'continuous'
-
-                                        if tup[3]:
-                                            if continuous_version and not continuous_update:
-                                                app.update = True
-                                            elif continuous_update and not continuous_version:
-                                                app.update = False
-                                            else:
-                                                if tup[2]:
-                                                    try:
-                                                        latest_version = normalize_version(tup[2])
-                                                        installed_version = normalize_version(app.version)
-                                                        app.update = latest_version > installed_version
-                                                    except Exception:
-                                                        app.update = False
-                                                        traceback.print_exc()
-
-                                        if app.update:
-                                            app.latest_version = tup[2]
-                                            app.url_download_latest_version = tup[3]
-
-                                        break
-                        except Exception:
-                            self.logger.error(f"An exception happened while querying the database file '{DATABASE_APPS_FILE}'")
-                            traceback.print_exc()
-                        finally:
-                            if not connection:  # the connection can only be closed if it was opened within this method
-                                apps_con.close()
-
-                    ignored_updates = self._read_ignored_updates()
-
-                    if ignored_updates:
-                        for app in installed_apps:
-                            if app.supports_ignored_updates() and app.name in ignored_updates:
-                                app.updates_ignored = True
-
-        res.total = len(res.installed)
-        return res
+            ignored = self._read_ignored_updates()
+            for path in sorted(Path(INSTALLATION_DIR).glob('*/data.json')):
+                if path.parent.is_symlink() or path.is_symlink() or path.parent.name.startswith('.'):
+                    continue
+                try:
+                    data = json.loads(path.read_text())
+                    if not isinstance(data.get('name'), str) or not data['name'].strip():
+                        continue
+                    pkg = AppImage(installed=True, i18n=self.i18n, **data)
+                    pkg.install_dir = str(path.parent)
+                    pkg.install_id = pkg.id = pkg.install_id or uuid5(NAMESPACE_URL, path.absolute().as_uri()).hex
+                    pkg.icon_url = pkg.icon_path
+                    pkg.updates_ignored = pkg.name in ignored or f'id:{pkg.install_id}' in ignored
+                    installed.append((pkg, path, data))
+                except (OSError, ValueError, TypeError, AttributeError):
+                    self.logger.warning('Could not read AppImage metadata at %s', path)
+        if limit > 0:
+            installed = installed[:limit]
+        for pkg, path, data in installed:
+            if not pkg.update_source and internet_available and not pkg.updates_ignored:
+                try:
+                    self._adopt_legacy_source(pkg, path, data)
+                except (OSError, ValueError):
+                    self.logger.warning('Could not save the update source of %s', pkg.name)
+            if not pkg.updates_ignored:
+                self._check_updates(pkg, internet_available)
+        return SearchResult([pkg for pkg, _, _ in installed], [], len(installed))
 
     def downgrade(self, pkg: AppImage, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        versions = self.get_history(pkg)
-
-        if len(versions.history) == 1:
-            watcher.show_message(title=self.i18n['appimage.downgrade.impossible.title'],
-                                 body=self.i18n['appimage.downgrade.impossible.body'].format(bold(pkg.name)),
-                                 type_=MessageType.ERROR)
+        source = pkg.update_source
+        if not tracking.same_origin(pkg.current_release, source):
+            self._report_source_error(watcher, self._source_label('source_current_unknown'))
             return False
-        elif versions.pkg_status_idx == -1:
-            watcher.show_message(title=self.i18n['appimage.downgrade.impossible.title'],
-                                 body=self.i18n['appimage.downgrade.unknown_version.body'].format(bold(pkg.name)),
-                                 type_=MessageType.ERROR)
+        result = self.resolvers.releases(source, online=self.context.is_internet_available(), history=True)
+        if not result.fresh:
+            self._report_source_error(watcher, self._source_label(result.problem))
             return False
-        elif versions.pkg_status_idx == len(versions.history) - 1:
-            watcher.show_message(title=self.i18n['appimage.downgrade.impossible.title'],
-                                 body=self.i18n['appimage.downgrade.first_version'].format(bold(pkg.name)),
-                                 type_=MessageType.ERROR)
-            return False
-        else:
-            old_release = versions.history[versions.pkg_status_idx + 1]
-            candidate = copy(pkg)
-            candidate.version = candidate.latest_version = old_release['0_version']
-            candidate.url_download = old_release['2_url_download']
-            candidate.manual_update = False
-            return self._replace_version(pkg, candidate, watcher)
+        found_current = False
+        for release, assets in tracking.matching_releases(replace(source, asset_glob=None), result):
+            if found_current:
+                compatible = matching_assets(release, source)
+                if len(compatible) == 1:
+                    selected = source, release, compatible[0]
+                else:
+                    try:
+                        selected = self._choose_artifact(source, watcher, reselect=True, target=release, result=result)
+                    except (SourceError, OSError, ValueError) as error:
+                        self._report_source_error(watcher, error)
+                        return False
+                    if not selected:
+                        return False
+                candidate = copy(pkg)
+                self._set_artifact(candidate, *selected)
+                return self._replace_version(pkg, candidate, watcher)
+            found_current = any(tracking.current_matches(pkg.current_release, release, asset) for asset in assets)
+        self._report_source_error(watcher, self._source_label('source_current_unknown' if not found_current
+                                                            else 'source_no_older_release'))
+        return False
 
     def upgrade(self, requirements: UpgradeRequirements, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        not_upgraded = []
-
+        ok = True
         for req in requirements.to_upgrade:
-            watcher.change_status(f"{self.i18n['manage_window.status.upgrading']} {req.pkg.name} ({req.pkg.version})...")
-
-            candidate = copy(req.pkg)
-            if not candidate.manual_update:
-                candidate.version = candidate.latest_version
-                if candidate.update:
-                    candidate.url_download = candidate.url_download_latest_version
-                candidate.imported = False
-
-            if not self._replace_version(req.pkg, candidate, watcher):
-                not_upgraded.append(req.pkg)
-
-        all_failed = len(not_upgraded) == len(requirements.to_upgrade)
-
-        if not_upgraded:
-            pkgs_str = ''.join((f'<li>{app.name}</li>' for app in not_upgraded))
-            watcher.show_message(title=self.i18n['error' if all_failed else 'warning'].capitalize(),
-                                 body=self.i18n['appimage.upgrade.failed'].format(apps=f'<ul>{pkgs_str}</ul>'),
-                                 type_=MessageType.ERROR if all_failed else MessageType.WARNING)
-
+            pkg = req.pkg
+            if not pkg.update_candidate:
+                self._report_source_error(watcher, self._source_label('source_current_unknown'))
+                ok = False
+                continue
+            watcher.change_status(f"{self.i18n['manage_window.status.upgrading']} {pkg.name} ({pkg.version})...")
+            candidate = copy(pkg)
+            self._set_artifact(candidate, *pkg.update_candidate)
+            if not self._replace_version(pkg, candidate, watcher):
+                ok = False
         watcher.change_substatus('')
-        return not all_failed
+        return ok
 
     def _replace_version(self, pkg: AppImage, candidate: AppImage, watcher: ProcessWatcher) -> bool:
         try:
@@ -374,7 +544,9 @@ class AppImageManager(SoftwareManager, SettingsController):
 
                 metadata = live / 'data.json'
                 previous = json.loads(metadata.read_text())
-                if previous.get('name') != pkg.name or previous.get('version') != pkg.version:
+                if (previous.get('name') != pkg.name or previous.get('version') != pkg.version
+                        or previous.get('update_source') != (pkg.update_source.to_dict() if pkg.update_source else None)
+                        or (previous.get('current_release') or {}) != pkg.current_release):
                     raise ValueError(f'Installed version of {pkg.name} changed. Refresh the package list.')
 
                 candidate.install_dir = str(live)
@@ -389,7 +561,14 @@ class AppImageManager(SoftwareManager, SettingsController):
                     candidate.manual_update = False
                     candidate.local_file_path = None
                     data = work / 'data.json'
-                    data.write_text(json.dumps(candidate.get_data_to_cache()))
+                    candidate.update_candidate = None
+                    candidate.source_problem = None
+                    metadata_fields = {**previous, **candidate.get_data_to_cache()}
+                    if not candidate.current_release:
+                        metadata_fields.pop('current_release', None)
+                    if not candidate.symlink:
+                        metadata_fields.pop('symlink', None)
+                    data.write_text(json.dumps(metadata_fields))
                     if watcher.should_stop():
                         return False
                     contents[metadata] = data
@@ -405,32 +584,37 @@ class AppImageManager(SoftwareManager, SettingsController):
 
     def _prepare_image(self, candidate, work, image, watcher):
         staged = work / 'image'
-        if candidate.manual_update:
+        if candidate.manual_update and candidate.local_file_path:
             source = Path(candidate.local_file_path)
             if not source.is_file():
-                raise ValueError(f'Invalid AppImage file: {source}')
+                raise SourceError(self.i18n['appimage.custom_action.install_file.invalid_file'])
             shutil.copyfile(source, staged)
-        elif not candidate.url_download or not self.file_downloader.download(
-                file_url=candidate.url_download, watcher=watcher, output_path=str(staged), cwd=str(work)):
-            raise ValueError(self.i18n['appimage.download.error'].format(candidate.url_download))
+        elif candidate.selected_artifact:
+            artifact.download(staged, candidate.selected_artifact, watcher)
+        else:
+            raise SourceError(self.i18n['appimage.download.no_url'].format(app=candidate.name))
 
-        if not self._is_appimage(staged):
-            raise ValueError(self.i18n['appimage.custom_action.install_file.invalid_file'])
-        staged.chmod((image.stat().st_mode & 0o777) | 0o100)
+        keyring = candidate.update_source.keyring if candidate.update_source and not candidate.manual_update else None
+        digest = artifact.verify(staged, candidate.selected_artifact, keyring)
+        if candidate.current_release:
+            candidate.current_release = {**candidate.current_release, 'sha256': digest, 'size': staged.stat().st_size}
+        staged.chmod(((image.stat().st_mode & 0o777) if image.exists() else 0o644) | 0o111)
         watcher.change_substatus(self.i18n['appimage.install.extract'].format(candidate.name))
         process = SimpleProcess([str(staged), '--appimage-extract'], cwd=str(work))
         with process.instance.stdout:
             extracted, output = ProcessHandler(watcher).handle_simple(process)
         if not extracted or 'Error: Failed to register AppImage in AppImageLauncherFS' in output:
-            raise ValueError(f'AppImage extraction failed: {output[-500:]}')
+            raise SourceError(self.i18n['appimage.source.extraction_failed'])
 
-    @staticmethod
     def _is_appimage(path):
-        if not path.is_file() or path.is_symlink():
-            return False
-        with path.open('rb') as stream:
-            header = stream.read(11)
-        return header[:4] == b'\x7fELF' and header[8:11] in (b'AI\x01', b'AI\x02')
+        try:
+            if path.is_file() and not path.is_symlink():
+                with path.open('rb') as stream:
+                    artifact.check_header(stream.read(64))
+                return True
+        except (OSError, SourceError):
+            pass
+        return False
 
     def _installed_image(self, live, symlink):
         if symlink:
@@ -495,47 +679,23 @@ class AppImageManager(SoftwareManager, SettingsController):
             return self._uninstall(pkg, watcher)
 
     def _uninstall(self, pkg: AppImage, watcher: ProcessWatcher) -> TransactionResult:
-        if os.path.exists(pkg.get_disk_cache_path()):
-            handler = ProcessHandler(watcher)
-
-            if not handler.handle(SystemProcess(new_subprocess(['rm', '-rf', pkg.get_disk_cache_path()]))):
-                watcher.show_message(title=self.i18n['error'], body=self.i18n['appimage.uninstall.error.remove_folder'].format(bold(pkg.get_disk_cache_path())))
-                return TransactionResult.fail()
-
-            de_path = self._gen_desktop_entry_path(pkg)
-            if os.path.exists(de_path):
-                os.remove(de_path)
-
-            self.revert_ignored_update(pkg)
-
-        if pkg.symlink and os.path.islink(pkg.symlink):
-            self.logger.info(f"Removing symlink '{pkg.symlink}'")
-
-            try:
-                os.remove(pkg.symlink)
-                self.logger.info(f"symlink '{pkg.symlink}' successfully removed")
-            except Exception:
-                msg = f"could not remove symlink '{pkg.symlink}'"
-                self.logger.error(msg)
-
-                if watcher:
-                    watcher.print(f"[error] {msg}")
-
-        self._add_self_latest_version(pkg)  # only for self installation
-        return TransactionResult(success=True, installed=None, removed=[pkg])
-
-    def _add_self_latest_version(self, app: AppImage):
-        if app.name == self.context.app_name and app.repository == self.app_repository and not app.url_download_latest_version:
-            history = self.get_history(app)
-
-            if not history or not history.history:
-                self.logger.warning(f"Could not retrieve '{app.name}' versions. "
-                                    f"It will not be possible to determine the current latest version")
-            else:
-                app.version = history.history[0]['0_version']
-                app.latest_version = app.version
-                app.url_download = history.history[0]['2_url_download']
-                app.url_download_latest_version = app.url_download
+        try:
+            live = Path(pkg.get_disk_cache_path())
+            desktop = Path(self._gen_desktop_entry_path(pkg))
+            if live.parent != Path(INSTALLATION_DIR) or live.is_symlink() or live.name.startswith('.'):
+                raise SourceError('Invalid AppImage installation path')
+            link = Path(pkg.symlink) if pkg.symlink else None
+            owned_link = link and link.is_symlink() and link.resolve().parent == live.resolve()
+            if live.is_dir():
+                shutil.rmtree(live)
+                desktop.unlink(missing_ok=True)
+                self.revert_ignored_update(pkg)
+            if owned_link:
+                link.unlink()
+            return TransactionResult(success=True, installed=None, removed=[pkg])
+        except (OSError, SourceError, RuntimeError) as error:
+            self._report_source_error(watcher, error)
+            return TransactionResult.fail()
 
     def get_managed_types(self) -> Set[Type[SoftwarePackage]]:
         return {AppImage}
@@ -545,8 +705,16 @@ class AppImageManager(SoftwareManager, SettingsController):
 
     def get_info(self, pkg: AppImage) -> dict:
         data = pkg.get_data_to_cache()
-        data.pop('categories', None)
-
+        for key in ('categories', 'update_source', 'current_release', 'schema_version', 'install_id', 'desktop_entry'):
+            data.pop(key, None)
+        if pkg.source_page:
+            data['source_page'] = pkg.source_page
+        if pkg.update_source:
+            data['update_source'] = pkg.update_source.location
+            if pkg.update_source.kind == 'github_releases':
+                data['update_channel'] = self.i18n[f'appimage.source.{pkg.update_source.channel}']
+        if pkg.source_problem:
+            data['source_status'] = self._source_label(pkg.source_problem)
         if pkg.installed:
             directory = pkg.get_disk_cache_path()
             launcher = self._launch_path(pkg)
@@ -554,81 +722,26 @@ class AppImageManager(SoftwareManager, SettingsController):
                                                        self._gen_desktop_entry_path(pkg), pkg.icon_path)
             if launcher:
                 data['launch_command'] = shlex.quote(launcher)
-        else:
-            for key in ('install_dir', 'symlink', 'icon_path'):
-                if key in data:
-                    del data[key]
-
-        if data.get('url_download'):
-            size = self.http_client.get_content_length(data['url_download'])
-            if size:
-                data['size'] = size
-
-        if data.get('symlink') and not os.path.islink(data['symlink']):
-            del data['symlink']
-
-        if not data.get("license"):
-            data["license"] = self.i18n["unknown"].lower()
-
+            if pkg.symlink and not os.path.islink(pkg.symlink):
+                data.pop('symlink', None)
+            if pkg.current_release.get('size'):
+                data['size'] = pkg.current_release['size']
+        if not data.get('license'):
+            data['license'] = self.i18n['unknown'].lower()
         return data
 
-    def _sort_release(self, rel: tuple):
-        return rel[0]
-
     def get_history(self, pkg: AppImage) -> PackageHistory:
-        history = []
-        res = PackageHistory(pkg, history, -1)
-
-        app_con = self._get_db_connection(DATABASE_APPS_FILE)
-
-        if not app_con:
-            return res
-
-        try:
-            cursor = app_con.cursor()
-
-            cursor.execute(query.FIND_APP_ID_BY_REPO_AND_NAME.format(pkg.repository.lower() if pkg.repository else '', pkg.name.lower()))
-            app_tuple = cursor.fetchone()
-
-            if not app_tuple:
-                self.logger.warning(f"Could not retrieve {pkg} from the database '{DATABASE_APPS_FILE}'")
-                return res
-        except Exception:
-            self.logger.error(f"An exception happened while querying the database file '{DATABASE_APPS_FILE}'")
-            traceback.print_exc()
-            app_con.close()
-            return res
-
-        app_con.close()
-
-        releases_con = self._get_db_connection(DATABASE_RELEASES_FILE)
-
-        if not releases_con:
-            return res
-
-        try:
-            cursor = releases_con.cursor()
-
-            releases = cursor.execute(query.FIND_RELEASES_BY_APP_ID.format(app_tuple[0]))
-
-            if releases:
-                treated_releases = [(normalize_version(r[0]), r[0], *r[1:]) for r in releases]
-                treated_releases.sort(key=self._sort_release, reverse=True)
-
-                for idx, tup in enumerate(treated_releases):
-                    ver = tup[1]
-                    date_ = datetime.strptime(tup[3], '%Y-%m-%dT%H:%M:%SZ') if tup[3] else ''
-                    history.append({'0_version': ver, '1_published_at': date_, '2_url_download': tup[2]})
-
-                    if res.pkg_status_idx == -1 and pkg.version == ver:
-                        res.pkg_status_idx = idx
-
-                return res
-        except Exception:
-            self.logger.error(f"An exception happened while querying the database file '{DATABASE_RELEASES_FILE}'")
-            traceback.print_exc()
-        finally:
-            releases_con.close()
+        source = pkg.update_source
+        result = self.resolvers.releases(source, online=self.context.is_internet_available(), history=True)
+        entries = []
+        status = -1
+        for release, assets in tracking.matching_releases(source, result):
+            matches = any(tracking.current_matches(pkg.current_release, release, asset) for asset in assets)
+            if matches and tracking.same_origin(pkg.current_release, source):
+                status = len(entries)
+            entries.append({'0_version': release.tag + (f' ({self._source_label(result.problem)})' if not result.fresh else ''),
+                            '1_published_at': release.published_at or '', '2_url_download': '\n'.join(a.url for a in assets)})
+        return PackageHistory(pkg, entries, status)
 
     def _find_desktop_file(self, folder: str) -> Optional[str]:
         for r, d, files in os.walk(folder):
@@ -642,178 +755,72 @@ class AppImageManager(SoftwareManager, SettingsController):
                 if RE_ICON_ENDS_WITH.match(name):
                     return os.path.join(root, name)
 
-    def _download(self, pkg: AppImage, watcher: ProcessWatcher) -> Optional[Tuple[str, str]]:
-        appimage_url = pkg.url_download_latest_version if pkg.update else pkg.url_download
-
-        if not appimage_url:
-            watcher.show_message(title=self.i18n['error'],
-                                 body=self.i18n['appimage.download.no_url'].format(app=bold(pkg.name)),
-                                 type_=MessageType.ERROR)
-            return
-
-        file_name = appimage_url.split('/')[-1]
-        pkg.version = pkg.latest_version
-        pkg.url_download = appimage_url
-
-        try:
-            Path(DOWNLOAD_DIR).mkdir(exist_ok=True, parents=True)
-        except OSError:
-            watcher.show_message(title=self.i18n['error'],
-                                 body=self.i18n['error.mkdir'].format(dir=bold(DOWNLOAD_DIR)),
-                                 type_=MessageType.ERROR)
-            return
-
-        file_path = f'{DOWNLOAD_DIR}/{file_name}'
-        downloaded = self.file_downloader.download(file_url=pkg.url_download, watcher=watcher,
-                                                   output_path=file_path, cwd=str(Path.home()))
-
-        if not downloaded:
-            watcher.show_message(title=self.i18n['error'],
-                                 body=self.i18n['appimage.download.error'].format(bold(pkg.url_download)),
-                                 type_=MessageType.ERROR)
-            return
-
-        return file_name, file_path
-
-    def install(self, pkg: AppImage, root_password: Optional[str], disk_loader: Optional[DiskCacheLoader], watcher: ProcessWatcher) -> TransactionResult:
-        return self._install(pkg=pkg, watcher=watcher)
-
-    def _install(self, pkg: AppImage, watcher: ProcessWatcher, pre_downloaded_file: Optional[Tuple[str, str]] = None) \
-            -> TransactionResult:
-
-        with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
-            return self._install_new(pkg, watcher, pre_downloaded_file)
-
-    def _install_new(self, pkg, watcher, pre_downloaded_file):
-        handler = ProcessHandler(watcher)
-        out_dir = f'{INSTALLATION_DIR}/{pkg.get_clean_name()}'
-        counter = 0
-        while True:
-            if os.path.exists(out_dir):
-                self.logger.info(f"Installation dir '{out_dir}' already exists. Generating a different one")
-                out_dir += f'-{counter}'
-                counter += 1
-            else:
-                break
-
-        Path(out_dir).mkdir(parents=True, exist_ok=True)
-        pkg.install_dir = out_dir
-
-        # when the package is being imported/upgraded there is no need to download it
-        if pkg.manual_update:
-            downloaded, file_name = True, pkg.local_file_path.split('/')[-1]
-
-            install_file_path = out_dir + '/' + file_name
-
+    def install(self, pkg: AppImage, root_password: Optional[str], disk_loader: Optional[DiskCacheLoader],
+                watcher: ProcessWatcher) -> TransactionResult:
+        if not pkg.manual_update and not pkg.selected_artifact:
             try:
-                moved, output = handler.handle_simple(SimpleProcess(['mv', pkg.local_file_path, install_file_path]))
-            except Exception:
-                output = ''
-                self.logger.error(f"Could not rename file '{pkg.local_file_path}' as '{install_file_path}'")
-                moved = False
-
-            if not moved:
-                watcher.show_message(title=self.i18n['error'].capitalize(),
-                                     body=self.i18n['appimage.install.imported.rename_error'].format(bold(pkg.local_file_path.split('/')[-1]),
-                                                                                                     bold(output)),
-                                     type_=MessageType.ERROR)
-
-                return TransactionResult.fail()
-
-        else:
-            download_data = pre_downloaded_file if pre_downloaded_file else self._download(pkg, watcher)
-
-            if not download_data:
-                return TransactionResult.fail()
-
-            file_name, download_path = download_data[0], download_data[1]
-
-            install_file_path = f'{out_dir}/{file_name}'
-
-            try:
-                shutil.move(download_path, install_file_path)
-            except OSError:
-                watcher.show_message(title=self.i18n['error'],
-                                     body=self.i18n['error.mvfile'].formmat(src=bold(download_path),
-                                                                            dest=bold(install_file_path)))
-                return TransactionResult.fail()
-
-        watcher.change_substatus(self.i18n['appimage.install.permission'].format(bold(file_name)))
-        permission_given = handler.handle(SystemProcess(new_subprocess(['chmod', 'a+x', install_file_path])))
-
-        if permission_given:
-
-            watcher.change_substatus(self.i18n['appimage.install.extract'].format(bold(file_name)))
-
-            try:
-                res, output = handler.handle_simple(
-                    SimpleProcess([install_file_path, '--appimage-extract'], cwd=out_dir))
-
-                if 'Error: Failed to register AppImage in AppImageLauncherFS' in output:
-                    watcher.show_message(title=self.i18n['error'],
-                                         body=self.i18n['appimage.install.appimagelauncher.error'].format(
-                                             appimgl=bold('AppImageLauncher'), app=bold(pkg.name)),
-                                         type_=MessageType.ERROR)
-                    handler.handle(SystemProcess(new_subprocess(['rm', '-rf', out_dir])))
+                if not pkg.update_source:
+                    raise SourceError(self._source_label('source_missing'))
+                choice = self._choose_artifact(pkg.update_source, watcher)
+                if not choice:
                     return TransactionResult.fail()
-            except Exception:
-                watcher.show_message(title=self.i18n['error'],
-                                     body=traceback.format_exc(),
-                                     type_=MessageType.ERROR)
-                traceback.print_exc()
-                handler.handle(SystemProcess(new_subprocess(['rm', '-rf', out_dir])))
+                self._set_artifact(pkg, *choice)
+            except (SourceError, OSError, ValueError) as error:
+                self._report_source_error(watcher, error)
                 return TransactionResult.fail()
+        return self._install(pkg, watcher)
 
-            watcher.change_substatus(self.i18n['appimage.install.desktop_entry'])
-            extracted_folder = f'{out_dir}/squashfs-root'
-
-            if os.path.exists(extracted_folder):
-                desktop_entry = self._find_desktop_file(extracted_folder)
-
-                with open(f'{extracted_folder}/{desktop_entry}') as f:
-                    de_content = f.read()
-
-                if de_content:
-                    de_content = replace_desktop_entry_exec_command(desktop_entry=de_content,
-                                                                    appname=pkg.name,
-                                                                    file_path=install_file_path)
-                extracted_icon = self._find_icon_file(extracted_folder)
-
-                if extracted_icon:
-                    icon_path = out_dir + '/logo.' + extracted_icon.split('/')[-1].split('.')[-1]
-                    shutil.copy(extracted_icon, icon_path)
-
-                    if de_content:
-                        de_content = RE_DESKTOP_ICON.sub(f'Icon={icon_path}\n', de_content)
-
-                    pkg.icon_path = icon_path
-
-                if not de_content:
-                    de_content = pkg.to_desktop_entry()
-
-                Path(DESKTOP_ENTRIES_DIR).mkdir(parents=True, exist_ok=True)
-
-                with open(self._gen_desktop_entry_path(pkg), 'w+') as f:
-                    f.write(de_content)
-
+    def _install(self, pkg: AppImage, watcher: ProcessWatcher) -> TransactionResult:
+        if not pkg.name or not pkg.name.strip():
+            return TransactionResult.fail()
+        clean_name = re.sub(r'[^\w.-]+', '-', pkg.name.casefold()).strip('.-')[:140] or 'appimage'
+        root = Path(INSTALLATION_DIR)
+        desktop_dir = Path(DESKTOP_ENTRIES_DIR)
+        pkg.install_id = uuid4().hex
+        try:
+            with replacement.installation_lock(root, desktop_dir):
+                out = root / clean_name
+                counter = 0
+                while os.path.lexists(out) or os.path.lexists(desktop_dir / f'dylathleen_appimage_{out.name}.desktop'):
+                    counter += 1
+                    out = root / f'{clean_name}-{counter}'
+                pkg.install_dir = str(out)
+                pkg.desktop_entry = f'dylathleen_appimage_{out.name}.desktop'
+                desktop = Path(self._gen_desktop_entry_path(pkg))
+                image = out / f'{clean_name}.AppImage'
+                out.mkdir(mode=0o755)
                 try:
-                    shutil.rmtree(extracted_folder)
-                except Exception:
-                    traceback.print_exc()
-
-                SymlinksVerifier.create_symlink(app=pkg, file_path=install_file_path, logger=self.logger,
-                                                watcher=watcher)
+                    with replacement.staging(root, desktop_dir) as work:
+                        self._prepare_image(pkg, work, image, watcher)
+                        files = self._stage_integration(work, image, desktop, pkg)
+                        metadata = work / 'data.json'
+                        metadata.write_text(json.dumps(pkg.get_data_to_cache()))
+                        if watcher.should_stop():
+                            raise SourceError(self.i18n['cancel'].capitalize())
+                        replacement.publish(work, image, desktop, {**files, out / 'data.json': metadata})
+                finally:
+                    if not image.exists() and out.is_dir() and not any(out.iterdir()):
+                        out.rmdir()
+                pkg.id = pkg.install_id
+                pkg.installed = True
+                pkg.manual_update = False
+                pkg.local_file_path = None
+                try:
+                    SymlinksVerifier.create_symlink(pkg, str(image), self.logger, watcher)
+                    if pkg.symlink:
+                        write_json(out / 'data.json', pkg.get_data_to_cache())
+                except OSError:
+                    self.logger.warning('Could not save the AppImage command link for %s', pkg.name)
                 return TransactionResult(success=True, installed=[pkg], removed=[])
-            else:
-                watcher.show_message(title=self.i18n['error'],
-                                     body=f'Could extract content from {bold(file_name)}',
-                                     type_=MessageType.ERROR)
-
-        handler.handle(SystemProcess(new_subprocess(['rm', '-rf', out_dir])))
-        return TransactionResult.fail()
+        except (OSError, ValueError, SourceError) as error:
+            self._report_source_error(watcher, error)
+            return TransactionResult.fail()
 
     def _gen_desktop_entry_path(self, app: AppImage) -> str:
-        return f'{DESKTOP_ENTRIES_DIR}/dylathleen_appimage_{app.get_clean_name()}.desktop'
+        filename = app.desktop_entry or f'dylathleen_appimage_{app.get_clean_name()}.desktop'
+        if Path(filename).name != filename or not filename.startswith('dylathleen_appimage_') or not filename.endswith('.desktop'):
+            raise SourceError('Invalid AppImage desktop entry path')
+        return str(Path(DESKTOP_ENTRIES_DIR) / filename)
 
     def is_enabled(self) -> bool:
         return self.enabled
@@ -821,15 +828,9 @@ class AppImageManager(SoftwareManager, SettingsController):
     def set_enabled(self, enabled: bool):
         self.enabled = enabled
 
-    def _is_sqlite3_available(self) -> bool:
-        return bool(shutil.which('sqlite3'))
-
     def can_work(self) -> Tuple[bool, Optional[str]]:
-        if not self.context.is_system_x86_64():
+        if platform.machine().lower() not in ('x86_64', 'amd64'):
             return False, self.i18n['message.requires_architecture'].format(arch=bold('x86_64'))
-
-        if not self._is_sqlite3_available():
-            return False, self.i18n['missing_dep'].format(dep=bold('sqlite3'))
 
         return True, None
 
@@ -840,31 +841,22 @@ class AppImageManager(SoftwareManager, SettingsController):
         create_config = CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
                                          task_icon_path=get_icon_path(), logger=self.logger)
         create_config.start()
-
-        symlink_check = SymlinksVerifier(taskman=task_manager, i18n=self.i18n, logger=self.logger)
-        symlink_check.start()
-
+        SymlinksVerifier(taskman=task_manager, i18n=self.i18n, logger=self.logger).start()
         if internet_available:
-            DatabaseUpdater(taskman=task_manager, i18n=self.context.i18n,
-                            create_config=create_config, http_client=self.context.http_client,
-                            logger=self.context.logger).start()
+            CatalogueUpdater(self.catalogue, self.catalogue_adapter, self.i18n, self.logger, task_manager,
+                             config_task=create_config).start()
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
-        res = self.read_installed(disk_loader=None, internet_available=internet_available)
-
-        updates = []
-        if res.installed:
-            for app in res.installed:
-                if app.update and not app.is_update_ignored():
-                    updates.append(PackageUpdate(pkg_id=app.name, pkg_type='AppImage', version=app.latest_version, name=app.name))
-
-        return updates
+        installed = self.read_installed(None, internet_available=internet_available).installed
+        self._incomplete_update_check = any(pkg.source_problem and pkg.source_problem != 'source_pinned'
+                                            for pkg in installed if not pkg.updates_ignored)
+        return [PackageUpdate(pkg_id=pkg.id, pkg_type='AppImage', version=pkg.latest_version, name=pkg.name)
+                for pkg in installed if pkg.update and not pkg.updates_ignored]
 
     def list_warnings(self, internet_available: bool) -> List[str]:
-        dbfiles = glob.glob(f'{APPIMAGE_CACHE_DIR}/*.db')
-
-        if not dbfiles or len({f for f in (DATABASE_APPS_FILE, DATABASE_RELEASES_FILE) if f in dbfiles}) != 2:
-            return [self.i18n['appimage.warning.missing_db_files'].format(appimage=bold('AppImage'))]
+        if internet_available and not self.catalogue.snapshot_info(self.catalogue_adapter.id):
+            return [self.i18n['appimage.warning.catalogue_unavailable']]
+        return []
 
     def is_default_enabled(self) -> bool:
         return True
@@ -888,12 +880,9 @@ class AppImageManager(SoftwareManager, SettingsController):
             self.logger.error("Could not find the installed AppImage for %s", pkg.name)
 
     def cache_to_disk(self, pkg: SoftwarePackage, icon_bytes: Optional[bytes], only_icon: bool):
-        with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
-            metadata = Path(pkg.get_disk_data_path())
-            if metadata.is_file() and json.loads(metadata.read_text()).get('version') != pkg.version:
-                self.logger.info('Skipping stale cache write for %s', pkg.name)
-                return
-            self.serialize_to_disk(pkg, icon_bytes, only_icon)
+        # Installation and version replacement own the manifest and extracted icon.
+        # A delayed GUI cache write must not overwrite committed metadata.
+        pass
 
     def get_screenshots(self, pkg: AppImage) -> Generator[str, None, None]:
         if pkg.url_screenshot:
@@ -946,15 +935,18 @@ class AppImageManager(SoftwareManager, SettingsController):
                                                          i18n_description_key='appimage.custom_action.install_file.desc',
                                                          manager=self,
                                                          manager_method='install_file',
-                                                         icon_path=resource.get_path('img/appimage.svg', ROOT_DIR),
+                                                         icon_path=get_icon_path(),
                                                          requires_root=False,
                                                          requires_confirmation=False),
+                                    CustomSoftwareAction('appimage.source.install', 'appimage.source.install',
+                                                         get_icon_path(), 'install_source', requires_root=False,
+                                                         manager=self, requires_internet=True, requires_confirmation=False),
                                     CustomSoftwareAction(i18n_label_key='appimage.custom_action.update_db',
                                                          i18n_status_key='appimage.custom_action.update_db.status',
                                                          i18n_description_key='appimage.custom_action.update_db.desc',
                                                          manager=self,
                                                          manager_method='update_database',
-                                                         icon_path=resource.get_path('img/appimage.svg', ROOT_DIR),
+                                                         icon_path=get_icon_path(),
                                                          requires_root=False,
                                                          requires_internet=True))
 
@@ -963,20 +955,17 @@ class AppImageManager(SoftwareManager, SettingsController):
 
         yield from self._custom_actions
 
-    def get_upgrade_requirements(self, pkgs: List[AppImage], root_password: Optional[str], watcher: ProcessWatcher) -> UpgradeRequirements:
+    def get_upgrade_requirements(self, pkgs: List[AppImage], root_password: Optional[str],
+                                 watcher: ProcessWatcher) -> UpgradeRequirements:
         to_update = []
-
         for pkg in pkgs:
-            requirement = UpgradeRequirement(pkg)
-            installed_size = self.http_client.get_content_length_in_bytes(pkg.url_download)
-            upgrade_size = self.http_client.get_content_length_in_bytes(pkg.url_download_latest_version)
-            requirement.required_size = upgrade_size
-
-            if upgrade_size and installed_size:
-                requirement.extra_size = upgrade_size - installed_size
-
-            to_update.append(requirement)
-
+            if pkg.update_candidate:
+                current_size = pkg.current_release.get('size')
+                upgrade_size = pkg.update_candidate[2].size
+                requirement = UpgradeRequirement(pkg, required_size=upgrade_size)
+                if upgrade_size and current_size:
+                    requirement.extra_size = upgrade_size - current_size
+                to_update.append(requirement)
         return UpgradeRequirements([], [], to_update, [])
 
     def _read_ignored_updates(self) -> Set[str]:
@@ -1026,72 +1015,21 @@ class AppImageManager(SoftwareManager, SettingsController):
         pkg.updates_ignored = False
 
     def update_database(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        db_updater = DatabaseUpdater(i18n=self.i18n, http_client=self.context.http_client,
-                                     logger=self.context.logger, watcher=watcher, taskman=TaskManager())
-
-        res = db_updater.download_databases()
-        return res
-
-    @property
-    def search_unfilled_attrs(self) -> Tuple[str, ...]:
-        if self._search_unfilled_attrs is None:
-            self._search_unfilled_attrs = ('icon_url', 'url_download_latest_version', 'author', 'license', 'repository',
-                                           'source', 'url_screenshot')
-
-        return self._search_unfilled_attrs
+        try:
+            self.catalogue.refresh(self.catalogue_adapter, 0, force=True)
+            return True
+        except (SourceError, OSError, sqlite3.Error) as error:
+            self._report_source_error(watcher, error)
+            return False
 
     def self_install(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        file_path = self._get_self_appimage_running()
-
-        if not file_path:
+        path = self._get_self_appimage_running()
+        if not path or self._is_self_installed():
             return False
-
-        if self._is_self_installed():
-            return False
-
         app = AppImage(name=self.context.app_name, version=self.context.app_version,
                        categories=['System'], author=self.context.app_name, repository=self.app_repository,
-                       license='zlib/libpng')
-
-        res = self._install(pkg=app, watcher=watcher,
-                            pre_downloaded_file=(os.path.basename(file_path), file_path))
-        if res.success:
-            app.installed = True
-
-            de_path = self._gen_desktop_entry_path(app)
-
-            if de_path and os.path.exists(de_path):
-                with open(de_path) as f:
-                    bauh_entry = f.read()
-
-                if bauh_entry:
-                    comments = re.compile(r'Comment(\[\w+])?\s*=\s*(.+)').findall(bauh_entry)
-
-                    if comments:
-                        locale = f'{self.i18n.current_key}' if self.i18n.current_key != self.i18n.default_key else None
-
-                        for key, desc in comments:
-                            if desc:
-                                if not key:
-                                    app.description = desc  # default description
-
-                                    if not locale:
-                                        break
-
-                                elif key == locale:
-                                    app.description = desc  # localized description
-                                    break
-                    else:
-                        self.context.logger.warning(f"Could not find the 'Comment' fields from {self.context.app_name}'s desktop entry")
-                else:
-                    self.context.logger.warning(f"{self.context.app_name} desktop entry is empty. Is is not possible to determine the 'description' field")
-
-            else:
-                self.context.logger.warning(f"{self.context.app_name} desktop file not found ({de_path}). It is not possible to determine the 'description' field")
-
-            self.cache_to_disk(app, None, False)
-
-        return res.success
+                       license='zlib/libpng', imported=True, manual_update=True, local_file_path=path)
+        return self._install(app, watcher).success
 
     def _is_self_installed(self) -> bool:
         return os.path.exists(f'{INSTALLATION_DIR}/{self.context.app_name}/data.json')
@@ -1123,7 +1061,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                                                              i18n_description_key='appimage.custom_action.self_install.desc',
                                                              manager=self,
                                                              manager_method='self_install',
-                                                             icon_path=resource.get_path('img/appimage.svg', ROOT_DIR),
+                                                             icon_path=get_icon_path(),
                                                              requires_root=False,
                                                              refresh=True,
                                                              requires_internet=False)

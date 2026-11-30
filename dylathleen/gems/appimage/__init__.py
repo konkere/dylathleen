@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from dylathleen.api.paths import CONFIG_DIR, TEMP_DIR, CACHE_DIR, BINARIES_DIR, SHARED_FILES_DIR
+from dylathleen.api.paths import CONFIG_DIR, CACHE_DIR, BINARIES_DIR, SHARED_FILES_DIR
 from dylathleen.commons import resource
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -12,12 +12,7 @@ CONFIG_FILE = f'{CONFIG_DIR}/appimage.yml'
 APPIMAGE_CONFIG_DIR = f'{CONFIG_DIR}/appimage'
 UPDATES_IGNORED_FILE = f'{APPIMAGE_CONFIG_DIR}/updates_ignored.txt'
 SYMLINKS_DIR = BINARIES_DIR
-URL_COMPRESSED_DATABASES = 'https://raw.githubusercontent.com/vinifmor/bauh-files/master/appimage/dbs.tar.gz'
 APPIMAGE_CACHE_DIR = f'{CACHE_DIR}/appimage'
-DATABASE_APPS_FILE = f'{APPIMAGE_CACHE_DIR}/apps.db'
-DATABASE_RELEASES_FILE = f'{APPIMAGE_CACHE_DIR}/releases.db'
-DATABASES_TS_FILE = f'{APPIMAGE_CACHE_DIR}/dbs.ts'
-DOWNLOAD_DIR = f'{TEMP_DIR}/appimage/download'
 
 
 def get_icon_path() -> str:

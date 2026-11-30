@@ -178,6 +178,9 @@ class SoftwareManager(ABC):
         """
         pass
 
+    def supports_offline_search(self) -> bool:
+        return False
+
     @abstractmethod
     def read_installed(self, disk_loader: Optional[DiskCacheLoader], limit: int, only_apps: bool, pkg_types: Optional[Set[Type[SoftwarePackage]]], internet_available: bool) -> SearchResult:
         """
@@ -364,6 +367,9 @@ class SoftwareManager(ABC):
         :return: available package updates
         """
         pass
+
+    def updates_incomplete(self) -> bool:
+        return False
 
     @abstractmethod
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:

@@ -6,6 +6,7 @@ from typing import Optional, Iterable, Tuple
 from dylathleen.api.abstract.model import SoftwarePackage, CustomSoftwareAction
 from dylathleen.commons import resource
 from dylathleen.gems.appimage import ROOT_DIR, INSTALLATION_DIR
+from dylathleen.gems.appimage.sources import UpdateSource
 from dylathleen.view.util.translation import I18n
 
 
@@ -24,7 +25,11 @@ class AppImage(SoftwarePackage):
                                                                      manager_method='update_file',
                                                                      requires_root=False,
                                                                      icon_path=resource.get_path('img/refresh.svg', ROOT_DIR),
-                                                                     requires_confirmation=False),)
+                                                                     requires_confirmation=False),
+                                                CustomSoftwareAction('appimage.source.configure', 'appimage.source.configure',
+                                                                     resource.get_path('img/refresh.svg', ROOT_DIR),
+                                                                     'configure_source', requires_root=False,
+                                                                     requires_confirmation=False))
 
         return cls.__actions_local_installation
 
@@ -49,8 +54,10 @@ class AppImage(SoftwarePackage):
                  categories=None, icon_path: str = None, installed: bool = False,
                  url_download_latest_version: str = None, local_file_path: str = None, imported: bool = False,
                  i18n: I18n = None, install_dir: str = None, updates_ignored: bool = False,
-                 symlink: str = None, manual_update: bool = False, github: str = None, **kwargs):
-        super(AppImage, self).__init__(id=name, name=name, version=version, latest_version=version,
+                 symlink: str = None, manual_update: bool = False, github: str = None,
+                 update_source=None, current_release=None, install_id=None, desktop_entry=None,
+                 catalogue_id=None, source_page=None, manual_source=False, **kwargs):
+        super(AppImage, self).__init__(id=install_id or catalogue_id or name, name=name, version=version, latest_version=version,
                                        icon_url=url_icon, license=license, description=description,
                                        installed=installed)
         self.source = source
@@ -70,21 +77,31 @@ class AppImage(SoftwarePackage):
         self.updates_ignored = updates_ignored
         self.symlink = symlink
         self.manual_update = manual_update  # True when the user is manually installing/upgrading an AppImage file
+        self.install_id = install_id
+        self.desktop_entry = desktop_entry
+        self.source_page = source_page
+        self.manual_source = manual_source
+        self.update_source = (update_source if isinstance(update_source, UpdateSource)
+                              else UpdateSource.from_dict(update_source))
+        self.current_release = current_release if isinstance(current_release, dict) else {}
+        self.update_candidate = None
+        self.selected_artifact = None
+        self.source_problem = None
 
     def __repr__(self):
         return f"{self.__class__.__name__} (name={self.name}, repository={self.repository})"
 
     def can_be_installed(self):
-        return not self.installed and self.url_download
+        return not self.installed and bool(self.update_source or self.url_download)
 
     def has_history(self):
-        return self.installed and not self.imported
+        return self.installed and self.update_source is not None and self.update_source.kind == 'github_releases'
 
     def has_info(self):
         return self.installed if self.imported else True
 
     def can_be_downgraded(self):
-        return self.installed and not self.imported
+        return self.has_history() and bool(self.current_release.get('release_id'))
 
     def get_type(self):
         return 'AppImage'
@@ -115,6 +132,16 @@ class AppImage(SoftwarePackage):
 
         if self.desktop_categories:
             data['categories'] = self.desktop_categories
+
+        if self.install_id:
+            data['schema_version'] = 1
+            data['install_id'] = self.install_id
+        if self.desktop_entry:
+            data['desktop_entry'] = self.desktop_entry
+        if self.update_source:
+            data['update_source'] = self.update_source.to_dict()
+        if self.current_release:
+            data['current_release'] = self.current_release
 
         return data
 
@@ -147,27 +174,40 @@ class AppImage(SoftwarePackage):
         return not self.installed and self.url_screenshot
 
     def get_name_tooltip(self) -> str:
-        if self.name and self.imported:
-            return '{} ({})'.format(self.name, self.i18n['imported'])
+        labels = [self.name]
+        if self.imported:
+            labels.append(self.i18n['imported'])
+        if self.source_problem:
+            labels.append(self.i18n[f'appimage.source.{self.source_problem}'])
+        return ' · '.join(label for label in labels if label)
 
-        return self.name
+    def get_update_check_message(self) -> Optional[str]:
+        if self.source_problem:
+            return self.i18n[f'appimage.source.{self.source_problem}']
 
     def get_custom_actions(self) -> Optional[Iterable[CustomSoftwareAction]]:
-        if self.installed and self.imported:
-            return self.actions_local_installation()
+        if self.installed:
+            actions = self.actions_local_installation()
+            if self.update_source:
+                return (*actions, CustomSoftwareAction('appimage.source.choose_release', 'appimage.source.choose_release',
+                                                       self.get_type_icon_path(), 'install_release',
+                                                       requires_root=False, requires_confirmation=False,
+                                                       requires_internet=True))
+            return actions
 
     def supports_backup(self) -> bool:
         return False
 
     def supports_ignored_updates(self) -> bool:
-        return self.installed and not self.imported
+        return self.installed and (self.update_source is not None or not self.imported)
 
     def is_update_ignored(self) -> bool:
         return self.updates_ignored
 
     def __eq__(self, other):
         if isinstance(other, AppImage):
-            return self.name == other.name and self.local_file_path == other.local_file_path
+            return (self.id, self.installed, self.install_dir, self.local_file_path) == (
+                other.id, other.installed, other.install_dir, other.local_file_path)
 
     def get_clean_name(self) -> Optional[str]:
         if self.name:
