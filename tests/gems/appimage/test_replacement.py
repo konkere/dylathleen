@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 from collections import defaultdict
 from contextlib import ExitStack
 from pathlib import Path
@@ -77,6 +78,38 @@ class ReplacementTest(TestCase):
         self.assertFalse(self.upgrade())
         self.assert_original()
 
+    def test_previous_data_keeps_menu_metadata_and_update_source(self):
+        previous_data = json.loads(self.metadata.read_text())
+        previous_data.update(categories=['Imported', 'Game', 'Emulator'],
+                             source='github', repository='example/demo')
+        self.metadata.write_text(json.dumps(previous_data))
+
+        installed = self.manager.read_installed(None, internet_available=False).installed[0]
+
+        self.assertTrue(installed.is_update_ignored())
+        self.assertEqual(previous_data['url_download'], installed.url_download)
+        self.assertEqual(previous_data['symlink'], installed.symlink)
+        self.assertEqual('github', installed.source)
+        self.assertEqual('example/demo', installed.repository)
+        self.assertIn('Categories=Game;Emulator;\n', installed.to_desktop_entry())
+        self.assertEqual(['Game', 'Emulator'], installed.get_data_to_cache()['categories'])
+        self.assertNotIn('categories', self.manager.get_info(installed))
+        self.assertEqual(previous_data, json.loads(self.metadata.read_text()))
+
+    def test_catalogue_search_reads_existing_sqlite_columns(self):
+        with sqlite3.connect(controller.DATABASE_APPS_FILE) as database:
+            database.execute('CREATE TABLE apps (name, description, repository, source, version, '
+                             'url_download, url_icon, url_screenshot, license, author, categories)')
+            database.execute('INSERT INTO apps VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                             ('Other', 'An editor', 'example/other', 'github', '2', 'file:///other.AppImage',
+                              None, None, 'MIT', 'Example', 'Utility,TextEditor'))
+
+        result = self.manager.search('editor', None)
+
+        self.assertEqual(1, result.total)
+        self.assertEqual('file:///other.AppImage', result.new[0].url_download)
+        self.assertIn('Categories=Utility;TextEditor;\n', result.new[0].to_desktop_entry())
+
     def prepare_candidate(self):
         self.source.write_bytes(b'\x7fELF\x02\x01\x01\0AI\x02' + b'test payload')
 
@@ -86,7 +119,7 @@ class ReplacementTest(TestCase):
             (root / 'AppRun').touch(mode=0o755)
             entry = root / 'usr' / 'share' / 'applications' / 'demo.desktop'
             entry.parent.mkdir(parents=True)
-            entry.write_text('[Desktop Entry]\nType=Application\nName=Demo\nExec=demo %f\nIcon=demo\n')
+            entry.write_text('[Desktop Entry]\nType=Application\nName=Demo\nExec=demo %f\nIcon=demo\nCategories=Game;\n')
             (root / 'demo.png').write_bytes(b'new icon')
             return MagicMock()
 
@@ -120,6 +153,7 @@ class ReplacementTest(TestCase):
         self.assertEqual(b'new icon', self.icon.read_bytes())
         self.assertIn(f'Exec="{self.image}" %f', self.desktop.read_text())
         self.assertIn(f'Icon={self.icon}', self.desktop.read_text())
+        self.assertIn('Categories=Game;\n', self.desktop.read_text())
         self.assertEqual(self.original[self.ignored], self.ignored.read_bytes())
         self.assertFalse(list((self.live.parent / '.transactions').iterdir()))
 

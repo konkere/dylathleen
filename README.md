@@ -8,7 +8,7 @@ Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinif
 
 Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.6.2-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
 
-Refresh to list installed software, search by name, select updates and review the confirmation before applying them. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
+Refresh to list installed software, search by name, or filter the list by package manager. Select updates and review the confirmation before applying them. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
 
 ## System service
 
@@ -45,7 +45,7 @@ The inventory joins installed deployments to the remote update list by user/syst
 
 ## Formats and platform targets
 
-Flatpak 1.12 or newer is required. Configure a Flatpak remote for the desired installation. Snap needs a running snapd. The inherited AppImage backend targets x86-64 and uses upstream catalogues. Network services, catalogue availability and desktop authorization affect individual transactions.
+Flatpak 1.12 or newer is required. Configure a Flatpak remote for the desired installation. Snap needs a running snapd. The AppImage backend targets x86-64 and uses the SQLite catalogue archive provided by [bauh-files](https://github.com/vinifmor/bauh-files/tree/master/appimage). Network services, catalogue availability and desktop authorization affect individual transactions.
 
 CI targets Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13. Run `/usr/bin/python3 -m unittest discover` with the system dependencies installed. The build accepts SOURCE_DATE_EPOCH and uses a fixed default for repeatable archives. CI produces downloadable build artifacts. See [implementation notes](docs/iteration-1.md) for limitations and outstanding work.
 

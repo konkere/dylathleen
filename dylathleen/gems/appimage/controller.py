@@ -20,10 +20,9 @@ from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, Up
     TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
-from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, PackageUpdate, PackageSuggestion, \
-    SuggestionPriority, CustomSoftwareAction
-from dylathleen.api.abstract.view import MessageType, FormComponent, InputOption, SingleSelectComponent, \
-    SelectViewType, TextInputComponent, PanelComponent, FileChooserComponent, ViewObserver
+from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, PackageUpdate, CustomSoftwareAction
+from dylathleen.api.abstract.view import MessageType, FormComponent, TextInputComponent, PanelComponent, \
+    FileChooserComponent, ViewObserver
 from dylathleen.api.paths import DESKTOP_ENTRIES_DIR
 from dylathleen.commons import resource
 from dylathleen.commons.installed_files import InstalledFiles
@@ -37,7 +36,7 @@ from dylathleen.gems.appimage import replacement, query, INSTALLATION_DIR, APPIM
 from dylathleen.gems.appimage.config import AppImageConfigManager
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.appimage.util import replace_desktop_entry_exec_command
-from dylathleen.gems.appimage.worker import DatabaseUpdater, SymlinksVerifier, AppImageSuggestionsDownloader
+from dylathleen.gems.appimage.worker import DatabaseUpdater, SymlinksVerifier
 
 RE_DESKTOP_ICON = re.compile(r'Icon\s*=\s*.+\n')
 RE_ICON_ENDS_WITH = re.compile(r'.+\.(png|svg)$')
@@ -85,7 +84,6 @@ class AppImageManager(SoftwareManager, SettingsController):
         self._action_self_install: Optional[CustomSoftwareAction] = None
         self._app_repository: Optional[str] = None
         self._search_unfilled_attrs: Optional[Tuple[str, ...]] = None
-        self._suggestions_downloader: Optional[AppImageSuggestionsDownloader] = None
 
     def install_file(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         max_width = 350
@@ -99,12 +97,7 @@ class AppImageManager(SoftwareManager, SettingsController):
 
         input_description = TextInputComponent(label=self.i18n['description'].capitalize(), max_width=max_width)
 
-        cat_ops = [InputOption(label=self.i18n['category.none'].capitalize(), value=0)]
-        cat_ops.extend([InputOption(label=self.i18n.get(f'category.{c.lower()}', c.lower()).capitalize(), value=c) for c in self.context.default_categories])
-        inp_cat = SingleSelectComponent(label=self.i18n['category'], type_=SelectViewType.COMBO, options=cat_ops,
-                                        default_option=cat_ops[0], max_width=max_width)
-
-        form = FormComponent(label='', components=[file_chooser, input_name, input_version, input_description, inp_cat],
+        form = FormComponent(label='', components=[file_chooser, input_name, input_version, input_description],
                              spaces=False)
 
         while True:
@@ -132,11 +125,6 @@ class AppImageManager(SoftwareManager, SettingsController):
         appim.version = input_version.get_value()
         appim.latest_version = input_version.get_value()
         appim.description = input_description.get_value()
-        appim.categories = ['Imported']
-
-        if inp_cat.get_selected() != cat_ops[0].value:
-            appim.categories.append(inp_cat.get_selected())
-
         res = self.install(root_password=root_password, pkg=appim, disk_loader=None, watcher=watcher).success
 
         if res:
@@ -360,8 +348,6 @@ class AppImageManager(SoftwareManager, SettingsController):
                 if candidate.update:
                     candidate.url_download = candidate.url_download_latest_version
                 candidate.imported = False
-                if candidate.categories:
-                    candidate.categories = [c for c in candidate.categories if c != 'Imported']
 
             if not self._replace_version(req.pkg, candidate, watcher):
                 not_upgraded.append(req.pkg)
@@ -559,6 +545,7 @@ class AppImageManager(SoftwareManager, SettingsController):
 
     def get_info(self, pkg: AppImage) -> dict:
         data = pkg.get_data_to_cache()
+        data.pop('categories', None)
 
         if pkg.installed:
             directory = pkg.get_disk_cache_path()
@@ -576,11 +563,6 @@ class AppImageManager(SoftwareManager, SettingsController):
             size = self.http_client.get_content_length(data['url_download'])
             if size:
                 data['size'] = size
-
-        categories = data.get('categories')
-
-        if categories:
-            data['categories'] = [self.i18n.get(f'category.{c.lower()}', self.i18n.get(c, c)).capitalize() for c in data['categories']]
 
         if data.get('symlink') and not os.path.islink(data['symlink']):
             del data['symlink']
@@ -867,12 +849,6 @@ class AppImageManager(SoftwareManager, SettingsController):
                             create_config=create_config, http_client=self.context.http_client,
                             logger=self.context.logger).start()
 
-            if not self.suggestions_downloader.is_custom_local_file_mapped():
-                self.suggestions_downloader.taskman = task_manager
-                self.suggestions_downloader.create_config = create_config
-                self.suggestions_downloader.register_task()
-                self.suggestions_downloader.start()
-
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         res = self.read_installed(disk_loader=None, internet_available=internet_available)
 
@@ -889,56 +865,6 @@ class AppImageManager(SoftwareManager, SettingsController):
 
         if not dbfiles or len({f for f in (DATABASE_APPS_FILE, DATABASE_RELEASES_FILE) if f in dbfiles}) != 2:
             return [self.i18n['appimage.warning.missing_db_files'].format(appimage=bold('AppImage'))]
-
-    def list_suggestions(self, limit: int, filter_installed: bool) -> Optional[List[PackageSuggestion]]:
-        if limit == 0:
-            return
-
-        connection = self._get_db_connection(DATABASE_APPS_FILE)
-
-        if connection:
-            self.suggestions_downloader.taskman = TaskManager()
-            suggestions = tuple(self.suggestions_downloader.read())
-
-            if not suggestions:
-                self.logger.warning("Could not read AppImage suggestions")
-                return
-            else:
-                self.logger.info("Mapping AppImage suggestions")
-                try:
-                    if filter_installed:
-                        installed = {i.name.lower() for i in self.read_installed(disk_loader=None,
-                                                                                 connection=connection).installed}
-                    else:
-                        installed = None
-
-                    sugs_map = {}
-
-                    for s in suggestions:
-                        lsplit = s.split('=')
-
-                        name = lsplit[1].strip()
-
-                        if limit < 0 or len(sugs_map) < limit:
-                            if not installed or not name.lower() in installed:
-                                sugs_map[name] = SuggestionPriority(int(lsplit[0]))
-                        else:
-                            break
-
-                    cursor = connection.cursor()
-                    cursor.execute(query.FIND_APPS_BY_NAME_FULL.format(','.join([f"'{s}'" for s in sugs_map.keys()])))
-
-                    res = []
-                    for t in cursor.fetchall():
-                        app = AppImage(*t, i18n=self.i18n)
-                        res.append(PackageSuggestion(app, sugs_map[app.name.lower()]))
-
-                    self.logger.info(f"Mapped {len(res)} AppImage suggestions")
-                    return res
-                except Exception:
-                    traceback.print_exc()
-                finally:
-                    connection.close()
 
     def is_default_enabled(self) -> bool:
         return True
@@ -997,12 +923,6 @@ class AppImageManager(SoftwareManager, SettingsController):
                                tooltip=self.i18n['appimage.config.database.expiration.tip'],
                                only_int=True,
                                id_='appim_db_exp'),
-            TextInputComponent(label=self.i18n['appimage.config.suggestions.expiration'],
-                               value=int(config_['suggestions']['expiration']) if isinstance(
-                                   config_['suggestions']['expiration'], int) else '',
-                               tooltip=self.i18n['appimage.config.suggestions.expiration.tip'],
-                               only_int=True,
-                               id_='appim_sugs_exp')
         ]
 
         yield SettingsView(self, PanelComponent([FormComponent(components=comps)]))
@@ -1012,7 +932,6 @@ class AppImageManager(SoftwareManager, SettingsController):
 
         form = component.get_component_by_idx(0, FormComponent)
         config_['database']['expiration'] = form.get_component('appim_db_exp', TextInputComponent).get_int_value()
-        config_['suggestions']['expiration'] = form.get_component('appim_sugs_exp', TextInputComponent).get_int_value()
 
         try:
             self.configman.save_config(config_)
@@ -1131,7 +1050,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             return False
 
         app = AppImage(name=self.context.app_name, version=self.context.app_version,
-                       categories=['system'], author=self.context.app_name, repository=self.app_repository,
+                       categories=['System'], author=self.context.app_name, repository=self.app_repository,
                        license='zlib/libpng')
 
         res = self._install(pkg=app, watcher=watcher,
@@ -1217,18 +1136,3 @@ class AppImageManager(SoftwareManager, SettingsController):
             self._app_repository = "https://github.com/konkere/dylathleen"
 
         return self._app_repository
-
-    @property
-    def suggestions_downloader(self) -> AppImageSuggestionsDownloader:
-        if not self._suggestions_downloader:
-            file_url = self.context.get_suggestion_url(self.__module__)
-            self._suggestions_downloader = AppImageSuggestionsDownloader(taskman=TaskManager(),
-                                                                         i18n=self.context.i18n,
-                                                                         http_client=self.context.http_client,
-                                                                         logger=self.context.logger,
-                                                                         file_url=file_url)
-
-            if self._suggestions_downloader.is_custom_local_file_mapped():
-                self.logger.info(f"Local AppImage suggestions file mapped: {file_url}")
-
-        return self._suggestions_downloader

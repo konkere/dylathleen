@@ -1,4 +1,6 @@
-# First iteration
+# Historical notes for iteration 1
+
+This page records the state of the project during its first iteration. See the [README](../README.md) and [changelog](../CHANGELOG.md) for current behavior.
 
 Starting point: fork main at b1ea479a, bauh 0.10.7. The Qt frontend delegates to SoftwareManager backends. Upstream discovered controllers by scanning the package directory and using deprecated Python loader APIs. The fork explicitly imports four managers. Historical arch and debian modules remain in the source tree and their unit tests still run, but the DEB omits them.
 

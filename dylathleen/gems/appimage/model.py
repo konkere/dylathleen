@@ -32,7 +32,7 @@ class AppImage(SoftwarePackage):
     def cached_attrs(cls) -> Tuple[str, ...]:
         if cls.__cached_attrs is None:
             cls.__cached_attrs = ('name', 'description', 'version', 'url_download', 'author', 'license', 'source',
-                                  'icon_path', 'repository', 'categories', 'imported', 'install_dir',
+                                  'icon_path', 'repository', 'imported', 'install_dir',
                                   'symlink')
 
         return cls.__cached_attrs
@@ -57,7 +57,7 @@ class AppImage(SoftwarePackage):
 
         github_url = f"https://github.com/{github}" if github and not github.startswith("https://") else None
         self.repository = repository if repository else (github_url if github_url else repository)
-        self.categories = (categories.split(',') if isinstance(categories, str) else categories) if categories else None
+        self.desktop_categories = self._desktop_categories(categories)
         self.url_download = url_download
         self.icon_path = icon_path
         self.url_screenshot = url_screenshot
@@ -98,6 +98,13 @@ class AppImage(SoftwarePackage):
     def is_application(self):
         return True
 
+    @staticmethod
+    def _desktop_categories(categories):
+        # The catalogue and installed data.json both use the key "categories".
+        values = categories.split(',') if isinstance(categories, str) else categories or ()
+        names = (value.strip() for value in values if value)
+        return [name for name in names if name and name.lower() != 'imported']
+
     def get_data_to_cache(self) -> dict:
         data = {}
 
@@ -106,9 +113,15 @@ class AppImage(SoftwarePackage):
             if val:
                 data[a] = val
 
+        if self.desktop_categories:
+            data['categories'] = self.desktop_categories
+
         return data
 
     def fill_cached_data(self, data: dict):
+        if data.get('categories'):
+            self.desktop_categories = self._desktop_categories(data['categories'])
+
         for a in self.cached_attrs():
             val = data.get(a)
 
@@ -173,8 +186,8 @@ class AppImage(SoftwarePackage):
         if self.icon_path:
             de.write('Icon={}\n'.format(self.icon_path))
 
-        if self.categories:
-            de.write('Categories={};\n'.format(';'.join((c for c in self.categories if c.lower() != 'imported'))))
+        if self.desktop_categories:
+            de.write('Categories={};\n'.format(';'.join(self.desktop_categories)))
 
         de.write('Terminal=false')
         de.seek(0)

@@ -35,9 +35,6 @@ class FlatpakApplication(SoftwarePackage):
         self.updates_ignored = updates_ignored
         self.update_component = update_component  # if it is a new app/runtime that has come as an update
 
-        if runtime:
-            self.categories = ['runtime']
-
     def pin_action(self):
         if self.installed and self.runtime and self.pin_rules is not None:
             key = 'flatpak.pin.remove' if self.pin_rules else 'flatpak.pin.add'
@@ -81,8 +78,7 @@ class FlatpakApplication(SoftwarePackage):
             return {
                 'description': self.description,
                 'icon_url': self.icon_url,
-                'name': self.name,
-                'categories': self.categories
+                'name': self.name
             }
 
     def fill_cached_data(self, data: dict):

@@ -14,19 +14,21 @@ from dylathleen.gems.flatpak.worker import FlatpakAsyncDataLoader
 
 class FlatpakAsyncDataLoaderTest(TestCase):
 
-    def test_format_category(self):
-        self.assertEqual('irc client', FlatpakAsyncDataLoader.format_category('IRCClient'))
-        self.assertEqual('text editor', FlatpakAsyncDataLoader.format_category('TextEditor'))
-        self.assertEqual('text editor', FlatpakAsyncDataLoader.format_category('Text Editor'))
-        self.assertEqual('text editor', FlatpakAsyncDataLoader.format_category('text editor'))
-        self.assertEqual('text editor', FlatpakAsyncDataLoader.format_category('Text editor'))
-        self.assertEqual('text editor', FlatpakAsyncDataLoader.format_category('text Editor'))
-        self.assertEqual('text editor', FlatpakAsyncDataLoader.format_category('textEditor'))
-        self.assertEqual('ide', FlatpakAsyncDataLoader.format_category('IDE'))
-        self.assertEqual('faster irc client', FlatpakAsyncDataLoader.format_category('Faster IRCClient'))
-        self.assertEqual('3d graphics', FlatpakAsyncDataLoader.format_category('3DGraphics'))
-        self.assertEqual('32d graphics', FlatpakAsyncDataLoader.format_category('32DGraphics'))
-        self.assertEqual('d32 graphics', FlatpakAsyncDataLoader.format_category('D32Graphics'))
+    def test_metadata_keeps_description_and_icon_without_classification(self):
+        client = Mock()
+        client.get.return_value.json.return_value = {
+            'name': 'App', 'description': 'Description', 'icon': 'https://example.org/app.svg',
+            'categories': ['Utility'],
+        }
+        app = FlatpakApplication(id='org.example.App', installed=True)
+        manager = Mock()
+        worker = FlatpakAsyncDataLoader(app, manager, SimpleNamespace(http_client=client, logger=Mock()), Mock())
+
+        worker.run()
+
+        self.assertEqual({'name': 'App', 'description': 'Description', 'icon_url': 'https://example.org/app.svg'},
+                         app.get_data_to_cache())
+        manager.cache_to_disk.assert_called_once()
 
     def test_metadata_timeout_keeps_installed_app_ready(self):
         logger = Mock()
@@ -34,7 +36,7 @@ class FlatpakAsyncDataLoaderTest(TestCase):
         app = FlatpakApplication(id='org.example.App', installed=True, description='Local description')
         manager = Mock()
         worker = FlatpakAsyncDataLoader(app, manager, SimpleNamespace(http_client=client, logger=logger),
-                                        Mock(), Mock())
+                                        Mock())
         with patch.object(client.session, 'get', side_effect=ReadTimeout) as request, redirect_stderr(StringIO()) as stderr:
             worker.run()
 

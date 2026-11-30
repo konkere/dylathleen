@@ -28,10 +28,6 @@ class CoreConfigManager(YAMLConfigManager):
                 'notifications': True,
                 'single_dependency_checking': False
             },
-            'suggestions': {
-                'enabled': True,
-                'by_type': 15
-            },
             'ui': {
                 'table': {
                     'max_displayed': 50

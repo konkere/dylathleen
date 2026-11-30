@@ -1,27 +1,20 @@
 import re
 import shlex
-import time
 import traceback
-from threading import Thread
 from typing import List, Set, Type, Optional, Tuple, Generator
 
 from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, ApplicationContext, UpgradeRequirements, \
     TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
-from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, PackageUpdate, PackageSuggestion, \
-    SuggestionPriority, PackageStatus
-from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, \
-    FormComponent, TextInputComponent
+from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, PackageUpdate, PackageStatus
+from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent
 from dylathleen.api.exception import NoInternetException
-from dylathleen.commons import suggestions
 from dylathleen.commons.boot import CreateConfigFile
-from dylathleen.commons.category import CategoriesDownloader
 from dylathleen.commons.html import bold
 from dylathleen.commons.system import SystemProcess, ProcessHandler, new_root_subprocess
 from dylathleen.commons.view_utils import new_select, get_human_size_str
-from dylathleen.gems.snap import snap, URL_CATEGORIES_FILE, CATEGORIES_FILE_PATH, \
-    get_icon_path, snapd
+from dylathleen.gems.snap import snap, get_icon_path, snapd
 from dylathleen.gems.snap.config import SnapConfigManager
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.gems.snap.snapd import SnapdClient
@@ -34,33 +27,11 @@ class SnapManager(SoftwareManager, SettingsController):
     def __init__(self, context: ApplicationContext):
         super(SnapManager, self).__init__(context=context)
         self.i18n = context.i18n
-        self.api_cache = context.cache_factory.new()
-        context.disk_loader_factory.map(SnapApplication, self.api_cache)
         self.enabled = True
-        self.http_client = context.http_client
         self.logger = context.logger
         self.ubuntu_distro = context.distro == 'ubuntu'
-        self.categories = {}
-        self.suggestions_cache = context.cache_factory.new()
         self.info_path = None
         self.configman = SnapConfigManager()
-        self._suggestions_url: Optional[str] = None
-
-    def _fill_categories(self, app: SnapApplication):
-        categories = self.categories.get(app.name.lower())
-
-        if categories:
-            app.categories = categories
-
-        if not app.is_application():
-            categories = app.categories
-
-            if categories is None:
-                categories = []
-                app.categories = categories
-
-            if 'runtime' not in categories:
-                categories.append('runtime')
 
     def search(self, words: str, disk_loader: DiskCacheLoader, limit: int = -1) -> SearchResult:
         if not snap.is_installed() and not snapd.is_running():
@@ -72,7 +43,7 @@ class SnapManager(SoftwareManager, SettingsController):
         res = SearchResult([], [], 0)
 
         if apps_found:
-            installed = self.read_installed(disk_loader).installed
+            installed = self.read_installed(disk_loader=None).installed
 
             for app_json in apps_found:
                 already_installed = None
@@ -95,7 +66,6 @@ class SnapManager(SoftwareManager, SettingsController):
             app_names = {a['snap'] for a in snapd_client.list_only_apps()}
             installed = [self._map_to_app(app_json=appjson,
                                           installed=True,
-                                          disk_loader=disk_loader,
                                           is_application=app_names and appjson['name'] in app_names) for appjson in snapd_client.list_all_snaps()]
             return SearchResult(installed, None, len(installed))
         else:
@@ -119,19 +89,12 @@ class SnapManager(SoftwareManager, SettingsController):
             uninstalled = ProcessHandler(watcher).handle_simple(snap.uninstall_and_stream(pkg.name, root_password))[0]
 
             if uninstalled:
-                if self.suggestions_cache:
-                    self.suggestions_cache.delete(pkg.name)
-
                 return TransactionResult(success=True, installed=None, removed=[pkg])
 
         return TransactionResult.fail()
 
     def get_managed_types(self) -> Set[Type[SoftwarePackage]]:
         return {SnapApplication}
-
-    def clean_cache_for(self, pkg: SnapApplication):
-        super(SnapManager, self).clean_cache_for(pkg)
-        self.api_cache.delete(pkg.id)
 
     def get_info(self, pkg: SnapApplication) -> dict:
         info = {
@@ -275,35 +238,10 @@ class SnapManager(SoftwareManager, SettingsController):
         except Exception:
             return False
 
-    def _start_category_task(self, taskman: TaskManager, create_config: CreateConfigFile, downloader: CategoriesDownloader):
-        if taskman:
-            taskman.update_progress('snap_cats', 0, self.i18n['task.waiting_task'].format(bold(create_config.task_name)))
-            create_config.join()
-
-            categories_exp = create_config.config['categories_exp']
-            downloader.expiration = categories_exp if isinstance(categories_exp, int) else None
-            taskman.update_progress('snap_cats', 1, None)
-
-    def _finish_category_task(self, taskman: TaskManager):
-        if taskman:
-            taskman.update_progress('snap_cats', 100, None)
-            taskman.finish_task('snap_cats')
-
     def prepare(self, task_manager: TaskManager, root_password: Optional[str], internet_available: bool):
         create_config = CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
                                          task_icon_path=get_icon_path(), logger=self.logger)
         create_config.start()
-
-        task_manager.register_task('snap_cats', self.i18n['task.download_categories'], get_icon_path())
-        category_downloader = CategoriesDownloader(id_='snap', manager=self, http_client=self.http_client,
-                                                   logger=self.logger,
-                                                   url_categories_file=URL_CATEGORIES_FILE,
-                                                   categories_path=CATEGORIES_FILE_PATH,
-                                                   internet_connection=internet_available,
-                                                   internet_checker=self.context.internet_checker,
-                                                   after=lambda: self._finish_category_task(task_manager))
-        category_downloader.before = lambda: self._start_category_task(task_manager, create_config, category_downloader)
-        category_downloader.start()
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         pass
@@ -321,26 +259,7 @@ class SnapManager(SoftwareManager, SettingsController):
                 self.logger.warning(f'It seems Snap API is not available. Search output: {output}')
                 return [self.i18n['snap.notifications.api.unavailable'].format(bold('Snaps'), bold('Snap'))]
 
-    def _fill_suggestion(self, name: str, priority: SuggestionPriority, snapd_client: SnapdClient,
-                         out: List[PackageSuggestion]):
-        res = snapd_client.find_by_name(name)
-
-        if res:
-            if len(res) == 1:
-                app_json = res[0]
-            else:
-                jsons_found = [p for p in res if p['name'] == name]
-                app_json = jsons_found[0] if jsons_found else None
-
-            if app_json:
-                sug = PackageSuggestion(self._map_to_app(app_json, False), priority)
-                self.suggestions_cache.add(name, sug)
-                out.append(sug)
-                return
-
-        self.logger.warning(f"Could not retrieve suggestion '{name}'")
-
-    def _map_to_app(self, app_json: dict, installed: bool, disk_loader: Optional[DiskCacheLoader] = None, is_application: bool = False) -> SnapApplication:
+    def _map_to_app(self, app_json: dict, installed: bool, is_application: bool = False) -> SnapApplication:
         app = SnapApplication(id=app_json.get('id'),
                               name=app_json.get('name'),
                               license=app_json.get('license'),
@@ -360,96 +279,8 @@ class SnapManager(SoftwareManager, SettingsController):
                               app=is_application,
                               installed_size=app_json.get('installed-size'))
 
-        if disk_loader and app.installed:
-            disk_loader.fill(app)
-
-        self._fill_categories(app)
-
         app.status = PackageStatus.READY
         return app
-
-    def _read_local_suggestions_file(self) -> Optional[str]:
-        try:
-            with open(self.suggestions_url) as f:
-                suggestions_str = f.read()
-
-            return suggestions_str
-        except FileNotFoundError:
-            self.logger.error(f"Local Snap suggestions file not found: {self.suggestions_url}")
-        except OSError:
-            self.logger.error(f"Could not read local Snap suggestions file: {self.suggestions_url}")
-            traceback.print_exc()
-
-    def _download_remote_suggestions_file(self) -> Optional[str]:
-        self.logger.info(f"Downloading the Snap suggestions from {self.suggestions_url}")
-        file = self.http_client.get(self.suggestions_url)
-
-        if file:
-            return file.text
-
-    def list_suggestions(self, limit: int, filter_installed: bool) -> Optional[List[PackageSuggestion]]:
-        if limit == 0 or not snapd.is_running():
-            return
-
-        if self.is_local_suggestions_file_mapped():
-            suggestions_str = self._read_local_suggestions_file()
-        else:
-            suggestions_str = self._download_remote_suggestions_file()
-
-        if suggestions_str is None:
-            return
-
-        if not suggestions_str:
-            self.logger.warning(f"No Snap suggestion found in {self.suggestions_url}")
-            return
-
-        ids_prios = suggestions.parse(suggestions_str, self.logger, 'Snap')
-
-        if not ids_prios:
-            self.logger.warning(f"No Snap suggestion could be parsed from {self.suggestions_url}")
-            return
-
-        suggestion_by_priority = suggestions.sort_by_priority(ids_prios)
-        snapd_client = SnapdClient(self.logger)
-
-        if filter_installed:
-            installed = {s['name'].lower() for s in snapd_client.list_all_snaps()}
-
-            if installed:
-                suggestion_by_priority = tuple(n for n in suggestion_by_priority if n not in installed)
-
-        if suggestion_by_priority and 0 < limit < len(suggestion_by_priority):
-            suggestion_by_priority = suggestion_by_priority[0:limit]
-
-        self.logger.info(f'Available Snap suggestions: {len(suggestion_by_priority)}')
-
-        if not suggestion_by_priority:
-            return
-
-        self.logger.info("Mapping Snap suggestions")
-
-        instances, threads = [], []
-
-        res, cached_count = [], 0
-        for name in suggestion_by_priority:
-            cached_sug = self.suggestions_cache.get(name)
-
-            if cached_sug:
-                res.append(cached_sug)
-                cached_count += 1
-            else:
-                t = Thread(target=self._fill_suggestion, args=(name, ids_prios[name], snapd_client, res), daemon=True)
-                t.start()
-                threads.append(t)
-                time.sleep(0.001)  # to avoid being blocked
-
-        for t in threads:
-            t.join()
-
-        if cached_count > 0:
-            self.logger.info(f"Returning {cached_count} cached Snap suggestions")
-
-        return res
 
     def is_default_enabled(self) -> bool:
         return True
@@ -476,14 +307,7 @@ class SnapManager(SoftwareManager, SettingsController):
                                      id_='snap_install_channel',
                                      tip=self.i18n['snap.config.install_channel.tip'])
 
-        cat_exp_val = snap_config['categories_exp'] if isinstance(snap_config['categories_exp'], int) else ''
-        categories_exp = TextInputComponent(id_='snap_cat_exp',
-                                            value=cat_exp_val,
-                                            only_int=True,
-                                            label=self.i18n['snap.config.categories_exp'],
-                                            tooltip=self.i18n['snap.config.categories_exp.tip'])
-
-        panel = PanelComponent([FormComponent([install_channel, categories_exp], self.i18n['installation'].capitalize())])
+        panel = PanelComponent([FormComponent([install_channel], self.i18n['installation'].capitalize())])
         yield SettingsView(self, panel)
 
     def save_settings(self, component: PanelComponent) -> Tuple[bool, Optional[List[str]]]:
@@ -491,7 +315,6 @@ class SnapManager(SoftwareManager, SettingsController):
 
         form = component.get_component_by_idx(0, FormComponent)
         config_['install_channel'] = form.get_component('snap_install_channel', SingleSelectComponent).get_selected()
-        config_['categories_exp'] = form.get_component('snap_cat_exp', TextInputComponent).get_int_value()
 
         try:
             self.configman.save_config(config_)
@@ -548,21 +371,3 @@ class SnapManager(SoftwareManager, SettingsController):
                         raise Exception('aborted')
                     else:
                         return select.get_selected()
-
-    @property
-    def suggestions_url(self) -> str:
-        if not self._suggestions_url:
-            file_url = self.context.get_suggestion_url(self.__module__)
-
-            if not file_url:
-                file_url = 'https://raw.githubusercontent.com/vinifmor/bauh-files/master/snap/suggestions.txt'
-
-            self._suggestions_url = file_url
-
-            if file_url.startswith('/'):
-                self.logger.info(f"Local Snap suggestions file mapped: {file_url}")
-
-        return self._suggestions_url
-
-    def is_local_suggestions_file_mapped(self) -> bool:
-        return self.suggestions_url.startswith('/')

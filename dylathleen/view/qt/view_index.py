@@ -5,12 +5,8 @@ from dylathleen.view.qt.commons import PackageFilters
 from dylathleen.view.qt.view_model import PackageView
 
 
-def new_category_idx():
-    return defaultdict(list)
-
-
 def new_type_index():
-    return defaultdict(new_category_idx)
+    return defaultdict(list)
 
 
 def new_verified_index():
@@ -45,11 +41,8 @@ def add_to_index(pkgv: PackageView, index: dict) -> None:
     # verified keys: (1) verified | (0) unverified
     verified_lvl = update_lvl[1 if pkgv.model.is_trustable() else 0]
 
-    categories = {cat.strip().lower() for cat in (pkgv.model.categories or ()) if cat}
-    categories.add('any')
-    for category in categories:
-        verified_lvl['any'][category].append(pkgv)
-        verified_lvl[pkgv.model.get_type()][category].append(pkgv)
+    verified_lvl['any'].append(pkgv)
+    verified_lvl[pkgv.model.get_type()].append(pkgv)
 
 
 def generate_queries(filters: PackageFilters) -> Generator[Tuple[Optional[Union[int, str]], ...], None, None]:
@@ -67,12 +60,12 @@ def generate_queries(filters: PackageFilters) -> Generator[Tuple[Optional[Union[
         for app in apps_queries:
             for update in updates_queries:
                 for verified in verified_queries:
-                    yield installed, app, update, verified, filters.type, filters.category, chars_query
+                    yield installed, app, update, verified, filters.type, chars_query
 
 
 def query_packages(index: dict, filters: PackageFilters) -> Generator[PackageView, None, None]:
-    for installed, app, update, verified, type_, category, name in generate_queries(filters):
-        bucket = index[installed][app][update][verified][type_][category]
+    for installed, app, update, verified, type_, name in generate_queries(filters):
+        bucket = index[installed][app][update][verified][type_]
         for pkg in bucket:
             if not name or name in pkg.name.lower():
                 yield pkg

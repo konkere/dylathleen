@@ -13,7 +13,7 @@ from dylathleen.view.qt.dialog import ConfirmationDialog
 config = CoreConfigManager().get_default_config()
 config['locale'] = 'en'
 config['download']['icons'] = False
-args = argparse.Namespace(offline=True, suggestions=False, settings=False, reset=False)
+args = argparse.Namespace(offline=True, settings=False, reset=False)
 app, panel = new_manage_panel(args, config, logging.getLogger('pagination'))
 window = panel.manage_window
 models = [FlatpakApplication(id=f'org.example.Test{i}', name=f'Application {i:02}',

@@ -9,8 +9,7 @@ from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, Ap
     UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
-from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, PackageSuggestion, \
-    CustomSoftwareAction
+from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, CustomSoftwareAction
 from dylathleen.api.abstract.view import TabGroupComponent, MessageType
 from dylathleen.api.exception import NoInternetException
 from dylathleen.commons.boot import CreateConfigFile
@@ -37,8 +36,7 @@ class GenericUpgradeRequirements(UpgradeRequirements):
 
 class GenericSoftwareManager(SoftwareManager, SettingsController):
 
-    def __init__(self, managers: List[SoftwareManager], context: ApplicationContext, config: dict,
-                 force_suggestions: bool = False):
+    def __init__(self, managers: List[SoftwareManager], context: ApplicationContext, config: dict):
 
         super(GenericSoftwareManager, self).__init__(context=context)
         self.managers = managers
@@ -56,7 +54,6 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         self.configman = CoreConfigManager()
         self._action_reset: Optional[CustomSoftwareAction] = None
         self._dynamic_extra_actions: Optional[Dict[CustomSoftwareAction, Callable[[dict], bool]]] = None
-        self.force_suggestions = force_suggestions
 
     @property
     def dynamic_extra_actions(self) -> Dict[CustomSoftwareAction, Callable[[dict], bool]]:
@@ -262,26 +259,11 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                 res.total += result.total
 
         if res.installed:
-            for p in res.installed:
-                if p.is_update_ignored():
-                    if p.categories is None:
-                        p.categories = ['updates_ignored']
-                    elif 'updates_ignored' not in p.categories:
-                        self._add_category(p, 'updates_ignored')
-
             res.installed.sort(key=self._get_package_lower_name)
 
         tf = time.time()
         self.logger.info(f'Took {tf - ti:.2f} seconds')
         return res
-
-    def _add_category(self, pkg: SoftwarePackage, category: str):
-        if isinstance(pkg.categories, tuple):
-            pkg.categories = tuple((*pkg.categories, category))
-        elif isinstance(pkg.categories, list):
-            pkg.categories.append(category)
-        elif isinstance(pkg.categories, set):
-            pkg.categories.add(category)
 
     def downgrade(self, app: SoftwarePackage, root_password: Optional[str], handler: ProcessWatcher) -> bool:
         man = self._get_manager_for(app)
@@ -488,39 +470,6 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
 
         return warnings
 
-    def _fill_suggestions(self, suggestions: list, man: SoftwareManager, limit: int, filter_installed: bool):
-        if self._can_work(man):
-            mti = time.time()
-            man_sugs = man.list_suggestions(limit=limit, filter_installed=filter_installed)
-            mtf = time.time()
-            self.logger.info(f'{man.__class__.__name__} took {mtf - mti:.5f} seconds')
-
-            if man_sugs:
-                if 0 < limit < len(man_sugs):
-                    man_sugs = man_sugs[0:limit]
-
-                suggestions.extend(man_sugs)
-
-    def list_suggestions(self, limit: int, filter_installed: bool) -> List[PackageSuggestion]:
-        if self.force_suggestions or bool(self.config['suggestions']['enabled']):
-            if self.managers and self.context.is_internet_available():
-                suggestions, threads = [], []
-                for man in self.managers:
-                    t = Thread(target=self._fill_suggestions,
-                               args=(suggestions, man, int(self.config['suggestions']['by_type']), filter_installed),
-                               daemon=True)
-                    t.start()
-                    threads.append(t)
-
-                for t in threads:
-                    t.join()
-
-                if suggestions:
-                    suggestions.sort(key=lambda s: s.priority.value, reverse=True)
-
-                return suggestions
-        return []
-
     def execute_custom_action(self, action: CustomSoftwareAction, pkg: SoftwarePackage, root_password: Optional[str], watcher: ProcessWatcher):
         if action.requires_internet and not self.context.is_internet_available():
             raise NoInternetException()
@@ -683,20 +632,8 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         if manager:
             manager.ignore_update(pkg)
 
-            if pkg.is_update_ignored():
-                if pkg.categories is None:
-                    pkg.categories = ['updates_ignored']
-                elif 'updates_ignored' not in pkg.categories:
-                    self._add_category(pkg, 'updates_ignored')
-
     def revert_ignored_update(self, pkg: SoftwarePackage):
         manager = self._get_manager_for(pkg)
 
         if manager:
             manager.revert_ignored_update(pkg)
-
-            if not pkg.is_update_ignored() and pkg.categories and 'updates_ignored' in pkg.categories:
-                if isinstance(pkg.categories, tuple):
-                    pkg.categories = tuple(c for c in pkg.categories if c != 'updates_ignored')
-                else:
-                    pkg.categories.remove('updates_ignored')

@@ -1,0 +1,118 @@
+import logging
+from argparse import Namespace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from unittest import TestCase
+from unittest.mock import patch
+
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication, QWidget
+
+from dylathleen.api.abstract.controller import SearchResult
+from dylathleen.gems.appimage.model import AppImage
+from dylathleen.gems.bin.model import BinApplication
+from dylathleen.gems.debget.model import DebGetApplication
+from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.gems.snap.model import SnapApplication
+from dylathleen.manage import new_manage_panel
+from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.qt.window import BT_INSTALLED, BT_REFRESH, SEARCH_BAR
+
+
+class PackageListTest(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
+
+    def setUp(self):
+        config = CoreConfigManager().get_default_config()
+        config['locale'] = 'en'
+        config['download']['icons'] = False
+        args = Namespace(offline=True, settings=False, reset=False)
+        with patch('dylathleen.manage.new_qt_application', return_value=self.qt):
+            _, self.panel = new_manage_panel(args, config, logging.getLogger(__name__))
+        self.window = self.panel.manage_window
+        self.addCleanup(self.window.close)
+        self.addCleanup(self.window.stop_notifying_package_states)
+        with patch.object(self.window.thread_warnings, 'start'):
+            self.window.show()
+
+    def wait_for_action(self):
+        deadline = monotonic() + 5
+        while not self.window.progress_bar.isHidden() and monotonic() < deadline:
+            QTest.qWait(10)
+        self.assertTrue(self.window.progress_bar.isHidden())
+
+    def test_empty_inventory_and_empty_search_keep_navigation_available(self):
+        manager = self.window.manager
+        components = self.window.comp_manager
+        with patch.object(manager, 'read_installed', return_value=SearchResult.empty()) as read, \
+                patch.object(manager, 'get_managed_types', return_value={AppImage}):
+            self.window.begin_refresh_packages()
+            self.wait_for_action()
+            read.assert_called_once()
+            self.assertTrue(self.window.installed_loaded)
+            self.assertEqual(0, self.window.table_apps.rowCount())
+            self.assertEqual('0', self.window.label_displayed.text())
+            self.assertTrue(components.is_visible(SEARCH_BAR))
+            self.assertTrue(components.is_visible(BT_REFRESH))
+
+            with patch.object(manager, 'search', return_value=SearchResult.empty()) as search:
+                self.window.search_bar.set_text('missing')
+                self.window.search_bar.search_button.click()
+                self.wait_for_action()
+                search.assert_called_once_with(words='missing', disk_loader=None, limit=-1)
+
+            self.assertEqual(0, self.window.table_apps.rowCount())
+            self.assertTrue(components.is_visible(SEARCH_BAR))
+            self.assertTrue(components.is_visible(BT_INSTALLED))
+            self.assertIsNone(self.window.findChild(QWidget, 'suggestions'))
+            self.assertIsNone(self.window.findChild(QWidget, 'combo_categories'))
+
+            self.window._begin_loading_installed()
+            self.wait_for_action()
+            self.assertTrue(components.is_visible(BT_REFRESH))
+            read.assert_called_once()
+
+    def test_manager_filter_and_runtime_filter(self):
+        window = self.window
+        packages = [
+            AppImage(name='Local image', installed=True),
+            FlatpakApplication(id='org.example.App', name='Flatpak app', installed=True),
+            SnapApplication(id='snap', name='Snap app', installed=True, app=True),
+            BinApplication('/usr/bin/demo', {'version': '1'}, False, window.i18n),
+            DebGetApplication('sample-deb', None, ('1', 'installed'), 'github', None, {}),
+        ]
+        runtime = FlatpakApplication(id='org.example.Runtime', name='Runtime', installed=True, runtime=True)
+        window.update_pkgs(packages + [runtime], as_installed=True)
+
+        combo = window.combo_filter_type
+        for pkg in packages:
+            with self.subTest(manager=pkg.get_type()):
+                index = combo.findData(pkg.get_type())
+                self.assertGreaterEqual(index, 0)
+                combo.setCurrentIndex(index)
+                combo.activated[int].emit(index)
+                self.wait_for_action()
+                self.assertEqual([pkg], [row.model for row in window.pkgs])
+
+        index = combo.findData('flatpak')
+        combo.setCurrentIndex(index)
+        combo.activated[int].emit(index)
+        self.wait_for_action()
+        window.check_apps.setChecked(False)
+        self.wait_for_action()
+        self.assertEqual({packages[1].id, runtime.id}, {row.model.id for row in window.pkgs})
+
+    def test_legacy_core_config_preserves_active_values(self):
+        with TemporaryDirectory() as directory:
+            config = CoreConfigManager()
+            config.file_path = str(Path(directory) / 'config.yml')
+            Path(config.file_path).write_text('suggestions: false\nboot:\n  load_apps: false\n'
+                                              'ui:\n  table:\n    max_displayed: 11\n')
+            loaded = config.get_config()
+
+        self.assertFalse(loaded['boot']['load_apps'])
+        self.assertEqual(11, loaded['ui']['table']['max_displayed'])
+        self.assertNotIn('suggestions', config.get_default_config())

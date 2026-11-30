@@ -416,10 +416,12 @@ class DebGetManager(SoftwareManager, SettingsController):
             source = self._combo(self.i18n['debget.info.repository'], [(self.i18n['debget.all_catalogues'], '')] + catalogues)
             self._ask(watcher, self.i18n['debget.catalogue_help'], [FormComponent([query, source])])
             term = query.get_value().strip().casefold()
-            category = source.get_selected()
+            selected_source = source.get_selected()
+            catalogue_sources = {'99-local': 'local', '01-main': 'official', '00-builtin': 'official'}
             apps = [pkg for pkg in self._read_apps()
                     if term in f'{pkg.name} {pkg.deb_name} {pkg.description}'.casefold()
-                    and (not category or 'debget-' + category in pkg.categories)]
+                    and (not selected_source or selected_source ==
+                         catalogue_sources.get(pkg.recipe.repo if pkg.recipe else None, 'external'))]
             if not apps:
                 raise DebGetError(self.i18n['debget.no_matches'])
             items = [(pkg.name if pkg.name == pkg.deb_name else f'{pkg.name} ({pkg.deb_name})', pkg)

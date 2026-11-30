@@ -68,7 +68,7 @@ class SoftwarePackage(ABC):
 
     def __init__(self, id: str = None, version: str = None, name: str = None, description: str = None, latest_version: str = None,
                  icon_url: str = None, status: PackageStatus = PackageStatus.READY, installed: bool = False, update: bool = False,
-                 size: int = None, categories: List[str] = None, license: str = None):
+                 size: int = None, license: str = None):
         """
         :param id:
         :param version:
@@ -80,7 +80,6 @@ class SoftwarePackage(ABC):
         :param installed:
         :param update: if there is an update for package
         :param size: package size in BYTES
-        :param categories: package categories. i.e: video editor, web browser, etc
         """
         self.id = id
         self.name = name
@@ -92,7 +91,6 @@ class SoftwarePackage(ABC):
         self.installed = installed
         self.update = update
         self.size = size
-        self.categories = categories
         self.license = license
         self.gem_name = self.__module__.split('.')[2]
 
@@ -298,25 +296,3 @@ class PackageHistory:
         self.pkg = pkg
         self.history = history
         self.pkg_status_idx = pkg_status_idx
-
-
-class SuggestionPriority(Enum):
-    LOW = 0
-    MEDIUM = 1
-    HIGH = 2
-    TOP = 3
-
-    def __gt__(self, other):
-        if isinstance(other, SuggestionPriority):
-            return self.value > other.value
-
-    def __lt__(self, other):
-        if isinstance(other, SuggestionPriority):
-            return self.value < other.value
-
-
-class PackageSuggestion:
-
-    def __init__(self, package: SoftwarePackage, priority: SuggestionPriority):
-        self.package = package
-        self.priority = priority

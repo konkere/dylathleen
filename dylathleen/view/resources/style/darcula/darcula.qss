@@ -322,10 +322,6 @@ ManageWindow PackagesTable IconButton#app_run[_enabled = "false"] {
     qproperty-icon: url("@style_dir/img/app_play_disabled.svg");
 }
 
-ManageWindow IconButton#suggestions {
-    qproperty-icon: url("@style_dir/img/suggestions.svg");
-}
-
 ManageWindow IconButton#themes {
     qproperty-icon: url("@style_dir/img/themes.svg");
 }

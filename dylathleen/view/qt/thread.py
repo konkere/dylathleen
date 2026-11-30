@@ -905,18 +905,6 @@ class NotifyInstalledLoaded(QThread):
         self.signal_loaded.emit()
 
 
-class FindSuggestions(AsyncAction):
-
-    def __init__(self, i18n: I18n, man: SoftwareManager):
-        super(FindSuggestions, self).__init__(i18n=i18n)
-        self.man = man
-        self.filter_installed = False
-
-    def run(self):
-        sugs = self.man.list_suggestions(limit=-1, filter_installed=self.filter_installed)
-        self.notify_finished({'pkgs_found': [s.package for s in sugs] if sugs is not None else [], 'error': None})
-
-
 class ListWarnings(QThread):
 
     signal_warnings = pyqtSignal(list)

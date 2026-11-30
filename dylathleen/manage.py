@@ -13,7 +13,6 @@ from dylathleen.context import generate_i18n, DEFAULT_I18N_KEY, new_qt_applicati
 from dylathleen.view.core import gems
 from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.core.downloader import AdaptableFileDownloader
-from dylathleen.view.core.suggestions import read_suggestions_mapping
 from dylathleen.view.qt.prepare import PreparePanel
 from dylathleen.view.qt.settings import SettingsWindow
 from dylathleen.view.qt.window import ManageWindow
@@ -47,7 +46,6 @@ def new_manage_panel(app_args: Namespace, app_config: dict, logger: logging.Logg
                                  app_name=__app_name__,
                                  app_version=__version__,
                                  internet_checker=InternetChecker(offline=app_args.offline),
-                                 suggestions_mapping=read_suggestions_mapping(),
                                  root_user=user.is_root())
 
     managers = gems.load_managers(context=context, locale=i18n.current_key, config=app_config,
@@ -57,8 +55,7 @@ def new_manage_panel(app_args: Namespace, app_config: dict, logger: logging.Logg
         util.clean_app_files(managers)
         exit(0)
 
-    force_suggestions = bool(app_args.suggestions)
-    manager = GenericSoftwareManager(managers, context=context, config=app_config, force_suggestions=force_suggestions)
+    manager = GenericSoftwareManager(managers, context=context, config=app_config)
 
     app = new_qt_application(app_config=app_config, logger=logger, quit_on_last_closed=True)
 
@@ -78,12 +75,10 @@ def new_manage_panel(app_args: Namespace, app_config: dict, logger: logging.Logg
                                      context=context,
                                      http_client=http_client,
                                      icon=util.get_default_icon()[1],
-                                     force_suggestions=force_suggestions,
                                      logger=logger)
 
         return app, PreparePanel(context=context,
                                  manager=manager,
                                  i18n=i18n,
                                  manage_window=manage_window,
-                                 app_config=app_config,
-                                 force_suggestions=force_suggestions)
+                                 app_config=app_config)

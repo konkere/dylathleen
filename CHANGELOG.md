@@ -1,5 +1,6 @@
 # Unreleased
 
+- Removed application recommendations and category browsing. Search and package manager filters remain available, and AppImage launchers retain desktop menu metadata.
 - Refresh deb-get release metadata for selected packages before upgrading, without refreshing system-wide APT indexes.
 - Verify upgrades against dpkg and report when no installed package advances to a newer version.
 

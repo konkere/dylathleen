@@ -307,17 +307,6 @@ class GenericSettingsManager(SettingsController):
                                                  value=bool(core_config['boot']['load_apps']),
                                                  id_='boot.load_apps')
 
-        sel_sugs = self._gen_bool_component(label=self.i18n['core.config.suggestions.activated'].capitalize(),
-                                            tooltip=self.i18n['core.config.suggestions.activated.tip'].capitalize(),
-                                            id_="sugs_enabled",
-                                            value=bool(core_config['suggestions']['enabled']))
-
-        inp_sugs = TextInputComponent(label=self.i18n['core.config.suggestions.by_type'],
-                                      tooltip=self.i18n['core.config.suggestions.by_type.tip'],
-                                      value=str(core_config['suggestions']['by_type']),
-                                      only_int=True,
-                                      id_="sugs_by_type")
-
         inp_reboot = new_select(label=self.i18n['core.config.updates.reboot'],
                                 tip=self.i18n['core.config.updates.reboot.tip'],
                                 id_='ask_for_reboot',
@@ -326,7 +315,7 @@ class GenericSettingsManager(SettingsController):
                                 opts=[(self.i18n['ask'].capitalize(), True, None),
                                       (self.i18n['no'].capitalize(), False, None)])
 
-        inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, inp_reboot, sel_sugs, inp_sugs]
+        inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, inp_reboot]
         panel = PanelComponent([FormComponent(inputs, spaces=False)], id_='general')
         return TabComponent(self.i18n['core.config.tab.general'].capitalize(), panel, None, 'core.gen')
 
@@ -362,14 +351,8 @@ class GenericSettingsManager(SettingsController):
         notifications = gen_form.get_component('sys_notify', SingleSelectComponent).get_selected()
         core_config['system']['notifications'] = notifications
 
-        suggestions = gen_form.get_component('sugs_enabled', SingleSelectComponent).get_selected()
-        core_config['suggestions']['enabled'] = suggestions
-
         store_root_pwd = gen_form.get_component('store_pwd', SingleSelectComponent).get_selected()
         core_config['store_root_password'] = store_root_pwd
-
-        sugs_by_type = gen_form.get_component('sugs_by_type', TextInputComponent).get_int_value()
-        core_config['suggestions']['by_type'] = sugs_by_type
 
         ask_reboot = gen_form.get_component('ask_for_reboot', SingleSelectComponent).get_selected()
         core_config['updates']['ask_for_reboot'] = ask_reboot

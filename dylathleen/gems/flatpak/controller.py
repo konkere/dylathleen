@@ -5,7 +5,6 @@ import traceback
 from datetime import datetime
 from operator import attrgetter
 from pathlib import Path
-from threading import Thread
 from typing import List, Set, Type, Tuple, Optional, Generator, Dict
 
 from dylathleen.api import user
@@ -13,11 +12,10 @@ from dylathleen.api.abstract.controller import SearchResult, SoftwareManager, Ap
     UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
-from dylathleen.api.abstract.model import PackageHistory, PackageUpdate, SoftwarePackage, PackageSuggestion, \
-    PackageStatus, CustomSoftwareAction, SuggestionPriority
+from dylathleen.api.abstract.model import PackageHistory, PackageUpdate, SoftwarePackage, \
+    PackageStatus, CustomSoftwareAction
 from dylathleen.api.abstract.view import MessageType, FormComponent, SingleSelectComponent, InputOption, SelectViewType, \
     PanelComponent, ViewComponentAlignment
-from dylathleen.commons import suggestions
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.html import strip_html, bold
 from dylathleen.commons.system import ProcessHandler
@@ -40,15 +38,12 @@ class FlatpakManager(SoftwareManager, SettingsController):
         super(FlatpakManager, self).__init__(context=context)
         self.i18n = context.i18n
         self.api_cache = context.cache_factory.new(None)
-        self.category_cache = context.cache_factory.new(None)
         context.disk_loader_factory.map(FlatpakApplication, self.api_cache)
         self.enabled = True
         self.http_client = context.http_client
-        self.suggestions_cache = context.cache_factory.new(None)
         self.logger = context.logger
         self.configman = FlatpakConfigManager()
         self._action_full_update: Optional[CustomSoftwareAction] = None
-        self._suggestions_file_url: Optional[str] = None
 
     def get_managed_types(self) -> Set["type"]:
         return {FlatpakApplication}
@@ -70,7 +65,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
                 if internet and app.origin == 'flathub':
                     data_loader = FlatpakAsyncDataLoader(app=app, api_cache=self.api_cache, manager=self,
-                                                         context=self.context, category_cache=self.category_cache)
+                                                         context=self.context)
                     data_loader.start()
 
         else:
@@ -217,9 +212,6 @@ class FlatpakManager(SoftwareManager, SettingsController):
                                                                                  flatpak_version))
 
         if uninstalled:
-            if self.suggestions_cache:
-                self.suggestions_cache.delete(pkg.id)
-
             self.revert_ignored_update(pkg)
             return TransactionResult(success=True, installed=None, removed=[pkg])
 
@@ -266,7 +258,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
                 return {'id': app.id, 'origin': app.origin, 'branch': app.branch}
             data = self.http_client.get_json(f'{FLATHUB_API_URL}/{app.id}') or {}
             info = {key: data[key] for key in ('id', 'name', 'summary', 'developer_name',
-                                                'project_license', 'categories') if data.get(key)}
+                                                'project_license') if data.get(key)}
             if data.get('description'):
                 info['description'] = strip_html(data['description'])
             return info
@@ -454,101 +446,6 @@ class FlatpakManager(SoftwareManager, SettingsController):
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:
         pass
 
-    def _read_local_suggestions_file(self) -> Optional[str]:
-        try:
-            with open(self.suggestions_file_url) as f:
-                suggestions_str = f.read()
-
-            return suggestions_str
-        except FileNotFoundError:
-            self.logger.error(f"Local Flatpak suggestions file not found: {self.suggestions_file_url}")
-        except OSError:
-            self.logger.error(f"Could not read local Flatpak suggestions file: {self.suggestions_file_url}")
-            traceback.print_exc()
-
-    def _download_remote_suggestions_file(self) -> Optional[str]:
-        self.logger.info(f"Downloading the Flatpak suggestions from {self.suggestions_file_url}")
-        file = self.http_client.get(self.suggestions_file_url)
-
-        if file:
-            return file.text
-
-    def _fill_suggestion(self, appid: str, priority: SuggestionPriority, flatpak_version: Tuple[str, ...], remote: str,
-                         output: List[PackageSuggestion]):
-        app_json = flatpak.search(flatpak_version, appid, remote, app_id=True)
-
-        if app_json:
-            model = PackageSuggestion(self._map_to_model(app_json[0], False, None)[0], priority)
-            self.suggestions_cache.add(appid, model)
-            output.append(model)
-        else:
-            self.logger.warning(f"Could not find Flatpak suggestions '{appid}'")
-
-    def list_suggestions(self, limit: int, filter_installed: bool) -> Optional[List[PackageSuggestion]]:
-        if limit == 0:
-            return
-
-        if self.is_local_suggestions_file_mapped():
-            suggestions_str = self._read_local_suggestions_file()
-        else:
-            suggestions_str = self._download_remote_suggestions_file()
-
-        if suggestions_str is None:
-            return
-
-        if not suggestions_str:
-            self.logger.warning(f"No Flatpak suggestion found in {self.suggestions_file_url}")
-            return
-
-        ids_prios = suggestions.parse(suggestions_str, self.logger, 'Flatpak')
-
-        if not ids_prios:
-            self.logger.warning(f"No Flatpak suggestion could be parsed from {self.suggestions_file_url}")
-            return
-
-        suggestion_by_priority = suggestions.sort_by_priority(ids_prios)
-
-        if filter_installed:
-            installed = {i.id for i in self.read_installed(disk_loader=None).installed}
-
-            if installed:
-                suggestion_by_priority = tuple(id_ for id_ in suggestion_by_priority if id_ not in installed)
-
-        if suggestion_by_priority and 0 < limit < len(suggestion_by_priority):
-            suggestion_by_priority = suggestion_by_priority[0:limit]
-
-        self.logger.info(f'Available Flatpak suggestions: {len(suggestion_by_priority)}')
-
-        if not suggestion_by_priority:
-            return
-
-        flatpak_version = flatpak.get_version()
-        remote = self._get_search_remote()
-
-        self.logger.info("Mapping Flatpak suggestions")
-        res, fill_suggestions = [], []
-        cached_count = 0
-
-        for appid in suggestion_by_priority:
-            cached_instance = self.suggestions_cache.get(appid)
-
-            if cached_instance:
-                res.append(cached_instance)
-                cached_count += 1
-            else:
-                fill = Thread(target=self._fill_suggestion, args=(appid, ids_prios[appid], flatpak_version,
-                                                                  remote, res), daemon=True)
-                fill.start()
-                fill_suggestions.append(fill)
-
-        for fill in fill_suggestions:
-            fill.join()
-
-        if cached_count > 0:
-            self.logger.info(f"Returning {cached_count} cached Flatpak suggestions")
-
-        return res
-
     def is_default_enabled(self) -> bool:
         return True
 
@@ -735,21 +632,3 @@ class FlatpakManager(SoftwareManager, SettingsController):
                                                             requires_root=False)
 
         return self._action_full_update
-
-    @property
-    def suggestions_file_url(self) -> str:
-        if self._suggestions_file_url is None:
-            file_url = self.context.get_suggestion_url(self.__module__)
-
-            if not file_url:
-                file_url = 'https://raw.githubusercontent.com/vinifmor/bauh-files/master/flatpak/suggestions.txt'
-
-            self._suggestions_file_url = file_url
-
-            if file_url.startswith('/'):
-                self.logger.info(f"Local Flatpak suggestions file mapped: {file_url}")
-
-        return self._suggestions_file_url
-
-    def is_local_suggestions_file_mapped(self) -> bool:
-        return self.suggestions_file_url.startswith('/')

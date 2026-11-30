@@ -244,7 +244,7 @@ PreparePanel QTableWidget QToolButton {
     max-height: 14px;
 }
 
-ManageWindow QComboBox#combo_categories, ManageWindow QComboBox#combo_types {
+ManageWindow QComboBox#combo_types {
     height: 20px;
     min-width: 130px;
 }
@@ -253,7 +253,7 @@ ManageWindow QComboBox#combo_types {
     qproperty-iconSize: 14px 14px;
 }
 
-ManageWindow QComboBox#combo_types > QLineEdit, ManageWindow QComboBox#combo_categories > QLineEdit {
+ManageWindow QComboBox#combo_types > QLineEdit {
     height: 2px;
 }
 
@@ -262,7 +262,7 @@ ManageWindow QSearchBar#name_filter {
     max-width: 170;
 }
 
-ManageWindow QPushButton#bt_installed, ManageWindow QPushButton#bt_refresh, ManageWindow QPushButton#suggestions, ManageWindow QPushButton#bt_upgrade {
+ManageWindow QPushButton#bt_installed, ManageWindow QPushButton#bt_refresh, ManageWindow QPushButton#bt_upgrade {
     font-weight: 500;
 }
 

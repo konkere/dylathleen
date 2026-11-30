@@ -39,7 +39,7 @@ from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.screenshots import ScreenshotsDialog
 from dylathleen.view.qt.settings import SettingsWindow
 from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPackage, DowngradePackage, ShowPackageInfo, \
-    ShowPackageHistory, SearchPackages, InstallPackage, AnimateProgress, NotifyPackagesReady, FindSuggestions, \
+    ShowPackageHistory, SearchPackages, InstallPackage, AnimateProgress, NotifyPackagesReady, \
     ListWarnings, \
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
@@ -70,14 +70,12 @@ ACTION_IGNORE_UPDATES = 12
 SEARCH_BAR = 1
 BT_INSTALLED = 2
 BT_REFRESH = 3
-BT_SUGGESTIONS = 4
 BT_UPGRADE = 5
 CHECK_INSTALLED = 6
 CHECK_UPDATES = 7
 CHECK_APPS = 8
 COMBO_TYPES = 9
 CHECK_VERIFIED = 10
-COMBO_CATEGORIES = 11
 INP_NAME = 12
 CHECK_DETAILS = 13
 BT_SETTINGS = 14
@@ -100,8 +98,7 @@ class ManageWindow(QWidget):
     signal_stop_notifying = pyqtSignal()
 
     def __init__(self, i18n: I18n, icon_cache: MemoryCache, manager: SoftwareManager, config: dict,
-                 context: ApplicationContext, http_client: HttpClient, logger: logging.Logger, icon: QIcon,
-                 force_suggestions: bool = False):
+                 context: ApplicationContext, http_client: HttpClient, logger: logging.Logger, icon: QIcon):
         super(ManageWindow, self).__init__()
         self.setObjectName('manage_window')
         self.setWindowTitle('Dylath-Leen')
@@ -209,23 +206,7 @@ class ManageWindow(QWidget):
         self.toolbar_filters.layout().addWidget(self.combo_filter_type)
         self.comp_manager.register_component(COMBO_TYPES, self.combo_filter_type)
 
-        self.any_category_filter = 'any'
-        self.combo_categories = QComboBox()
-        self.combo_categories.setObjectName('combo_categories')
-        self.combo_categories.setCursor(QCursor(Qt.PointingHandCursor))
-        self.combo_categories.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.combo_categories.view().setCursor(QCursor(Qt.PointingHandCursor))
-        self.combo_categories.setEditable(True)
-        self.combo_categories.lineEdit().setReadOnly(True)
-        self.combo_categories.lineEdit().setAlignment(Qt.AlignCenter)
-        self.combo_categories.activated.connect(self._handle_category_filter)
-        self.combo_categories.sizePolicy().setRetainSizeWhenHidden(True)
-        self.combo_categories.addItem('--- {} ---'.format(self.i18n['category'].capitalize()), self.any_category_filter)
-        self.toolbar_filters.layout().addWidget(self.combo_categories)
-        self.comp_manager.register_component(COMBO_CATEGORIES, self.combo_categories)
-
         self.input_name = QSearchBar(search_callback=self.begin_apply_filters)
-        self.input_name.palette().swap(self.combo_categories.palette())
         self.input_name.setObjectName('name_filter')
         self.input_name.set_placeholder(self.i18n['manage_window.name_filter.placeholder'] + '...')
         self.input_name.set_tooltip(self.i18n['manage_window.name_filter.tooltip'])
@@ -374,7 +355,6 @@ class ManageWindow(QWidget):
         self.thread_show_history = self._bind_async_action(ShowPackageHistory(self.manager, self.i18n), finished_call=self._finish_show_history)
         self.thread_search = self._bind_async_action(SearchPackages(i18n, self.manager), finished_call=self._finish_search, only_finished=True)
         self.thread_downgrade = self._bind_async_action(DowngradePackage(self.manager, self.i18n), finished_call=self._finish_downgrade)
-        self.thread_suggestions = self._bind_async_action(FindSuggestions(i18n=i18n, man=self.manager), finished_call=self._finish_load_suggestions, only_finished=True)
         self.thread_launch = self._bind_async_action(LaunchPackage(i18n, self.manager), finished_call=self._finish_launch_package, only_finished=False)
         self.thread_custom_action = self._bind_async_action(CustomAction(manager=self.manager, i18n=self.i18n), finished_call=self._finish_execute_custom_action)
         self.thread_screenshots = self._bind_async_action(ShowScreenshots(i18n, self.manager), finished_call=self._finish_show_screenshots)
@@ -408,17 +388,6 @@ class ManageWindow(QWidget):
         self.container_bottom.layout().setContentsMargins(0, 0, 0, 0)
 
         self.container_bottom.layout().addWidget(new_spacer())
-
-        self.load_suggestions = force_suggestions or bool(config['suggestions']['enabled'])
-        self.suggestions_requested = False
-
-        if self.load_suggestions:
-            bt_sugs = IconButton(action=lambda: self.begin_load_suggestions(filter_installed=True),
-                                 i18n=i18n,
-                                 tooltip=self.i18n['manage_window.bt.suggestions.tooltip'])
-            bt_sugs.setObjectName('suggestions')
-            self.container_bottom.layout().addWidget(bt_sugs)
-            self.comp_manager.register_component(BT_SUGGESTIONS, bt_sugs)
 
         bt_themes = IconButton(self.show_themes,
                                i18n=self.i18n,
@@ -469,13 +438,11 @@ class ManageWindow(QWidget):
         self.filter_only_apps = True
         self.filter_only_verified = False
         self.type_filter = self.any_type_filter
-        self.category_filter = self.any_category_filter
         self.filter_updates = False
         self.filter_installed = False
         self._maximized = False
         self.progress_controll_enabled = True
         self.recent_uninstall = False
-        self.types_changed = False
 
         self.dialog_about = None
         self.first_refresh = True
@@ -497,22 +464,22 @@ class ManageWindow(QWidget):
         qt_utils.centralize(self)
 
     def _register_groups(self):
-        common_filters = (CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, COMBO_CATEGORIES, COMBO_TYPES, INP_NAME)
+        common_filters = (CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, COMBO_TYPES, INP_NAME)
         self.comp_manager.register_group(GROUP_FILTERS, False, CHECK_INSTALLED, *common_filters)
 
         self.comp_manager.register_group(GROUP_VIEW_SEARCH, False,
-                                         CHECK_INSTALLED, CHECK_VERIFIED, COMBO_CATEGORIES, COMBO_TYPES, INP_NAME,
-                                         BT_INSTALLED, BT_SUGGESTIONS)
+                                         CHECK_INSTALLED, CHECK_VERIFIED, COMBO_TYPES, INP_NAME,
+                                         BT_INSTALLED)
 
         self.comp_manager.register_group(GROUP_VIEW_INSTALLED, False,
                                          BT_REFRESH, BT_UPGRADE,  # buttons
                                          *common_filters)
 
         self.comp_manager.register_group(GROUP_UPPER_BAR, False,
-                                         CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, CHECK_INSTALLED, COMBO_CATEGORIES,
-                                         COMBO_TYPES, INP_NAME, BT_INSTALLED, BT_SUGGESTIONS, BT_REFRESH, BT_UPGRADE)
+                                         CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, CHECK_INSTALLED,
+                                         COMBO_TYPES, INP_NAME, BT_INSTALLED, BT_REFRESH, BT_UPGRADE)
 
-        self.comp_manager.register_group(GROUP_LOWER_BTS, False, BT_SUGGESTIONS, BT_THEMES, BT_CUSTOM_ACTIONS,
+        self.comp_manager.register_group(GROUP_LOWER_BTS, False, BT_THEMES, BT_CUSTOM_ACTIONS,
                                          BT_SETTINGS, BT_ABOUT)
 
     def update_custom_actions(self):
@@ -656,11 +623,9 @@ class ManageWindow(QWidget):
             self._begin_action(self.i18n['manage_window.status.installed'])
             self._handle_console_option(False)
             self.comp_manager.set_components_visible(False)
-            self.suggestions_requested = False
             self.search_performed = False
             self.thread_load_installed.start()
         else:
-            self.load_suggestions = False
             self.begin_refresh_packages()
 
     def _finish_loading_installed(self):
@@ -668,14 +633,13 @@ class ManageWindow(QWidget):
         self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
         self.update_pkgs(new_pkgs=None, as_installed=True)
         self._hide_filters_no_packages()
-        self._update_bts_installed_and_suggestions()
+        self._update_installed_button()
         self._set_lower_buttons_visible(True)
         self._reorganize()
 
-    def _update_bts_installed_and_suggestions(self):
+    def _update_installed_button(self):
         available_types = len(self.manager.get_managed_types())
-        self.comp_manager.set_component_visible(BT_INSTALLED, available_types > 0 and any([self.suggestions_requested, self.search_performed]))
-        self.comp_manager.set_component_visible(BT_SUGGESTIONS, available_types > 0)
+        self.comp_manager.set_component_visible(BT_INSTALLED, available_types > 0 and self.search_performed)
 
     def _hide_filters_no_packages(self):
         if not self.pkgs:
@@ -708,15 +672,10 @@ class ManageWindow(QWidget):
         self.combo_filter_type.adjustSize()
         self.begin_apply_filters()
 
-    def _handle_category_filter(self, idx: int):
-        self.category_filter = self.combo_categories.itemData(idx)
-        self.begin_apply_filters()
-
     def _update_state_when_pkgs_ready(self):
         if self.progress_bar.isVisible():
             return
 
-        self._reload_categories()
         self._reorganize()
 
     def _update_package_data(self, pkg: PackageView):
@@ -725,20 +684,6 @@ class ManageWindow(QWidget):
             pkg.status = PackageViewStatus.READY
             screen_width = get_current_screen_geometry(self).width()
             self.table_apps.update_package(pkg, screen_width=screen_width)
-
-    def _reload_categories(self):
-        categories = set()
-
-        for p in self.pkgs_available:
-            if p.model.categories:
-                for c in p.model.categories:
-                    if c:
-                        cat = c.strip().lower()
-                        if cat:
-                            categories.add(cat)
-
-        if categories:
-            self._update_categories(categories, keep_selected=True)
 
     def _update_size_limits(self):
         self.setMinimumHeight(int(self._screen_geometry.height() * 0.5))
@@ -789,7 +734,6 @@ class ManageWindow(QWidget):
         self.comp_manager.set_components_visible(False)
         self._handle_console_option(False)
 
-        self.suggestions_requested = False
         self.search_performed = False
 
         self.thread_refresh.pkg_types = pkg_types
@@ -800,40 +744,19 @@ class ManageWindow(QWidget):
         self._set_lower_buttons_visible(True)
         self.comp_manager.set_component_visible(SEARCH_BAR, True)
 
-        if self.search_performed or self.suggestions_requested:
-            self.comp_manager.set_group_visible(GROUP_VIEW_SEARCH, True)
-        else:
-            self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
-
-        if self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types']):
-            self._hide_filters_no_packages()
-            self._update_bts_installed_and_suggestions()
-            self._reorganize()
+        self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
+        self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'])
+        self._hide_filters_no_packages()
+        self._update_installed_button()
+        self._reorganize()
 
         if self.first_refresh:
             self.first_refresh = False
             qt_utils.centralize(self)
 
-        self.load_suggestions = False
-        self.types_changed = False
-
     def load_without_packages(self):
-        self.load_suggestions = False
         self._handle_console_option(False)
         self._finish_refresh_packages({'installed': None, 'types': None}, as_installed=False)
-
-    def begin_load_suggestions(self, filter_installed: bool):
-        self.table_apps.stop_file_downloader()
-        self.search_bar.clear()
-        self._begin_action(self.i18n['manage_window.status.suggestions'])
-        self._handle_console_option(False)
-        self.comp_manager.set_components_visible(False)
-        self.suggestions_requested = True
-        self.thread_suggestions.filter_installed = filter_installed
-        self.thread_suggestions.start()
-
-    def _finish_load_suggestions(self, res: dict):
-        self._finish_search(res)
 
     def begin_uninstall(self, pkg: PackageView):
         pwd, proceed = self._ask_root_password(SoftwareAction.UNINSTALL, pkg)
@@ -1003,7 +926,7 @@ class ManageWindow(QWidget):
     def update_bt_upgrade(self, pkgs_info: dict = None):
         show_bt_upgrade = False
 
-        if not any([self.suggestions_requested, self.search_performed]) and (not pkgs_info or pkgs_info['not_installed'] == 0):
+        if not self.search_performed and (not pkgs_info or pkgs_info['not_installed'] == 0):
             for pkg in (pkgs_info['pkgs_displayed'] if pkgs_info else self.matched_packages):
                 if not pkg.model.is_update_ignored() and pkg.update_checked:
                     show_bt_upgrade = True
@@ -1044,8 +967,7 @@ class ManageWindow(QWidget):
             checkbox.blockSignals(False)
 
     def _gen_filters(self, ignore_updates: bool = False) -> PackageFilters:
-        return PackageFilters(category=self.category_filter,
-                              name=self.input_name.text().strip(),
+        return PackageFilters(name=self.input_name.text().strip(),
                               only_apps=False if self.search_performed else self.filter_only_apps,
                               only_verified=self.filter_only_verified,
                               only_updates=False if ignore_updates else self.filter_updates,
@@ -1053,7 +975,7 @@ class ManageWindow(QWidget):
                               search=self.searched_term,
                               type=self.type_filter)
 
-    def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool, types: Optional[Set[type]] = None, ignore_updates: bool = False, keep_filters: bool = False) -> bool:
+    def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool, types: Optional[Set[type]] = None, ignore_updates: bool = False, keep_filters: bool = False):
         self.input_name.set_text('')
         pkgs_info = commons.new_pkgs_info()
         pkg_idx = new_package_index()
@@ -1085,27 +1007,13 @@ class ManageWindow(QWidget):
                 add_to_index(pkgv, pkg_idx)
                 commons.apply_filters(pkgv, filters, pkgs_info)
 
-        if pkgs_info['apps_count'] == 0 and not self.suggestions_requested:
-            if self.load_suggestions or self.types_changed:
-                if as_installed:
-                    self.pkgs_installed = pkgs_info['pkgs']
-
-                self.begin_load_suggestions(filter_installed=True)
-                self.load_suggestions = False
-                return False
-            else:
-                if not keep_filters:
-                    self._change_checkbox(self.check_apps, False, 'filter_only_apps', trigger=False)
-                    self.check_apps.setCheckable(False)
-
-        else:
-            if not keep_filters:
-                self.check_apps.setCheckable(True)
-                self._change_checkbox(self.check_apps, True, 'filter_only_apps', trigger=False)
+        if not keep_filters:
+            has_apps = pkgs_info['apps_count'] > 0
+            self.check_apps.setCheckable(has_apps)
+            self._change_checkbox(self.check_apps, has_apps, 'filter_only_apps', trigger=False)
 
         self._update_verified_filter(verified_available=pkgs_info['verified'] > 0, keep_state=keep_filters)
         self.change_update_state(pkgs_info=pkgs_info, trigger_filters=False, keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
-        self._update_categories(pkgs_info['categories'], keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
         self._update_type_filters(pkgs_info['available_types'], keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
         self._apply_filters(pkgs_info, ignore_updates=ignore_updates)
         self.change_update_state(pkgs_info=pkgs_info, trigger_filters=False, keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
@@ -1133,8 +1041,6 @@ class ManageWindow(QWidget):
 
         if not self.installed_loaded and as_installed:
             self.installed_loaded = True
-
-        return True
 
     def _update_installed_filter(self, keep_state: bool = True, hide: bool = False, installed_available: Optional[bool] = None):
         if installed_available is not None:
@@ -1216,46 +1122,6 @@ class ManageWindow(QWidget):
                 self.comp_manager.set_component_visible(COMBO_TYPES, len(available_types) > 1)
             else:
                 self.comp_manager.set_component_visible(COMBO_TYPES, False)
-
-    def _update_categories(self, categories: Set[str] = None, keep_selected: bool = False):
-        if categories is None:
-            self.comp_manager.set_component_visible(COMBO_CATEGORIES, self.combo_categories.count() > 1)
-        else:
-            keeping_selected = keep_selected and categories and self.category_filter in categories
-
-            if not keeping_selected:
-                self.category_filter = self.any_category_filter
-
-            if categories:
-                if self.combo_categories.count() > 1:
-                    for _ in range(self.combo_categories.count() - 1):
-                        self.combo_categories.removeItem(1)
-
-                selected_cat = -1
-                cat_list = list(categories)
-                cat_list.sort()
-
-                for idx, c in enumerate(cat_list):
-                    self.__add_category(c)
-
-                    if keeping_selected and c == self.category_filter:
-                        selected_cat = idx + 1
-
-                self.combo_categories.blockSignals(True)
-                self.combo_categories.setCurrentIndex(selected_cat if selected_cat > -1 else 0)
-                self.combo_categories.blockSignals(False)
-                self.comp_manager.set_component_visible(COMBO_CATEGORIES, True)
-
-            else:
-                self.comp_manager.set_component_visible(COMBO_CATEGORIES, False)
-
-    def __add_category(self, category: str):
-        i18n_cat = self.i18n.get('category.{}'.format(category), self.i18n.get(category, category))
-        self.combo_categories.addItem(i18n_cat.capitalize(), category)
-
-    def _get_current_categories(self) -> Set[str]:
-        if self.combo_categories.count() > 1:
-            return {self.combo_categories.itemData(idx) for idx in range(self.combo_categories.count()) if idx > 0}
 
     def _resize(self, accept_lower_width: bool = True):
         table_width = self.table_apps.get_width()
@@ -1490,7 +1356,7 @@ class ManageWindow(QWidget):
             self.comp_manager.set_group_visible(GROUP_VIEW_SEARCH, True)
             self.update_pkgs(res['pkgs_found'], as_installed=False, ignore_updates=True)
             self._set_lower_buttons_visible(True)
-            self._update_bts_installed_and_suggestions()
+            self._update_installed_button()
             self._hide_filters_no_packages()
             self._reorganize()
         else:
@@ -1556,7 +1422,7 @@ class ManageWindow(QWidget):
 
     def _refresh_runtime_usage(self, pkg):
         if pkg.model.get_type() == 'flatpak':
-            if self.search_performed or self.suggestions_requested:
+            if self.search_performed:
                 self.installed_loaded = False
             else:
                 self.update_custom_actions()
@@ -1767,7 +1633,6 @@ class ManageWindow(QWidget):
                             pkg.update_model(res['pkg'].model)
                             break
 
-            self._add_pkg_categories(res['pkg'])
             self._update_index()
 
             dialog.show_message(title=self.i18n['success'].capitalize(),
@@ -1778,25 +1643,6 @@ class ManageWindow(QWidget):
             dialog.show_message(title=self.i18n['fail'].capitalize(),
                                 body=self.i18n['action.{}.fail'.format(res['action'])].format(bold(res['pkg'].model.name)),
                                 type_=MessageType.ERROR)
-
-    def _add_pkg_categories(self, pkg: PackageView):
-        if pkg.model.categories:
-            pkg_categories = {c.strip().lower() for c in pkg.model.categories if c and c.strip()}
-
-            if pkg_categories:
-                current_categories = self._get_current_categories()
-
-                if current_categories:
-                    pkg_categories = {c.strip().lower() for c in pkg.model.categories if c}
-
-                    if pkg_categories:
-                        categories_to_add = {c for c in pkg_categories if c and c not in current_categories}
-
-                        if categories_to_add:
-                            for cat in categories_to_add:
-                                self.__add_category(cat)
-                else:
-                    self._update_categories(pkg_categories)
 
     def _map_theme_action(self, theme: ThemeMetadata, menu: QMenu) -> QCustomMenuAction:
         def _change_theme():
@@ -1849,7 +1695,6 @@ class ManageWindow(QWidget):
     def _reload(self):
         self.update_custom_actions()
         self.verify_warnings()
-        self.types_changed = True
         self.begin_refresh_packages()
 
     def closeEvent(self, event: QCloseEvent) -> None:

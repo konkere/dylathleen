@@ -20,10 +20,7 @@ class DebGetApplication(LaunchablePackage, SoftwarePackage):
         fields = recipe.fields if recipe else {}
         super().__init__(id=name, name=fields.get('PRETTY_NAME') or name, version=version,
                          description=fields.get('SUMMARY', ''), latest_version=available or version,
-                         installed=self.state == 'installed', update=self.state == 'installed' and available is not None,
-                         categories=[f'debget-{self.method or "direct"}', 'debget-local' if recipe and recipe.repo == '99-local'
-                                     else 'debget-official' if recipe and recipe.repo in {'01-main', '00-builtin'}
-                                     else 'debget-external'])
+                         installed=self.state == 'installed', update=self.state == 'installed' and available is not None)
 
     def get_type(self):
         return 'debget'

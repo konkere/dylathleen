@@ -99,15 +99,11 @@ class SnapApplication(SoftwarePackage):
         return self.verified_publisher
 
     def get_data_to_cache(self):
-        return {
-            'categories': self.categories
-        }
+        return {}
 
     def fill_cached_data(self, data: dict):
-        if data:
-            for base_attr in self.get_data_to_cache().keys():
-                if data.get(base_attr):
-                    setattr(self, base_attr, data[base_attr])
+        # Snap metadata comes from snapd. The disk cache only stores icons.
+        pass
 
     def can_be_run(self) -> bool:
         return bool(self.installed and self.is_application())

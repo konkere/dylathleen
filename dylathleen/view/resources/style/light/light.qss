@@ -214,10 +214,6 @@ ManageWindow QPushButton#bt_upgrade {
     qproperty-icon: url("@style_dir/img/upgrade.svg");
 }
 
-ManageWindow IconButton#suggestions {
-    qproperty-icon: url("@style_dir/img/suggestions.svg");
-}
-
 ManageWindow IconButton#themes {
     qproperty-icon: url("@style_dir/img/themes.svg");
 }

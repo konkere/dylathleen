@@ -1,4 +1,4 @@
-from typing import List, Dict, Any, NamedTuple, Optional, Union, Collection, Iterable
+from typing import List, Dict, Any, NamedTuple, Optional, Union, Iterable
 
 from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.view.qt.view_model import PackageView
@@ -9,7 +9,6 @@ class PackageFilters(NamedTuple):
     It represents the manage window selected filters
     """
 
-    category: str
     name: Optional[str]
     only_apps: bool
     only_installed: bool
@@ -21,7 +20,7 @@ class PackageFilters(NamedTuple):
     @property
     def anything(self) -> bool:
         return not self.only_installed and not self.only_updates and not self.only_apps \
-            and not self.only_verified and not self.name and self.type == "any" and self.category == "any"
+            and not self.only_verified and not self.name and self.type == "any"
 
 
 def new_pkgs_info() -> Dict[str, Any]:
@@ -34,7 +33,6 @@ def new_pkgs_info() -> Dict[str, Any]:
             'pkgs_displayed': [],
             'not_installed': 0,
             'installed': 0,
-            'categories': set(),
             'verified': 0,
             'pkgs': []}  # total packages
 
@@ -57,13 +55,6 @@ def update_info(pkgv: PackageView, pkgs_info: Dict[str, Any]):
             pkgs_info['napp_updates'] += 1
 
         pkgs_info['updates'] += 1
-
-    if pkgv.model.categories:
-        for c in pkgv.model.categories:
-            if c:
-                cat = c.lower().strip()
-                if cat:
-                    pkgs_info['categories'].add(cat)
 
     pkgs_info['pkgs'].append(pkgv)
 
@@ -102,9 +93,6 @@ def is_package_hidden(pkg: PackageView, filters: PackageFilters) -> bool:
 
     if not hidden and filters.type is not None and filters.type != "any":
         hidden = pkg.model.get_type() != filters.type
-
-    if not hidden and filters.category is not None and filters.category != "any":
-        hidden = not pkg.model.categories or not next((c for c in pkg.model.categories if c.lower() == filters.category), None)
 
     if not hidden and filters.name:
         hidden = filters.name.lower() not in pkg.name.lower()
