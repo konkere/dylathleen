@@ -92,10 +92,13 @@ def machine():
 
 
 def read_catalogue(root=ROOT):
+    summary = 'APT-style package management for DEBs from third-party repositories or direct downloads.'
     result = {'deb-get': [Recipe('deb-get', '00-builtin',
                                 'PRETTY_NAME=deb-get\nWEBSITE=https://github.com/wimpysworld/deb-get\n'
+                                f'SUMMARY="{summary}"\n'
                                 'ARCHS_SUPPORTED="amd64 arm64 armhf i386"\nget_github_releases "wimpysworld/deb-get"\n',
                                 {'PRETTY_NAME': 'deb-get', 'WEBSITE': 'https://github.com/wimpysworld/deb-get',
+                                 'SUMMARY': summary,
                                  'ARCHS_SUPPORTED': 'amd64 arm64 armhf i386'})]}
     if not root.is_dir() or root.is_symlink():
         return result

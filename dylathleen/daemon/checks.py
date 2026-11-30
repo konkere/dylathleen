@@ -15,7 +15,7 @@ import requests
 from dylathleen.gems.bin import registry
 from dylathleen.gems.bin.client import BinCommand
 from dylathleen.gems.debget import catalogue
-from dylathleen.gems.debget.privileged import NATIVE, ROOT, package, secure, check_native_paths
+from dylathleen.gems.debget.privileged import DebGetError, NATIVE, ROOT, package, secure, check_native_paths
 from dylathleen.daemon.inventory import newer, inventory, persist
 
 WORKER = '/usr/lib/dylathleen/check-updates'
@@ -41,7 +41,8 @@ def isolated_checks(data, folder):
                   'ProtectHome=yes', 'NoNewPrivileges=yes', 'ProtectKernelTunables=yes', 'ProtectControlGroups=yes',
                   'ProtectKernelModules=yes', 'RestrictSUIDSGID=yes', 'RestrictNamespaces=yes',
                   'RestrictAddressFamilies=AF_INET AF_INET6', 'SystemCallFilter=@system-service',
-                  'InaccessiblePaths=-/usr/bin/apt -/usr/bin/apt-get -/usr/bin/aptitude -/usr/bin/add-apt-repository',
+                  'InaccessiblePaths=-/usr/bin/apt -/usr/bin/apt-get -/usr/bin/aptitude -/usr/bin/add-apt-repository '
+                  '-/usr/bin/doas -/usr/bin/sudo',
                   'MemoryMax=384M', 'TasksMax=48', 'RuntimeMaxSec=10min', 'LimitFSIZE=32M',
                   'TemporaryFileSystem=/:ro', 'ProtectProc=invisible', 'ProcSubset=pid',
                   'BindReadOnlyPaths=/usr /usr/bin:/bin /usr/lib:/lib -/usr/lib64:/lib64 '
@@ -210,7 +211,11 @@ def main():
             if method in ('apt', 'ppa'):
                 version = catalogue.apt_candidate(name)
             else:
-                proc = subprocess.run([NATIVE, 'show', package(name)], stdin=subprocess.DEVNULL,
+                # deb-get may require "sudo true" before touching its cache.
+                # All its cache commands can run as the worker's dynamic UID.
+                shim = 'sudo() { "$@"; }; export -f sudo; exec "$@"'
+                proc = subprocess.run(['/bin/bash', '-c', shim, 'deb-get', NATIVE, 'show', package(name)],
+                                      stdin=subprocess.DEVNULL,
                                       capture_output=True, text=True, timeout=60)
                 match = re.search(r'^\s*Published:\s*([^\s]+)\s*$', proc.stdout, re.M)
                 if proc.returncode or not match:
@@ -220,7 +225,7 @@ def main():
                 raise ValueError()
             if newer(version, installed):
                 versions[key] = version
-        except (ValueError, OSError, subprocess.SubprocessError):
+        except (DebGetError, ValueError, OSError, subprocess.SubprocessError):
             stale.append(key)
     for key, entry in data.get('bins', {}).items():
         if entry.get('pinned'):

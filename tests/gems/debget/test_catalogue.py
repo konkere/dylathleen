@@ -1,8 +1,10 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase, mock
 
-from dylathleen.gems.debget import catalogue, privileged as helper
+from dylathleen.gems.debget import catalogue, client, privileged as helper
+from dylathleen.gems.debget.controller import DebGetManager
 
 SOURCE = '''DEFVER=1
 PRETTY_NAME="Example"
@@ -17,6 +19,32 @@ get_github_releases "owner/project" latest
 
 
 class CatalogueTest(TestCase):
+    def test_detect_reports_the_native_version_without_a_warning(self):
+        manager = DebGetManager(SimpleNamespace(i18n={}, logger=mock.Mock()))
+        for version in ('0.4.7', '0.4.8'):
+            with self.subTest(version=version), mock.patch.object(client, 'native_version', return_value=version):
+                manager.version_at = float('-inf')
+                manager._detect()
+                self.assertEqual(manager.version, version)
+                self.assertIsNone(manager.warning)
+
+    def test_installed_description_with_and_without_stale_data(self):
+        manager = DebGetManager(SimpleNamespace(i18n={'debget.stale': 'Last known data'}, logger=mock.Mock()))
+        with TemporaryDirectory() as directory:
+            recipes = catalogue.read_catalogue(Path(directory))
+        summary = recipes['deb-get'][0].fields['SUMMARY']
+        self.assertIn('direct downloads', summary)
+        self.assertEqual(catalogue.fields(recipes['deb-get'][0].text)['SUMMARY'], summary)
+        manager.system_snapshot = {'debget': {
+            'deb-get': ('0.4.8', 'installed', 'github'), 'no-recipe': ('1.0', 'installed', 'direct')}}
+        with (mock.patch.object(catalogue, 'read_catalogue', return_value=recipes),
+              mock.patch.object(catalogue, 'machine', return_value=('amd64', 'jammy', 'ubuntu')),
+              mock.patch.object(manager, '_config', return_value={'include_unsupported': False})):
+            self.assertEqual([app.description for app in manager._apps(read_launch=False)], [summary, ''])
+            manager.stale = {'debget:deb-get', 'debget:no-recipe'}
+            self.assertEqual([app.description for app in manager._apps(read_launch=False)],
+                             [summary + ' · Last known data', 'Last known data'])
+
     def test_local_override_and_official_recipe_are_both_visible(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

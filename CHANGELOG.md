@@ -1,3 +1,9 @@
+# Unreleased
+
+- deb-get operations continue after deb-get upgrades itself. The system service validates APT commands at runtime and blocks direct APT transactions outside the guard.
+- Background checks for GitHub and direct-download deb-get packages work without prompting for authorization.
+- The built-in deb-get entry has a summary, and the stale indicator displays cleanly when a package has no summary.
+
 # Dylath-Leen 0.6.0 — 2026-11-26
 
 - Added an on-demand system service for system bin and deb-get operations over D-Bus. Reading the inventory and checking for updates need no Polkit prompt. System changes require authorization.

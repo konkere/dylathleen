@@ -1,4 +1,4 @@
-"""Run in a disposable, booted systemd VM. Arguments are the previous and candidate DEBs."""
+"""Run in a booted test VM with the previous and candidate Dylath-Leen and deb-get DEBs."""
 import hashlib
 import importlib.util
 import json
@@ -123,6 +123,78 @@ fi''')
         credential.unlink()
 
 
+def upgrade_debget(fixtures, previous, candidate):
+    """Exercise the upstream DEBs with deterministic local recipes and downloads."""
+    repo = fixtures.ROOT / '01-main.repo'
+    repo.write_text('file:///unused\nfixture\n')
+    fixtures.DOWNLOADED.mkdir(exist_ok=True)
+    (fixtures.DOWNLOADED / 'fixture').write_text(fixtures.FIXTURE)
+    subprocess.run(['dpkg', '-i', previous], check=True)
+    assert fixtures.version('deb-get') == '0.4.7-1'
+    with TemporaryDirectory() as root:
+        folder = Path(root)
+        tool = 'dylath-test-after-upgrade'
+        old = fixtures.build(folder, tool)
+        new = fixtures.build(folder, tool, '2.0')
+        native = folder / Path(candidate).name
+        shutil.copyfile(candidate, native)
+        subprocess.run(['dpkg', '-i', old], check=True)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(SimpleHTTPRequestHandler, directory=root))
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def recipe_for(path, published):
+                return fixtures.FIXTURE.replace('VERSION_PUBLISHED=1.0', 'VERSION_PUBLISHED=' + published).replace(
+                    'https://example.invalid/fixture.deb', f'http://127.0.0.1:{server.server_port}/{path.name}')
+
+            def operation(action, name, confirm):
+                return backend.debget({'operation': 'native', 'action': action, 'packages': [name]},
+                                      '', Watcher(), confirm)
+
+            def public_updates():
+                code = ('import json; from dylathleen.daemon.client import refresh; '
+                        'data, warning = refresh(True); assert not warning, warning; print(json.dumps(data))')
+                return json.loads(subprocess.check_output(
+                    ['runuser', '-u', 'nobody', '--', '/usr/bin/env', 'PYTHONPATH=/usr/lib/dylathleen',
+                     sys.executable, '-c', code], text=True))
+
+            (fixtures.RECIPES / 'deb-get').write_text(recipe_for(native, '0.4.8'))
+            recipe = fixtures.RECIPES / tool
+            source = recipe_for(new, '2.0')
+            recipe.write_text(source)
+            fixtures.STATE.write_text(f'deb-get 1 direct\n{tool} 1 direct\n')
+            expected_key = 'debget:' + tool
+            report = public_updates()
+            assert report['updates'][expected_key] == '2.0' and expected_key not in report['stale'], report
+            assert report['updates']['debget:deb-get'] == '0.4.8', report
+            plans = []
+            operation('upgrade-one', 'deb-get', lambda plan: plans.append(plan) or True)
+            assert plans and 'deb-get' in plans[0] and fixtures.version('deb-get') == '0.4.8', plans
+            report = public_updates()
+            assert report['updates'][expected_key] == '2.0' and expected_key not in report['stale'], report
+            assert 'debget:deb-get' not in report['updates'] and 'debget:deb-get' not in report['stale'], report
+
+            # A native call using an absolute APT path must still be blocked.
+            commands = ('update -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=-',
+                        f'-y remove {tool}')
+            for command in commands:
+                recipe.write_text(source + f'\n/usr/bin/apt-get {command} || true\n')
+                try:
+                    operation('show', tool, lambda _: False)
+                except OSError as error:
+                    assert 'through the deb-get transaction guard' in str(error), error
+                else:
+                    raise AssertionError('Direct APT command was accepted')
+                assert fixtures.version(tool) == '1.0'
+            recipe.write_text(source)
+            plans.clear()
+            operation('upgrade-one', tool, lambda plan: plans.append(plan) or True)
+            assert plans and tool in plans[0] and fixtures.version(tool) == '2.0', plans
+            print('Public checks on both upstream versions, deb-get self-upgrade and a subsequent guarded upgrade verified.')
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 def relocated_bin_check():
     from dylathleen.daemon import checks
     from tests.gems.bin.test_integration import ReleaseHandler
@@ -189,7 +261,7 @@ def check_lifecycle(candidate, settings, before):
     assert not warning and 'debget' in data
 
 
-def main(previous, candidate):
+def main(previous, candidate, previous_debget, candidate_debget):
     assert os.geteuid() == 0 and os.environ['DYLATHLEEN_TEST_VM'] == '1'
     spec = importlib.util.spec_from_file_location('fixtures', Path(__file__).with_name('check-debget.py'))
     fixtures = importlib.util.module_from_spec(spec)
@@ -257,6 +329,8 @@ fi'''))
     recipe.write_text(source + '\nVERSION_PUBLISHED=""\n')
     data, _ = refresh(True)
     assert data['updates']['debget:dylathleen'] == '99.0' and 'debget:dylathleen' in data['stale']
+    upgrade_debget(fixtures, previous_debget, candidate_debget)
+    fixtures.STATE.write_text('dylathleen 1 github\n')
     authenticated_check(recipe, source)
     fixtures.STATE.write_text('')
     data, _ = refresh(False)

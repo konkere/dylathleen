@@ -97,25 +97,31 @@ class AptBoundaryTest(TestCase):
                 mock.patch.object(helper, 'install_guards'),
                 mock.patch.object(helper, 'verify_native'),
                 mock.patch.object(helper, 'registered', return_value={}),
-                mock.patch.object(subprocess, 'check_output', return_value='0.4.7\n') as version,
+                mock.patch.object(subprocess, 'check_output', side_effect=AssertionError('Unexpected version probe')),
                 mock.patch.object(helper, 'TemporaryDirectory', return_value=TemporaryDirectory()),
-                mock.patch.object(helper, 'run_native', return_value=0) as native,
             ):
-                request = {'action': verb, 'token': 'fake_token', 'packages': []}
-                self.assertEqual(helper.native_request(request), 0)
-                args, env = native.call_args.args
-                self.assertEqual(args, expected)
-                self.assertEqual(env['DISABLE_APT'], 'y')
-                if verb == 'update':
-                    self.assertEqual(env['DEBGET_CACHE_RTN'], '0')
-                self.assertNotIn('fake_token', str(env))
-                self.assertEqual(version.call_args.args[0][0], '/usr/bin/deb-get')
+                def invoke(args, env):
+                    self.assertEqual(args, expected)
+                    self.assertEqual(env['DISABLE_APT'], 'y')
+                    if verb == 'update':
+                        self.assertEqual(env['DEBGET_CACHE_RTN'], '0')
+                    self.assertNotIn('fake_token', str(env))
+                    config = Path(env['APT_CONFIG'])
+                    blocker = str(Path(env['PATH']) / 'apt-block')
+                    self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+                    self.assertIn(f'APT::Update::Pre-Invoke {{ "{blocker}"; }};', config.read_text())
+                    self.assertIn(f'DPkg::Pre-Invoke {{ "{blocker}"; }};', config.read_text())
+                    return 0
+
+                with mock.patch.object(helper, 'run_native', side_effect=invoke) as native:
+                    request = {'action': verb, 'token': 'fake_token', 'packages': []}
+                    self.assertEqual(helper.native_request(request), 0)
+                    native.assert_called_once()
 
     def test_missing_guard_never_invokes_debget(self):
         with (mock.patch.object(helper, 'GUARD', Path('/missing/dylathleen/guard')),
               mock.patch.object(helper, 'secure'), mock.patch.object(helper, 'check_native_paths'),
               mock.patch.object(helper, 'verify_native'), mock.patch.object(helper, 'registered', return_value={}),
-              mock.patch.object(subprocess, 'check_output', return_value='0.4.7'),
               mock.patch.object(helper, 'TemporaryDirectory', return_value=TemporaryDirectory()),
               mock.patch.object(helper, 'run_native') as native):
             with self.assertRaises(helper.DebGetError):

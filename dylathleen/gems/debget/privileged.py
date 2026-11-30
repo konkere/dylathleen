@@ -18,9 +18,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import urlsplit
 
 NATIVE = '/usr/bin/deb-get'
-AUDITED_SHA256 = '12d59a3c463a4bd07576dca3b4e15f8258f929c736fed45e72dd1496ae0f1187'
 GUARD = Path('/usr/lib/dylathleen/debget-guard')
-GUARDED = ('apt-get', 'apt', 'aptitude', 'wget', 'apt-hook')
+GUARDED = ('apt-get', 'apt', 'aptitude', 'wget', 'apt-hook', 'apt-block')
 ROOT = Path('/etc/deb-get')
 CACHE = Path('/var/cache/deb-get')
 PKG = re.compile(r'[a-z0-9][a-z0-9+.-]+\Z')
@@ -198,7 +197,7 @@ def target(arg, allowed):
 
 
 def apt_plan(args, allowed, operation):
-    """Return a canonical argument vector for the audited upstream call shapes."""
+    """Validate native APT arguments and return the allowed transaction."""
     if not args:
         raise DebGetError('Missing APT arguments.')
     if operation in {'update', 'catalogue', 'show'}:
@@ -320,8 +319,8 @@ def wget(args):
 
 def verify_native():
     secure(Path(NATIVE))
-    if hashlib.sha256(Path(NATIVE).read_bytes()).hexdigest() != AUDITED_SHA256:
-        raise DebGetError('The installed deb-get script differs from the audited 0.4.7 package.')
+    if not os.access(NATIVE, os.X_OK):
+        raise DebGetError('The installed deb-get executable cannot run.')
 
 
 def install_guards(folder):
@@ -367,13 +366,6 @@ def native_request(request):
     verify_native()
     if (ROOT / 'installed').exists():
         secure(ROOT / 'installed')
-    # Bypass PATH wrappers, so options and credentials are supplied exactly once.
-    try:
-        native_version = subprocess.check_output([NATIVE, 'version'], env=ENV, text=True, timeout=10).strip()
-    except (OSError, subprocess.SubprocessError) as error:
-        raise DebGetError('Could not determine the native deb-get version.') from error
-    if not re.search(r'^0\.4\.7$', native_version, re.M):
-        raise DebGetError('Privileged operation requires deb-get 0.4.7, the audited version.')
     arguments = {'catalogue': ['update', '--repos-only'], 'upgrade': ['upgrade', '--dg-only'],
                  'upgrade-one': ['reinstall']}.get(action, [action])
     allowed = set(names) if names else set(state)
@@ -392,10 +384,15 @@ def native_request(request):
         tools = folder / 'bin'
         tools.mkdir(mode=0o700)
         install_guards(tools)
+        # Apply the interlock even to APT calls that bypass PATH. The guard
+        # invokes the real apt-get with its own environment after validation.
+        config = folder / 'apt.conf'
+        block = json.dumps(str(tools / 'apt-block'))
+        atomic_file(config, f'APT::Update::Pre-Invoke {{ {block}; }};\nDPkg::Pre-Invoke {{ {block}; }};\n', 0o600)
         env = {**ENV, 'PATH': str(tools), 'DG_ALLOWED': json.dumps(sorted(allowed)),
                'DG_ACTION': action, 'DG_HELPER': str(Path(__file__).resolve()), 'DG_WGET_CONFIG': str(folder / 'wgetrc') if token else '',
                'DG_FAILURE_FILE': str(folder / 'failed'), 'DG_CONTROL': f'/proc/{os.getpid()}/fd/0',
-               'DG_APT_HOOK': str(tools / 'apt-hook')}
+               'DG_APT_HOOK': str(tools / 'apt-hook'), 'APT_CONFIG': str(config)}
         if action in {'update', 'catalogue', 'show'}:
             env['DEBGET_CACHE_RTN'] = '0' if action in {'update', 'catalogue'} else '60'
         if action == 'reinstall' and state.get(names[0]) in {'github', 'gitlab', 'website'}:
@@ -463,6 +460,8 @@ def main():
             return 0
         if sys.argv[1] in {'apt-get', 'apt'}:
             return apt(sys.argv[2:])
+        if sys.argv[1] == 'apt-block':
+            raise DebGetError('Direct APT transactions must go through the deb-get transaction guard.')
         if sys.argv[1] == 'wget':
             return wget(sys.argv[2:])
         if sys.argv[1] == 'apt-hook':
@@ -496,12 +495,12 @@ if __name__ == '__main__':
         sys.exit(main())
     except (DebGetError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         emit('error', message=str(error))
-        if len(sys.argv) > 1 and sys.argv[1] in {'apt-get', 'apt', 'aptitude'}:
+        if len(sys.argv) > 1 and sys.argv[1] in {'apt-get', 'apt', 'aptitude', 'apt-block'}:
             failure = os.environ.get('DG_FAILURE_FILE')
             if failure:
                 Path(failure).touch()
             if os.environ.get('DG_ACTION') in {'remove', 'purge'}:
-                # Upstream 0.4.7 drops the registry entry even on APT failure.
+                # Some native releases drop the registry entry even on APT failure.
                 # Stop the waiting script before it reaches remove_installed.
                 pid = os.environ.get('DG_NATIVE_PID')
                 if pid and pid.isdecimal():

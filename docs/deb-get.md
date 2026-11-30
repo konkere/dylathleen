@@ -1,16 +1,16 @@
 # deb-get
 
-Dylath-Leen uses the package-provided `/usr/bin/deb-get`. Privileged operations are available with the audited version **0.4.7**. The application can read the local catalogue and existing registrations with another version, but privileged commands will report that the version needs verification. Install deb-get separately and open Dylath-Leen as a regular user. If you use a saved list of enabled managers, enable **deb-get** under Settings → Types.
+Dylath-Leen uses the package-provided `/usr/bin/deb-get`. The service checks the executable's ownership and permissions and validates APT operations as they are requested. Updating deb-get does not require updating Dylath-Leen. Install deb-get separately and open Dylath-Leen as a regular user. If you use a saved list of enabled managers, enable **deb-get** under Settings → Types.
 
 ## Catalogue and updates
 
 - Open **Actions → Browse the deb-get catalogue** for the local catalogue, or search for `deb-get` from the main window to use the standard table, filters and sorting. **Refresh deb-get catalogue** populates the catalogue on a new installation. The catalogue reads the manifest and static recipe fields locally. Fields calculated by Bash can be resolved on demand from the row menu. The installed list joins deb-get's `/etc/deb-get/installed` with dpkg status for those registered names.
-- Refresh the main installed list to check registered packages. The background worker evaluates a private recipe snapshot as an unprivileged account and retains stale results when sources fail. The optional **Check deb-get updates** action runs the authorized native update. [System service](system-service.md)
+- Refresh the main installed list to check registered packages. The system service runs background checks without a Polkit prompt. Its unprivileged worker evaluates a private recipe snapshot and retains stale results when sources fail. The optional **Check deb-get updates** action runs the authorized native update. [System service](system-service.md)
 - APT and PPA rows display their candidate from **local APT indexes**, which can be outdated. A row's **Upgrade this APT/PPA application** action can refresh its own repository before a targeted upgrade. **Upgrade all deb-get applications** uses `deb-get upgrade --dg-only`, with existing APT indexes and the native release cache. Check updates before using this action.
 - Review the resolver plan before confirming each APT transaction. Dylath-Leen strips automatic removal and blocks removals outside the selected package. For both remove and purge, deb-get updates its registry after the authorized transaction. Use **Purge** while the package is still registered if you also want to remove its package configuration. Interactive licence questions from deb-get use a GUI confirmation. APT/debconf run noninteractively and apply the existing configuration when dpkg would otherwise ask how to handle a modified file.
 - **View last deb-get log** opens the last operation saved to the Dylath-Leen cache. Commands already running in APT finish before cancellation can take effect.
 
-The privileged helper uses the package-provided executable directly. Your PATH wrapper is never invoked or edited. The native update has `DISABLE_APT=y` and `DEBGET_CACHE_RTN=0`, and the native bulk upgrade gets one `--dg-only` flag. An APT guard exists only in the helper's child processes. The guard rejects system-wide APT updates and upgrades from the supported native commands and strips automatic removal. APT can still resolve dependencies of selected applications. A second check in APT's pre-dpkg hook rejects unexpected removals if the plan changes.
+The privileged helper uses the package-provided executable directly. Your PATH wrapper is never invoked or edited. The native update has `DISABLE_APT=y` and `DEBGET_CACHE_RTN=0`, and the native bulk upgrade gets one `--dg-only` flag. An APT guard exists only in the helper's child processes. The guard rejects system-wide APT updates and upgrades from the supported native commands and strips automatic removal. An APT configuration inherited by the native command blocks direct APT updates and commits that bypass the guard. APT can still resolve dependencies of selected applications. A second check in APT's pre-dpkg hook rejects unexpected removals if the plan changes.
 
 The optional GitHub token comes from `DEBGET_TOKEN` or the original user's `~/.config/deb-get/github-token`. The file must be a regular file owned by that user and private to them. The helper supplies the token to the GitHub API via a temporary private wget configuration.
 
@@ -26,11 +26,12 @@ GitLab generation supports release links with HTTPS DEB URLs. The native GitLab 
 
 ## Manual verification
 
-Use a disposable machine or a test account with deb-get 0.4.7.
+Use a disposable machine with deb-get installed.
 
 - Start Dylath-Leen after upgrading from 0.4.0 and verify the saved theme, locale, filters and manager settings. Open the application once without deb-get to verify graceful absence.
 - Compare the GUI's installed entries with `deb-get list --include-unsupported --installed`. Browse the catalogue and filter by source. Check a direct DEB and an APT/PPA entry for distinct version labels.
 - Review and cancel one APT plan. Install and reinstall a test app, then try removal and purge on two disposable packages. Confirm that unrelated automatically installed packages remain.
+- Refresh the installed list as a regular user and verify that GitHub and direct-download updates appear without a Polkit prompt. Upgrade deb-get and then upgrade another registered package through Dylath-Leen. Check the plan for both transactions.
 - Check updates, then try a selected update and a bulk update. Verify that an unavailable API or an APT lock is reported and review the operation log.
 - Import a recipe, verify the red warning, run Bash syntax checking and save it. Edit and restore a saved revision. Compare a local override with an official recipe and switch only after inspecting the diff.
 - Generate Dylath-Leen's universal recipe and TurboJedi's platform-specific recipe. Check a GitLab project with DEB release links. Save a recipe and resolve it separately before installing.

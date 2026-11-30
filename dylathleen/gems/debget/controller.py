@@ -84,8 +84,6 @@ class DebGetManager(SoftwareManager, SettingsController):
         if time.monotonic() - self.version_at > 60 or self.version is None:
             try:
                 self.version = client.native_version()
-                if self.version != '0.4.7':
-                    self.warning = self.i18n['debget.unsupported_version'].format(self.version)
             except FAILURES as error:
                 self.logger.warning('deb-get: %s', error)
             finally:
@@ -122,7 +120,7 @@ class DebGetManager(SoftwareManager, SettingsController):
                 result.append(DebGetApplication(name, recipe, status, registry.get(name), available, self.actions, compatible))
         for app in result:
             if app.installed and (self.inventory_warning or 'debget:' + app.deb_name in self.stale):
-                app.description = (app.description or '') + ' · ' + self.i18n['debget.stale']
+                app.description = ' · '.join(filter(None, (app.description, self.i18n['debget.stale'])))
         installed = [app for app in result if app.installed] if read_launch else []
         if installed:
             desktops = DesktopCatalogue()

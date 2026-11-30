@@ -90,6 +90,5 @@ debget.external=External catalogues
 debget.catalogue_help=Search the cached catalogue. Use the main search with deb-get to open the full list.
 debget.no_matches=No recipes match the filter.
 debget.all_catalogues=All catalogues
-debget.unsupported_version=Installed deb-get {}. Privileged operations require the audited version 0.4.7.
 debget.recipe.resolve=Resolve a local recipe with deb-get
 debget.stale=Last known data
