@@ -4,6 +4,9 @@
 - Register matching unmanaged bin executables and ask before replacing a different file.
 - Configure periodic package checks from General settings. The default interval is 60 minutes. Remove the AppImage catalogue interval control and the delay between manual deb-get checks.
 - Change the AppImage installation directory and move managed installations with their metadata, launchers, command links, and update preferences.
+- Fit the initial settings width to its forms, including space for a vertical scrollbar.
+- Queue system refreshes while a package operation is running and wait for native deb-get cache workers before removing their temporary tools.
+- Explain why an AppImage destination is refused, including its current mode when group or other write permissions are set.
 
 # Dylath-Leen 0.7.0 — 2026-12-01
 

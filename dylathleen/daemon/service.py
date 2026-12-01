@@ -47,6 +47,7 @@ class Backend(dbus.service.Object):
         self.jobs = OrderedDict()
         self.sequence = 0
         self.want_online = False
+        self.queued_refresh = None
         GLib.timeout_add_seconds(10, self.idle)
 
     def idle(self):
@@ -54,16 +55,18 @@ class Backend(dbus.service.Object):
             self.loop.quit()
         return True
 
+    def reserve_job(self, label, status):
+        self.sequence += 1
+        self.jobs[self.sequence] = (label, status, '')
+        if len(self.jobs) > 32:
+            self.jobs.popitem(last=False)
+        return self.sequence
+
     def start(self, label, function):
         if self.active:
             raise ValueError('Another system operation is running')
-        self.sequence += 1
-        job = self.sequence
+        job = self.reserve_job(label, 'running')
         self.active = job
-        self.jobs[job] = (label, 'running', '')
-        if len(self.jobs) > 32:
-            self.jobs.popitem(last=False)
-
         self.run_job(job, label, function)
         return job
 
@@ -87,6 +90,13 @@ class Backend(dbus.service.Object):
         self.active = None
         self.want_online = False
         self.last = time.monotonic()
+        if self.queued_refresh is not None:
+            refresh, self.want_online = self.queued_refresh
+            self.queued_refresh = None
+            self.did_online = False
+            self.active = refresh
+            self.jobs[refresh] = ('refresh', 'running', '')
+            self.run_job(refresh, 'refresh', self.refresh_inventory)
         return False
 
     def authorize(self, sender, success, failure, begin):
@@ -137,10 +147,19 @@ class Backend(dbus.service.Object):
 
     @method(NAME, in_signature='b', out_signature='u')
     def Refresh(self, online, message=None):
-        if self.active and self.jobs[self.active][0] == 'refresh':
-            self.want_online |= bool(online)
-            return self.active
-        self.want_online = bool(online)
+        online = bool(online)
+        if self.active:
+            if self.jobs[self.active][0] == 'refresh':
+                self.want_online |= online
+                return self.active
+            if self.queued_refresh is None:
+                job = self.reserve_job('refresh', 'queued')
+                self.queued_refresh = (job, online)
+            else:
+                job, requested_online = self.queued_refresh
+                self.queued_refresh = (job, requested_online or online)
+            return job
+        self.want_online = online
         self.did_online = False
         return self.start('refresh', self.refresh_inventory)
 

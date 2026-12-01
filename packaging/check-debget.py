@@ -154,6 +154,29 @@ def test_direct_package(directory):
     print('Native catalogue install, update, reinstall and version resolution verified with upstream archive modes.')
 
 
+def test_supported_cache(user=False):
+    """The genuine updater forks a slow cache job after refreshing the catalogue."""
+    name = 'dylath-test-supported-cache'
+    recipe = RECIPES / name
+    cache = Path('/var/cache/deb-get')
+    lists = (cache / 'supported.list', cache / 'supported_apps.list')
+    recipe.write_text(FIXTURE + 'if [[ "$ACTION" == list ]]; then sleep 2; fi\n')
+    try:
+        for path in lists:
+            path.unlink(missing_ok=True)
+        for action in ('catalogue', 'update'):
+            code, output = invoke(action, user=user)
+            assert code == 0 and 'Updating cache of supported apps in the background' in output, output
+            assert 'command not found' not in output and 'No such file or directory' not in output, output
+            for path in lists:
+                assert path.is_file() and name in path.read_text(), (path, output)
+                assert not path.with_suffix('.list.tmp').exists()
+                path.unlink()
+    finally:
+        recipe.unlink()
+    print('Native catalogue and update waited for both supported-app cache lists.')
+
+
 FIRST_LINE = 'dylath-test-remove 1 direct'
 SECOND_LINE = 'dylath-test-purge 1 direct'
 
@@ -163,3 +186,4 @@ if __name__ == '__main__':
     with TemporaryDirectory() as directory:
         test_removal(Path(directory))
         test_direct_package(Path(directory))
+        test_supported_cache(user=True)

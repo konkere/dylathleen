@@ -133,6 +133,29 @@ class TimerTest(unittest.TestCase):
 
 
 class OperationTest(unittest.TestCase):
+    def test_refresh_queues_behind_a_failed_mutation_and_coalesces_online_request(self):
+        backend = Backend.__new__(Backend)
+        backend.active = backend.sequence = 1
+        backend.jobs = {1: ('deb-get', 'running', '')}
+        backend.want_online = False
+        backend.queued_refresh = None
+        backend.run_job = Mock()
+        message = Mock(get_signature=lambda: 'b')
+
+        self.assertEqual(backend.Refresh(False, message=message), 2)
+        self.assertEqual(backend.Refresh(True, message=message), 2)
+        self.assertEqual(backend.jobs[2], ('refresh', 'queued', ''))
+        self.assertEqual(backend.active, 1)
+        backend.run_job.assert_not_called()
+
+        backend.finish(1, 'deb-get', 'failed', 'test failure')
+        self.assertEqual(backend.jobs[1], ('deb-get', 'failed', 'test failure'))
+        self.assertEqual(backend.jobs[2], ('refresh', 'running', ''))
+        self.assertEqual(backend.active, 2)
+        self.assertTrue(backend.want_online)
+        self.assertIsNone(backend.queued_refresh)
+        backend.run_job.assert_called_once_with(2, 'refresh', backend.refresh_inventory)
+
     def test_overlapping_check_and_transaction(self):
         backend = Backend.__new__(Backend)
         backend.active = 1

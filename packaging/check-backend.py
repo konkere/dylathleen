@@ -79,16 +79,15 @@ def concurrent_operations():
     job, descriptor = api.Recipe('backups', 'fixture', '', '', '', signature='sssss')
     with socket.socket(fileno=descriptor.take()) as peer:
         assert api.GetOperation(job, signature='u')[1] == 'running'
-        try:
-            api.Refresh(False, signature='b')
-        except dbus.DBusException as error:
-            assert 'Another system operation is running' in str(error)
-        else:
-            raise AssertionError('Refresh overlapped an active transaction')
+        queued = api.Refresh(False, signature='b')
+        assert queued != job and api.GetOperation(queued, signature='u')[1] == 'queued'
+        assert api.Refresh(True, signature='b') == queued
+        assert api.GetOperation(job, signature='u')[1] == 'running'
         peer.sendall(b'\n')
         with peer.makefile('r') as result:
             assert any('backups' in line for line in result)
     client.wait(api, job)
+    client.wait(api, queued)
 
 
 def main():
@@ -110,6 +109,7 @@ def main():
         with TemporaryDirectory() as folder:
             fixtures.test_removal(Path(folder))
             fixtures.test_direct_package(Path(folder))
+            fixtures.test_supported_cache(user=True)
         subprocess.run(['runuser', '-u', 'tester', '--', sys.executable, __file__, 'bin'], check=True)
     finally:
         policy.unlink()

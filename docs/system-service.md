@@ -30,12 +30,14 @@ The system bus name and interface are `ru.konkere.DylathLeen1`, with object path
 | Method | Access and behavior |
 | --- | --- |
 | GetInventory | Public bin fields, installed deb-get versions, update candidates and stale keys |
-| Refresh | Local inventory, with an optional unprivileged network check. Concurrent refreshes share a job |
+| Refresh | Local inventory, with an optional unprivileged network check. Requests share a refresh job, which can wait for an active transaction |
 | GetOperation | Operation kind, status and a public diagnostic for a returned operation number |
 | Bin | Polkit-protected install, update, pin, unpin, remove or directory migration |
 | DebGet | Polkit-protected native package or catalogue operation with a validated package list |
 | Recipe | Polkit-protected local recipe editing, history and restore |
 | ConfigureTimer | Polkit-protected interval change or disable |
+
+The timer service submits an online refresh. If a transaction is running, the daemon queues one refresh and starts it when the transaction finishes. Requests share the job number and any online request enables network checks for that job. The timer service reports that the request was accepted. Read `GetOperation` for the final outcome.
 
 The service validates the bus-assigned unique sender name with Polkit. It serializes system jobs, retains 32 recent operation states in memory, and exits after about a minute without work. A private Unix socket carries the deb-get token, progress, APT plan and responses. Closing the window after confirming a plan leaves the service in charge of the approved transaction. Further prompts require a connected client and expire after three minutes.
 

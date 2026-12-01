@@ -179,6 +179,7 @@ def upgrade_debget(fixtures, previous, candidate):
     (fixtures.DOWNLOADED / 'fixture').write_text(fixtures.FIXTURE)
     subprocess.run(['dpkg', '-i', previous], check=True)
     assert fixtures.version('deb-get') == '0.4.7-1'
+    fixtures.test_supported_cache()
     with TemporaryDirectory() as root:
         folder = Path(root)
         tool = 'dylath-test-after-upgrade'
@@ -237,6 +238,7 @@ def upgrade_debget(fixtures, previous, candidate):
             plans.clear()
             operation('upgrade-one', tool, lambda plan: plans.append(plan) or True)
             assert plans and tool in plans[0] and fixtures.version(tool) == '2.0', plans
+            fixtures.test_supported_cache()
             cached_upgrades(fixtures, folder, f'http://127.0.0.1:{server.server_port}', public_updates)
             print('Public checks on both upstream versions, deb-get self-upgrade and a subsequent guarded upgrade verified.')
         finally:
@@ -308,6 +310,27 @@ def check_lifecycle(candidate, settings, before):
     subprocess.run(['systemctl', 'is-enabled', '--quiet', timer], check=True)
     data, warning = refresh(False)
     assert not warning and 'debget' in data
+
+
+def check_timer_while_busy():
+    api = interface()
+    before = backend.load().get('checked', 0)
+    active, descriptor = api.Recipe('backups', 'fixture', '', '', '', signature='sssss')
+    with socket.socket(fileno=descriptor.take()) as peer:
+        service = 'dylathleen-refresh.service'
+        subprocess.run(['systemctl', 'start', service], check=True)
+        result = subprocess.check_output(['systemctl', 'show', '-p', 'Result', '--value', service], text=True)
+        assert result.strip() == 'success', result
+        queued = api.Refresh(False, signature='b')
+        assert queued != active and api.GetOperation(queued, signature='u')[1] == 'queued'
+        assert api.GetOperation(active, signature='u')[1] == 'running'
+        peer.sendall(b'\n')
+        with peer.makefile('r') as result:
+            assert any('backups' in line for line in result)
+    wait(api, active)
+    wait(api, queued)
+    assert backend.load().get('checked', 0) > before
+    print('The systemd refresh service queued an online check while the daemon was busy.')
 
 
 def main(previous, candidate, previous_debget, candidate_debget):
@@ -390,6 +413,7 @@ fi'''))
         enabled = subprocess.run(['systemctl', 'is-active', '--quiet', 'dylathleen-refresh.timer']).returncode == 0
         assert enabled == bool(minutes)
     check_lifecycle(candidate, settings, before)
+    check_timer_while_busy()
     print('Package purge/reinstall and idle exit verified.')
     print('Upgrade, detached version-changing self-upgrade, isolated native check, stale cache, CLI changes and timer verified.')
 

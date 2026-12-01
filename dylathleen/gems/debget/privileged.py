@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """The installed, root-owned boundary for deb-get and its APT subprocesses."""
+import ctypes
 import fcntl
 import grp
 import hashlib
@@ -500,6 +501,25 @@ def has_recipe(name, include_disabled=False):
     return False
 
 
+def adopt_orphaned_children():
+    # The helper is a dedicated process. Keep native children that outlive
+    # their Bash parent waitable until they have finished using the guards.
+    libc = ctypes.CDLL(None, use_errno=True)
+    pr_set_child_subreaper = 36
+    if libc.prctl(pr_set_child_subreaper, 1, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def wait_for_native_children(group, code):
+    while True:
+        try:
+            _, status = os.waitpid(-group, 0)
+        except ChildProcessError:
+            return code
+        code = code or os.waitstatus_to_exitcode(status)
+
+
 def run_native(args, env):
     launcher = 'export DG_NATIVE_PID=$$; exec "$@"'
     with subprocess.Popen(['/bin/bash', '-c', launcher, 'deb-get', NATIVE, *args],
@@ -512,7 +532,8 @@ def run_native(args, env):
 
         previous = signal.signal(signal.SIGTERM, forward)
         try:
-            return proc.wait()
+            code = proc.wait()
+            return wait_for_native_children(proc.pid, code)
         finally:
             signal.signal(signal.SIGTERM, previous)
 
@@ -548,6 +569,7 @@ def main():
         except BlockingIOError as error:
             raise DebGetError('Another Dylath-Leen deb-get operation is running.') from error
         if request['operation'] == 'native':
+            adopt_orphaned_children()
             return native_request(request)
         if request['operation'] == 'backups':
             backup_list(request)
