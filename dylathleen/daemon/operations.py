@@ -106,6 +106,11 @@ def bin_change(action, key, expected, entry, folder, artifact=None):
     if action == 'migrate':
         registry.transact(path, {'operation': 'migrate', 'directory': folder}, system=True)
         return
+    replace_hash = None
+    if action == 'replace':
+        if set(expected) != {'hash'} or not re.fullmatch('[0-9a-f]{64}', expected['hash']):
+            raise ValueError('Invalid confirmation for unmanaged bin destination')
+        replace_hash, expected, action = expected['hash'], {}, 'install'
     if action not in ('install', 'update', 'remove', 'pin', 'unpin'):
         raise ValueError('Invalid bin operation')
     target = registry.expanded_path(key) if key in current['bins'] else registry.absolute_path(key)
@@ -132,4 +137,4 @@ def bin_change(action, key, expected, entry, folder, artifact=None):
     else:
         replacement = {**raw, 'pinned': action == 'pin'}
     registry.transact(path, {'operation': 'entry', 'key': key, 'directory': folder, 'expected': raw,
-                             'entry': replacement}, artifact, system=True)
+                             'entry': replacement, 'replace_hash': replace_hash}, artifact, system=True)

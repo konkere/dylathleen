@@ -24,6 +24,7 @@ from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.bin.client import BinCommand, BinRegistry, ChoiceRequired
 from dylathleen.gems.bin.model import ICON, BinApplication
 from dylathleen.gems.bin.registry import BinError, absolute_path, write_json
+from dylathleen.gems.bin.registry import expanded_path, unmanaged_digest
 from dylathleen.gems.bin.releases import Repository, same_variant
 
 FAILURES = (BinError, OSError, ValueError, KeyError, EOFError, requests.RequestException, subprocess.SubprocessError,
@@ -303,10 +304,10 @@ class BinManager(SoftwareManager, SettingsController):
             value = str(Path.home() / value[1:].lstrip('/'))
         return absolute_path(value)
 
-    def _save(self, scope, key, expected, entry, watcher, artifact=None, password=None):
+    def _save(self, scope, key, expected, entry, watcher, artifact=None, password=None, replace_hash=None):
         def save(password):
             return self.registries[scope == 'system'].save(
-                key, expected, entry, self._directory(self._directories()[scope]), artifact, password)
+                key, expected, entry, self._directory(self._directories()[scope]), artifact, password, replace_hash=replace_hash)
 
         with self.lock:
             if scope == 'system':
@@ -344,7 +345,19 @@ class BinManager(SoftwareManager, SettingsController):
                 entry = self._install_release(command, repo, tag.get_selected(), watcher)
                 if entry.get('version') != tag.get_selected().version:
                     raise BinError(self.i18n['bin.release_changed'])
-                self._save(scope.get_selected(), key, None, entry, watcher, command.target, root_password)
+                selected_scope = scope.get_selected()
+                registry = self.registries[selected_scope == 'system'].read()['bins']
+                if any(expanded_path(path) == Path(key) for path in registry):
+                    raise BinError(self.i18n['bin.registered'].format(key))
+                checksum = unmanaged_digest(Path(key), system=selected_scope == 'system')
+                replace_hash = None
+                if checksum and checksum != entry['hash']:
+                    if not watcher.request_confirmation(self.i18n['bin.title'],
+                                                        self.i18n['bin.replace_unregistered'].format(escape(key)),
+                                                        window_cancel=True):
+                        raise Cancelled()
+                    replace_hash = checksum
+                self._save(selected_scope, key, None, entry, watcher, command.target, root_password, replace_hash)
             return True
         except Cancelled:
             return False

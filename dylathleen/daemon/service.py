@@ -198,8 +198,8 @@ class Backend(dbus.service.Object):
 
     @method(NAME, in_signature='ssa{ss}a{ss}sah', out_signature='u', **mutation)
     def Bin(self, action, key, expected, entry, directory, files, sender, success, failure, message=None):
-        if (action not in ('install', 'update', 'pin', 'unpin', 'remove', 'migrate')
-                or len(files) != int(action in ('install', 'update')) or max(len(key), len(directory)) > 4096
+        if (action not in ('install', 'replace', 'update', 'pin', 'unpin', 'remove', 'migrate')
+                or len(files) != int(action in ('install', 'replace', 'update')) or max(len(key), len(directory)) > 4096
                 or any(k not in inventory.FIELDS or len(v) > 4096 for d in (entry, expected) for k, v in d.items())):
             raise ValueError('Invalid bin arguments')
         def unpack(fields):

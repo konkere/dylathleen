@@ -32,3 +32,6 @@ bin.info.asset=Release file
 bin.info.member=File inside archive
 bin.info.update_error=Update check error
 bin.info.binary_path=Executable path
+
+bin.registered=A binary is already registered at {}.
+bin.replace_unregistered=An unregistered binary at <b>{}</b> differs from the selected release. Replace it?

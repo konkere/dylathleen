@@ -32,3 +32,6 @@ bin.info.asset=Файл релиза
 bin.info.member=Файл внутри архива
 bin.info.update_error=Ошибка проверки обновлений
 bin.info.binary_path=Путь к исполняемому файлу
+
+bin.registered=Бинарник по пути {} уже зарегистрирован.
+bin.replace_unregistered=Незарегистрированный бинарник <b>{}</b> отличается от выбранной версии. Заменить его?

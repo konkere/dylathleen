@@ -64,6 +64,8 @@ def change_bin(request, artifact):
     entry = request.get('entry')
     if artifact:
         action = 'update' if request['expected'] else 'install'
+        if request.get('replace_hash'):
+            action = 'replace'
         with artifact.open('rb') as source, os.fdopen(os.memfd_create('bin', os.MFD_ALLOW_SEALING), 'w+b') as staged:
             shutil.copyfileobj(source, staged)
             staged.flush()
@@ -76,7 +78,7 @@ def change_bin(request, artifact):
         action = 'remove'
     else:
         action = 'pin' if entry.get('pinned') else 'unpin'
-    job = _authorized_call(api.Bin, action, request.get('key', ''), fields(request.get('expected')), fields(entry),
+    job = _authorized_call(api.Bin, action, request.get('key', ''), fields(request.get('expected') or ({'hash': request['replace_hash']} if action == 'replace' else None)), fields(entry),
                            request['directory'], files, signature='ssa{ss}a{ss}sah', timeout=125)
     wait(api, job)
     return {'bins': load().get('bins', {})}

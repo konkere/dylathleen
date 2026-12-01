@@ -133,9 +133,9 @@ class BinRegistry:
     def read(self, password=None):
         return self._call({'operation': 'read'}, password=password)
 
-    def save(self, key, expected, entry, directory, artifact=None, password=None):
+    def save(self, key, expected, entry, directory, artifact=None, password=None, replace_hash=None):
         return self._call({'operation': 'entry', 'key': key, 'expected': expected, 'entry': entry,
-                           'directory': str(directory), 'artifact': artifact is not None,
+                           'directory': str(directory), 'artifact': artifact is not None, 'replace_hash': replace_hash,
                            'mode': stat.S_IMODE(artifact.stat().st_mode) if artifact is not None else None},
                           artifact, password)
 

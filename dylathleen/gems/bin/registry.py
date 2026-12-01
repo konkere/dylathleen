@@ -92,6 +92,30 @@ def digest(stream):
     return checksum.hexdigest()
 
 
+def unmanaged_digest(path, system=False):
+    """Inspect an existing file without following links or opening special files."""
+    try:
+        directory(path.parent, system=system)
+    except FileNotFoundError:
+        return None
+    info = regular_file(path, system)
+    if info is None:
+        return None
+    if info.st_uid != (0 if system else os.geteuid()) or info.st_mode & 0o022:
+        raise BinError(f'Unsafe file: {path}')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    def identity(state):
+        return state.st_dev, state.st_ino, state.st_mode, state.st_size, state.st_mtime_ns, state.st_ctime_ns
+
+    with os.fdopen(fd, 'rb') as stream:
+        if identity(os.fstat(fd)) != identity(info):
+            raise BinError(f'Destination changed during the operation: {path}')
+        checksum = digest(stream)
+        if identity(path.lstat()) != identity(info):
+            raise BinError(f'Destination changed during the operation: {path}')
+        return checksum
+
+
 def check_registered_file(path, entry, system):
     info = regular_file(path, system)
     if info and entry.get('hash'):
@@ -188,7 +212,20 @@ def save_entry(path, previous, request, artifact, system):
                 info = None
             else:
                 info = check_registered_file(target, expected or {}, system)
-            if not expected and info:
+            approved = request.get('replace_hash')
+            if expected is None and artifact is not None:
+                current_hash = unmanaged_digest(target, system)
+                if (info is None) != (current_hash is None) or (approved and current_hash != approved):
+                    raise BinError(f'Destination changed during the operation: {target}')
+                if info and current_hash == entry['hash'] and info.st_mode & 0o100:
+                    if digest(artifact) != entry['hash']:
+                        raise BinError(f'Binary checksum mismatch: {target}')
+                    check_registry_unchanged(path, previous)
+                    write_json(path, updated)
+                    return updated
+                if info and current_hash != entry['hash'] and not approved:
+                    raise BinError(f'Destination already exists: {target}')
+            elif expected is None and info:
                 raise BinError(f'Destination already exists: {target}')
             if info:
                 backup_file(target, cleanup, rollback)

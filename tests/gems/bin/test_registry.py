@@ -93,6 +93,38 @@ class RegistryTest(unittest.TestCase):
         self.assertTrue(os.access(target, os.X_OK))
         self.assertEqual(self.unrelated.stat().st_mode & 0o777, 0o600)
 
+    def test_adopts_matching_unregistered_binary_without_replacing_it(self):
+        target = self.unrelated
+        target.write_bytes(self.source.read_bytes())
+        target.chmod(0o751)
+        inode = target.stat().st_ino
+        request = {'operation': 'entry', 'key': str(target), 'expected': None,
+                   'entry': make_entry(target), 'directory': str(target.parent), 'mode': 0o755}
+        result = registry.transact(self.config, request, io.BytesIO(target.read_bytes()))
+        self.assertIn(str(target), result['bins'])
+        self.assertEqual(inode, target.stat().st_ino)
+        self.assertEqual(0o751, target.stat().st_mode & 0o777)
+
+    def test_unregistered_replacement_requires_current_digest_and_rolls_back(self):
+        target = self.unrelated
+        target.write_bytes(b'local binary')
+        request = {'operation': 'entry', 'key': str(target), 'expected': None,
+                   'entry': make_entry(target), 'directory': str(target.parent), 'mode': 0o755}
+        with self.assertRaisesRegex(registry.BinError, 'already exists'):
+            registry.transact(self.config, request, io.BytesIO(self.source.read_bytes()))
+        request['replace_hash'] = registry.unmanaged_digest(target)
+        target.write_bytes(b'changed binary')
+        with self.assertRaisesRegex(registry.BinError, 'Destination changed'):
+            registry.transact(self.config, request, io.BytesIO(self.source.read_bytes()))
+        request['replace_hash'] = registry.unmanaged_digest(target)
+        with patch.object(registry, 'write_json', side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                registry.transact(self.config, request, io.BytesIO(self.source.read_bytes()))
+        self.assertEqual(b'changed binary', target.read_bytes())
+        self.assertEqual(self.previous, registry.read_registry(self.config))
+        registry.transact(self.config, request, io.BytesIO(self.source.read_bytes()))
+        self.assertEqual(self.source.read_bytes(), target.read_bytes())
+
     def test_failed_update_keeps_old_executable(self):
         entry = make_entry(self.source, b'new binary')
         request = {'operation': 'entry', 'key': str(self.source), 'expected': self.entry, 'entry': entry,
