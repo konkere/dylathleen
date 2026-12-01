@@ -13,7 +13,7 @@ from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.qt import dialog
 from dylathleen.view.qt.components import to_widget, new_spacer
 from dylathleen.view.qt.dialog import ConfirmationDialog
-from dylathleen.view.qt.qt_utils import centralize
+from dylathleen.view.qt.qt_utils import centralize, dialog_work_area
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.thread import AsyncAction
 from dylathleen.view.util import util
@@ -62,6 +62,7 @@ class SettingsWindow(QWidget):
         self.thread_save_settings.finished.connect(self._settings_saved)
         self.thread_save_settings.signal_root_password.connect(self._ask_root_password)
         self.saving = False
+        self._initial_width_pending = True
 
         self.tab_group = to_widget(settings.component, i18n)
         self.tab_group.setObjectName('settings')
@@ -99,8 +100,26 @@ class SettingsWindow(QWidget):
 
     def showEvent(self, event: Optional[QShowEvent]):
         super(SettingsWindow, self).showEvent(event)
-        self.setMinimumWidth(int(self.sizeHint().width()))
+        if self._initial_width_pending:
+            self._initial_width_pending = False
+            self._fit_initial_width()
         centralize(self)
+
+    def _fit_initial_width(self):
+        pages = [self.tab_group.widget(index) for index in range(self.tab_group.count())]
+        for page in pages:
+            page.widget().ensurePolished()
+        # Qt caps the scroll area size hint before the window sees it.
+        # Measure the actual forms and leave space for a vertical scrollbar.
+        viewport_width = max(page.widget().sizeHint().expandedTo(page.widget().minimumSizeHint()).width()
+                             + 2 * page.frameWidth() + page.verticalScrollBar().sizeHint().width()
+                             for page in pages)
+        scroll_hint = max(page.sizeHint().width() for page in pages)
+        available = dialog_work_area(self).width()
+        hint = self.sizeHint().width()
+        self.setMinimumWidth(min(hint, available))
+        width = min(max(self.width(), hint + max(0, viewport_width - scroll_hint)), available)
+        self.resize(width, self.height())
 
     def closeEvent(self, event):
         if self.saving:
