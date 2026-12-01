@@ -139,6 +139,23 @@ class ReplacementTest(TestCase):
         self.assertFalse(self.desktop.exists())
         self.assertFalse(self.link.is_symlink())
 
+    def test_unsafe_destination_permissions_are_reported_in_russian_without_chmod(self):
+        from dylathleen.view.util.translation import get_locale_keys
+
+        view = self._move_settings()
+        locale_dir = str(Path(controller.get_icon_path()).parents[1] / 'locale')
+        self.manager.i18n.update(get_locale_keys('ru', locale_dir)[1])
+        self.target.mkdir()
+        self.target.chmod(0o775)
+        success, errors = view.save(self.watcher)
+        self.assertFalse(success)
+        self.assertIn('права 0775', errors[0])
+        self.assertIn('группе или другим пользователям', errors[0])
+        self.assertIn(str(self.target), errors[0])
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o775)
+        self.assertTrue(self.image.exists())
+        self.assertEqual(self.image, self.link.resolve(strict=True))
+
     def test_move_with_conflict_or_failed_config_preserves_all_original_paths(self):
         view = self._move_settings()
         content = self.desktop.read_text()

@@ -1023,8 +1023,10 @@ class AppImageManager(SoftwareManager, SettingsController):
                 if target == source.resolve():
                     return True, None
                 protected = (DESKTOP_ENTRIES_DIR, SYMLINKS_DIR, Path(self.configman.file_path).parent, APPIMAGE_CACHE_DIR)
-                if any(target.is_relative_to(Path(path).resolve()) for path in protected):
-                    raise ValueError(f'Unsafe AppImage destination: {target}')
+                for path in protected:
+                    folder = Path(path).resolve()
+                    if target.is_relative_to(folder):
+                        raise installation.DestinationError('protected', target, protected=folder)
                 with replacement.installation_lock(source, DESKTOP_ENTRIES_DIR):
                     installation.recover(journal, source)
                     entries, changes = self._move_plan(source, target)
@@ -1035,6 +1037,8 @@ class AppImageManager(SoftwareManager, SettingsController):
                                       lambda: self.configman.save_config(config),
                                       watcher.should_stop if watcher else lambda: False)
             return True, None
+        except installation.DestinationError as error:
+            return False, [escape(self.i18n[error.key].format(**error.details))]
         except (OSError, ValueError, RuntimeError, SourceError, TypeError, AttributeError) as error:
             return False, [escape(str(error))]
 

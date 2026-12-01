@@ -17,11 +17,26 @@ from dylathleen.gems.appimage.sources import write_json
 from dylathleen.gems.appimage.util import desktop_exec, desktop_string
 
 
+class DestinationError(ValueError):
+    def __init__(self, reason, path, **details):
+        super().__init__(str(path))
+        self.key = f'appimage.config.installation_dir.{reason}'
+        self.details = {'path': path, **details}
+
+
 def destination(value):
-    path = Path(value.strip()).expanduser()
+    try:
+        path = Path(value.strip()).expanduser()
+    except RuntimeError as error:
+        raise DestinationError('invalid', value) from error
     if not path.is_absolute() or any(char in str(path) for char in '\x00\n\r=%'):
-        raise ValueError('Enter an absolute AppImage directory without control characters, = or %.')
-    return path.resolve()
+        raise DestinationError('invalid', value)
+    try:
+        return path.resolve()
+    except RuntimeError as error:
+        raise DestinationError('unresolved', path) from error
+    except PermissionError as error:
+        raise DestinationError('access', path) from error
 
 
 @contextmanager
@@ -185,13 +200,23 @@ def _copy_installation(old, staged, final):
 def move(source, target, journal, entries, integration, commit, cancelled):
     """The configured directory is the commit point. Recovery rolls back earlier changes."""
     if target.is_relative_to(source.resolve()) or source.resolve().is_relative_to(target):
-        raise ValueError('The AppImage installation directories must not contain one another.')
-    target.mkdir(mode=0o755, parents=True, exist_ok=True)
-    info = target.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-        raise ValueError(f'Unsafe AppImage destination: {target}')
-    if os.statvfs(target).f_flag & os.ST_NOEXEC:
-        raise ValueError(f'The destination does not allow executable files: {target}')
+        raise DestinationError('overlap', target, source=source)
+    try:
+        try:
+            target.mkdir(mode=0o755, parents=True, exist_ok=True)
+        except (FileExistsError, NotADirectoryError) as error:
+            raise DestinationError('type', target) from error
+        info = target.lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            raise DestinationError('type', target)
+        if info.st_uid != os.geteuid():
+            raise DestinationError('owner', target)
+        if info.st_mode & 0o022:
+            raise DestinationError('mode', target, mode=f'0{stat.S_IMODE(info.st_mode):03o}')
+        if os.statvfs(target).f_flag & os.ST_NOEXEC:
+            raise DestinationError('noexec', target)
+    except PermissionError as error:
+        raise DestinationError('access', target) from error
     for entry in entries:
         final = target / entry['name']
         if os.path.lexists(final):
