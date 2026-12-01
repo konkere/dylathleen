@@ -6,7 +6,7 @@ Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinif
 
 ## Install and run
 
-Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.6.2-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
+Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.0-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
 
 Refresh to list installed software, search by name, or filter the list by package manager. Select updates and review the confirmation before applying them. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
 
@@ -14,11 +14,11 @@ Refresh to list installed software, search by name, or filter the list by packag
 
 Search uses a local SQLite snapshot of [AppImageHub](https://appimage.github.io/). The last good snapshot is searchable offline. Each installed x86-64 AppImage tracks its own publisher, release channel and filename rule independently of the catalogue. GitHub releases are fetched on demand. You can set `DYLATHLEEN_GITHUB_TOKEN` in the launching environment to increase the GitHub API allowance. The token is sent only to `api.github.com`.
 
-Open **Actions → Install AppImage from a source** to enter a GitHub repository or a direct HTTPS URL. Use **Install AppImage file** to install a local copy. GitHub provides release history and downgrade candidates. Direct HTTPS sources can detect changes through a strong ETag or Last-Modified value and can be pinned by SHA-256. For detached OpenPGP verification, provide a trusted keyring and have `gpgv` available.
+If an AppImageHub entry lacks a usable source, its details explain what is missing. Choose **From source…** in the row or **Actions → Install AppImage from a source**, then enter the publisher's GitHub repository or a direct HTTPS URL for the file. Use **Install AppImage file** to install a local copy. GitHub provides release history and downgrade candidates. Direct HTTPS sources can detect changes through a strong ETag or Last-Modified value and can be pinned by SHA-256. For detached OpenPGP verification, provide a trusted keyring and have `gpgv` available.
 
 If a release no longer matches the saved filename rule or matches several files, use **Choose release or build variant** in the application row. Dylath-Leen displays the publisher, version, filename and verified architecture before asking you to confirm. The replacement and new rule are saved together. **Configure AppImage update source** lets you explicitly choose a source or channel. **Upgrade file** remains available for existing installations without a confirmed source. Existing Dylath-Leen installations retain their files and desktop integration during migration.
 
-The tray reports incomplete checks and highlights AppImages that need review. `dylathleen-cli updates --format json --with-status` includes the `incomplete` and `review_required` fields alongside `updates`.
+Open the operation details to follow the download and verification. Rollback confirmation shows the installed and target versions. The tray reports incomplete checks and highlights AppImages that need review. `dylathleen-cli updates --format json --with-status` includes the `incomplete` and `review_required` fields alongside `updates`.
 
 ## System service
 
@@ -40,11 +40,13 @@ The normal update view uses `bin update --dry-run`. Selecting an older release l
 
 Install deb-get separately. Open **Actions → Browse the deb-get catalogue**, or enter `deb-get` in the main search box. The manager supports installation, selective and bulk upgrades, reinstall, remove and purge for deb-get applications. Use **Refresh deb-get catalogue** on a fresh installation. APT/PPA candidates are labelled as local index data, and package transactions present a plan for confirmation. Use **Manage local deb-get recipes** or **Generate a deb-get recipe from releases** to work with local Bash recipes. [Details and manual checks](docs/deb-get.md)
 
-## Launch bin and deb-get applications
+## Launch bin, deb-get and Snap applications
 
-Right-click an installed application or open its row menu and select **Configure launch**. Set the executable and its arguments, then select **Automatic**, **Graphical application**, **Run in a terminal** or **Launch disabled**. Automatic mode follows a suitable desktop file and opens a terminal when it declares `Terminal=true`. Choose a desktop file if several match. Without a suitable desktop file, select a mode yourself.
+Right-click an installed application or open its row menu and select **Configure launch**. Set its arguments and choose **Automatic**, **Graphical application**, **Run in a terminal** or **Launch disabled**. For bin and deb-get, automatic mode follows a suitable desktop file and opens a terminal when it declares `Terminal=true`. Choose a desktop file if several match. If no suitable desktop file is available, select a mode yourself.
 
 The bin dialog starts with the registered executable path. For deb-get, the executable field offers the candidates found among installed files and accepts a custom path. Launch settings are stored per user and survive application updates. Changing a bin installation directory also moves the launch profiles for that scope. Every launch uses your desktop user account, including for system installations.
+
+For Snap, choose an interactive command from the package when several are available. Automatic mode uses the desktop entry or Snap metadata. If the result is inconclusive, choose graphical or terminal mode yourself. Console apps such as `btop` can open in a terminal, and services are omitted from the command list.
 
 The **?** window for installed deb-get applications shows the paths from dpkg, detected executables, the command with arguments and available desktop files. Use the eye icon to expand file lists and the copy buttons to copy paths or the command.
 
