@@ -1,5 +1,3 @@
-appimage.config.database.expiration=Expiración de la base de datos
-appimage.config.database.expiration.tip=Define el período (en minutos) en el que la base de datos será considerada actualizada durante el proceso de inicialización. Use 0 si siempre desea actualizarla.
 appimage.custom_action.install_file=Instalar archivo AppImage
 appimage.custom_action.install_file.desc=Instala un archivo AppImage en el sistema
 appimage.custom_action.install_file.details=Detalles de instalación de AppImage

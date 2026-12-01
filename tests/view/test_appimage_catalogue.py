@@ -4,12 +4,14 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication, QLabel, QToolButton, QWidget
+from PyQt5.QtWidgets import QApplication, QLabel, QScrollArea, QToolButton, QWidget
 
 from dylathleen.gems.appimage import ROOT_DIR
 from dylathleen.gems.appimage.controller import AppImageManager
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.view.qt.apps_table import PackagesTable
+from dylathleen.view.qt.components import to_widget
+from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.info import InfoDialog
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
@@ -31,6 +33,21 @@ class AppImageCatalogueViewTest(TestCase):
         self.manager = AppImageManager(Mock(i18n=self.i18n))
         self.table = PackagesTable(self.parent, None, False, logging.getLogger(__name__))
         self.table.setRowCount(2)
+
+    def test_source_install_form_fits_at_opening(self):
+        def inspect(title, body, components, min_width):
+            dialog = ConfirmationDialog(title, body, self.i18n, min_width=min_width,
+                                        widgets=[to_widget(form, self.i18n) for form in components])
+            self.addCleanup(dialog.close)
+            dialog.show()
+            self.qt.processEvents()
+            scroll = dialog.findChild(QScrollArea)
+            self.assertEqual(0, scroll.verticalScrollBar().maximum())
+            self.assertEqual(0, scroll.horizontalScrollBar().maximum())
+            return False
+
+        watcher = Mock(request_confirmation=inspect)
+        self.assertIsNone(self.manager._source_form(watcher, with_name=True, default_name='QOwnNotes'))
 
     def test_unavailable_rows_have_compact_status_wrap_details_and_offer_explicit_source(self):
         rows = (('QOwnNotes', 'catalogue_unsupported', 'https://example.org/obs'),

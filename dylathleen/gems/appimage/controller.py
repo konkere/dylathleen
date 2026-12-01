@@ -5,9 +5,10 @@ import re
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
-import traceback
 from configparser import ConfigParser
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
 from html import escape
@@ -26,10 +27,10 @@ from dylathleen.api.abstract.view import MessageType, FormComponent, TextInputCo
     FileChooserComponent, ViewObserver, InputOption, SingleSelectComponent, SelectViewType
 from dylathleen.api.paths import DESKTOP_ENTRIES_DIR
 from dylathleen.commons.installed_files import InstalledFiles
-from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.html import bold
+from dylathleen.commons.update_schedule import version_cache_seconds
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
-from dylathleen.gems.appimage import artifact, replacement, tracking, INSTALLATION_DIR, \
+from dylathleen.gems.appimage import artifact, installation, replacement, tracking, INSTALLATION_DIR, SYMLINKS_DIR, \
     UPDATES_IGNORED_FILE, util, get_default_manual_installation_file_dir, \
     APPIMAGE_CACHE_DIR, get_icon_path
 from dylathleen.gems.appimage.catalogue import AppImageHub, CatalogueIndex, github_repository
@@ -87,8 +88,37 @@ class AppImageManager(SoftwareManager, SettingsController):
         self._app_repository: Optional[str] = None
         self.catalogue = CatalogueIndex(Path(APPIMAGE_CACHE_DIR) / 'catalogue.sqlite')
         self.catalogue_adapter = AppImageHub()
-        self.resolvers = SourceResolvers((GithubReleases(Path(APPIMAGE_CACHE_DIR) / 'releases'), HttpsSource()))
+        self.resolvers = SourceResolvers((GithubReleases(Path(APPIMAGE_CACHE_DIR) / 'releases', version_cache_seconds), HttpsSource()))
         self._update_check_status = UpdateCheckStatus()
+
+    def _root(self):
+        return self.configman.installation_root(INSTALLATION_DIR)
+
+    @contextmanager
+    def _installation_lock(self):
+        with installation.configuration_lock(self.configman.file_path) as journal:
+            root = self._root()
+            with replacement.installation_lock(root, DESKTOP_ENTRIES_DIR):
+                installation.recover(journal, root)
+                yield root
+
+    def _current_installation(self, pkg, root):
+        live = Path(pkg.get_disk_cache_path())
+        if live.parent != root:
+            moved = root / live.name
+            data_path = moved / 'data.json'
+            if (live.name.startswith('.') or moved.is_symlink() or data_path.is_symlink()
+                    or json.loads(data_path.read_text()).get('install_id') !=
+                    self._installation_id(live / 'data.json', pkg.install_id)):
+                raise ValueError(f'AppImage installation changed: {live}')
+            pkg.install_dir = str(moved)
+            if pkg.icon_path and Path(pkg.icon_path).is_relative_to(live):
+                pkg.icon_path = str(moved / Path(pkg.icon_path).relative_to(live))
+                pkg.icon_url = pkg.icon_path
+            live = moved
+        if live.is_symlink() or live.name.startswith('.'):
+            raise ValueError(f'Unexpected AppImage installation path: {live}')
+        return live
 
     def supports_offline_search(self):
         return True
@@ -111,12 +141,12 @@ class AppImageManager(SoftwareManager, SettingsController):
         kind = self._select('appimage.source.type', kinds, source.kind if source else
                             ('github_releases' if with_name else 'manual'))
         address = TextInputComponent(self.i18n['appimage.source.address'], value=source.location if source else '',
-                                     min_width=420)
+                                     min_width=320)
         channel = self._select('appimage.source.channel', [(self.i18n['appimage.source.stable'], 'stable'),
                                                            (self.i18n['appimage.source.prerelease'], 'prerelease')],
                                source.channel if source else 'stable')
         selector = TextInputComponent(self.i18n['appimage.source.selector'], value=source.asset_glob if source else '',
-                                      tooltip=self.i18n['appimage.source.selector.help'], min_width=420)
+                                      tooltip=self.i18n['appimage.source.selector.help'], min_width=320)
         keyring = TextInputComponent(self.i18n['appimage.source.keyring'], value=source.keyring if source else '')
         digest = TextInputComponent('SHA-256 (HTTPS)', value=source.expected_sha256 if source else '')
         signature = TextInputComponent(self.i18n['appimage.source.signature'], value=source.signature_url if source else '')
@@ -125,7 +155,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         fields.extend((kind, address, channel, selector, digest, keyring, signature))
         title = self.i18n['appimage.source.install' if with_name else 'appimage.source.configure']
         if not watcher.request_confirmation(title=title, body=self.i18n['appimage.source.form.help'],
-                                            components=[FormComponent(fields)], min_width=540):
+                                            components=[FormComponent(fields, spaces=False)], min_width=540):
             return None
         text = (address.get_value() or '').strip()
         trust = (keyring.get_value() or '').strip() or None
@@ -253,9 +283,9 @@ class AppImageManager(SoftwareManager, SettingsController):
                         return False
                     source = replace(source, location=canonical)
                 source = replace(source, repository_id=result.repository_id)
-            path = Path(pkg.get_disk_data_path())
             expected_source = pkg.update_source.to_dict() if pkg.update_source else None
-            with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
+            with self._installation_lock() as root:
+                path = self._current_installation(pkg, root) / 'data.json'
                 data = json.loads(path.read_text())
                 if (path.is_symlink() or data.get('version') != pkg.version
                         or data.get('update_source') != expected_source
@@ -307,8 +337,8 @@ class AppImageManager(SoftwareManager, SettingsController):
                 continue
             candidate = replace(candidate, repository_id=result.repository_id)
             current = tracking.select_current(candidate, *found)
-            with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
-                if path.is_symlink() or json.loads(path.read_text()) != previous:
+            with self._installation_lock() as root:
+                if path.parent.parent != root or path.is_symlink() or json.loads(path.read_text()) != previous:
                     return
                 write_json(path, {**previous, 'update_source': candidate.to_dict(), 'current_release': current,
                                   'install_id': pkg.install_id, 'schema_version': 1})
@@ -474,9 +504,9 @@ class AppImageManager(SoftwareManager, SettingsController):
                        pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
                        internet_available: Optional[bool] = None) -> SearchResult:
         installed = []
-        with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
+        with self._installation_lock() as root:
             ignored = self._read_ignored_updates()
-            for path in sorted(Path(INSTALLATION_DIR).glob('*/data.json')):
+            for path in sorted(root.glob('*/data.json')):
                 if path.parent.is_symlink() or path.is_symlink() or path.parent.name.startswith('.'):
                     continue
                 try:
@@ -562,14 +592,12 @@ class AppImageManager(SoftwareManager, SettingsController):
 
     def _replace_version(self, pkg: AppImage, candidate: AppImage, watcher: ProcessWatcher) -> bool:
         try:
-            live = Path(pkg.get_disk_cache_path())
             desktop = Path(self._gen_desktop_entry_path(pkg))
-            with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
-                if (live.parent != Path(INSTALLATION_DIR) or live.is_symlink() or live.name.startswith('.')
-                        or desktop.parent != Path(DESKTOP_ENTRIES_DIR)):
-                    raise ValueError(f'Unexpected installation paths for {pkg.name}')
-
+            with self._installation_lock() as root:
+                live = self._current_installation(pkg, root)
                 metadata = live / 'data.json'
+                if metadata.is_symlink():
+                    raise ValueError(f'Unexpected AppImage metadata: {metadata}')
                 previous = json.loads(metadata.read_text())
                 if (previous.get('name') != pkg.name or previous.get('version') != pkg.version
                         or previous.get('update_source') != (pkg.update_source.to_dict() if pkg.update_source else None)
@@ -581,7 +609,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                 if candidate.symlink and not os.path.lexists(candidate.symlink):
                     candidate.symlink = None
                 image = self._installed_image(live, candidate.symlink)
-                with replacement.staging(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR) as work:
+                with replacement.staging(root, DESKTOP_ENTRIES_DIR) as work:
                     self._prepare_image(candidate, work, image, watcher)
                     contents = self._stage_integration(work, image, desktop, candidate)
                     candidate.update = False
@@ -679,7 +707,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         fields.optionxform = str
         fields.read_string(content)
         if (fields.get('Desktop Entry', 'Type', fallback='') != 'Application'
-                or str(image) not in fields.get('Desktop Entry', 'Exec', fallback='')):
+                or util.desktop_exec(image) not in fields.get('Desktop Entry', 'Exec', fallback='')):
             raise ValueError('Invalid AppImage application desktop entry')
 
         contents = {}
@@ -698,7 +726,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             for index, section in enumerate(parts):
                 if section.startswith('[Desktop Entry]'):
                     section = re.sub(r'^Icon\s*=.*\n?', '', section, flags=re.M)
-                    parts[index] = section.rstrip('\n') + f'\nIcon={candidate.icon_path}\n'
+                    parts[index] = section.rstrip('\n') + f'\nIcon={util.desktop_string(candidate.icon_path)}\n'
                     break
             content = ''.join(parts)
         candidate.icon_url = candidate.icon_path
@@ -708,15 +736,17 @@ class AppImageManager(SoftwareManager, SettingsController):
         return contents
 
     def uninstall(self, pkg: AppImage, root_password: Optional[str], watcher: ProcessWatcher, disk_loader: DiskCacheLoader = None) -> TransactionResult:
-        with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
-            return self._uninstall(pkg, watcher)
-
-    def _uninstall(self, pkg: AppImage, watcher: ProcessWatcher) -> TransactionResult:
         try:
-            live = Path(pkg.get_disk_cache_path())
+            with self._installation_lock() as root:
+                return self._uninstall(pkg, watcher, root)
+        except (OSError, ValueError, SourceError, RuntimeError) as error:
+            self._report_source_error(watcher, error)
+            return TransactionResult.fail()
+
+    def _uninstall(self, pkg, watcher, root) -> TransactionResult:
+        try:
+            live = self._current_installation(pkg, root)
             desktop = Path(self._gen_desktop_entry_path(pkg))
-            if live.parent != Path(INSTALLATION_DIR) or live.is_symlink() or live.name.startswith('.'):
-                raise SourceError('Invalid AppImage installation path')
             link = Path(pkg.symlink) if pkg.symlink else None
             owned_link = link and link.is_symlink() and link.resolve().parent == live.resolve()
             if live.is_dir():
@@ -808,11 +838,10 @@ class AppImageManager(SoftwareManager, SettingsController):
         if not pkg.name or not pkg.name.strip():
             return TransactionResult.fail()
         clean_name = re.sub(r'[^\w.-]+', '-', pkg.name.casefold()).strip('.-')[:140] or 'appimage'
-        root = Path(INSTALLATION_DIR)
         desktop_dir = Path(DESKTOP_ENTRIES_DIR)
         pkg.install_id = uuid4().hex
         try:
-            with replacement.installation_lock(root, desktop_dir):
+            with self._installation_lock() as root:
                 out = root / clean_name
                 counter = 0
                 while os.path.lexists(out) or os.path.lexists(desktop_dir / f'dylathleen_appimage_{out.name}.desktop'):
@@ -877,13 +906,10 @@ class AppImageManager(SoftwareManager, SettingsController):
         return False
 
     def prepare(self, task_manager: TaskManager, root_password: Optional[str], internet_available: bool):
-        create_config = CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
-                                         task_icon_path=get_icon_path(), logger=self.logger)
-        create_config.start()
-        SymlinksVerifier(taskman=task_manager, i18n=self.i18n, logger=self.logger).start()
+        SymlinksVerifier(taskman=task_manager, i18n=self.i18n, logger=self.logger,
+                         locked_root=self._installation_lock).start()
         if internet_available:
-            CatalogueUpdater(self.catalogue, self.catalogue_adapter, self.i18n, self.logger, task_manager,
-                             config_task=create_config).start()
+            CatalogueUpdater(self.catalogue, self.catalogue_adapter, self.i18n, self.logger, task_manager).start()
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         installed = self.read_installed(None, internet_available=internet_available).installed
@@ -914,12 +940,17 @@ class AppImageManager(SoftwareManager, SettingsController):
             return util.find_appimage_file(directory)
 
     def launch(self, pkg: AppImage):
-        path = self._launch_path(pkg)
-        if path:
-            subprocess.Popen(args=[path], env={**os.environ},
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-        else:
-            self.logger.error("Could not find the installed AppImage for %s", pkg.name)
+        try:
+            with self._installation_lock() as root:
+                self._current_installation(pkg, root)
+                path = self._launch_path(pkg)
+                if path:
+                    subprocess.Popen(args=[path], env={**os.environ}, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+                    return
+            self.logger.error('Could not find the installed AppImage for %s', pkg.name)
+        except (OSError, ValueError) as error:
+            self.logger.error('Could not launch %s: %s', pkg.name, error)
 
     def cache_to_disk(self, pkg: SoftwarePackage, icon_bytes: Optional[bytes], only_icon: bool):
         # Installation and version replacement own the manifest and extracted icon.
@@ -930,31 +961,82 @@ class AppImageManager(SoftwareManager, SettingsController):
         if pkg.url_screenshot:
             yield pkg.url_screenshot
 
-    def get_settings(self) -> Optional[Generator[SettingsView, None, None]]:
-        config_ = self.configman.get_config()
+    def get_settings(self) -> Generator[SettingsView, None, None]:
+        root = self._root()
+        field = TextInputComponent(label=self.i18n['appimage.info.install_dir'], value=str(root),
+                                   tooltip=self.i18n['appimage.config.installation_dir.tip'],
+                                   id_='installation_dir', min_width=360)
+        yield SettingsView(self, PanelComponent([FormComponent([field])]),
+                           save_callback=lambda component, watcher: self.save_settings(component, watcher, root))
 
-        comps = [
-            TextInputComponent(label=self.i18n['appimage.config.database.expiration'],
-                               value=int(config_['database']['expiration']) if isinstance(
-                                   config_['database']['expiration'], int) else '',
-                               tooltip=self.i18n['appimage.config.database.expiration.tip'],
-                               only_int=True,
-                               id_='appim_db_exp'),
-        ]
+    def _move_plan(self, source, target):
+        entries, changes, paths = [], [], set()
+        for metadata in sorted(source.glob('*/data.json')):
+            live = metadata.parent
+            if live.name.startswith('.') or live.is_symlink() or metadata.is_symlink():
+                continue
+            data = json.loads(metadata.read_text())
+            if not isinstance(data.get('name'), str) or not data['name'].strip():
+                raise ValueError(f'Invalid AppImage metadata: {metadata}')
+            pkg = AppImage(**data)
+            final = target / live.name
+            link = Path(pkg.symlink) if pkg.symlink else None
+            if link and (not link.is_absolute() or link.parent.resolve() != Path(SYMLINKS_DIR).resolve()):
+                raise ValueError(f'Unexpected AppImage command link: {link}')
+            link_target = installation.integration_value(link, True) if link else None
+            image = self._installed_image(live, link if link_target is not None else None)
+            desktop = Path(self._gen_desktop_entry_path(pkg))
+            if os.path.lexists(desktop):
+                before = installation.integration_value(desktop, False)
+                new = installation.desktop_contents(before, desktop, live, final, image)
+                changes.append({'path': str(desktop), 'old': before, 'new': new, 'symlink': False,
+                                'mode': stat.S_IMODE(desktop.stat().st_mode)})
+            if link:
+                if link_target is not None or link.parent.is_dir():
+                    changes.append({'path': str(link), 'old': link_target,
+                                    'new': str(final / image.name), 'symlink': True})
+                else:
+                    data.pop('symlink', None)
+            for path in (desktop, Path(pkg.symlink) if pkg.symlink else None):
+                if path is not None:
+                    if path in paths:
+                        raise ValueError(f'AppImage installations share an integration file: {path}')
+                    paths.add(path)
+            icon = Path(pkg.icon_path) if pkg.icon_path else None
+            if icon and icon.is_relative_to(live):
+                data['icon_path'] = str(final / icon.relative_to(live))
+            data.update(install_id=self._installation_id(metadata, pkg.install_id), install_dir=str(final))
+            entries.append({'name': live.name, 'metadata': data})
+        return entries, changes
 
-        yield SettingsView(self, PanelComponent([FormComponent(components=comps)]))
-
-    def save_settings(self, component: PanelComponent) -> Tuple[bool, Optional[List[str]]]:
-        config_ = self.configman.get_config()
-
-        form = component.get_component_by_idx(0, FormComponent)
-        config_['database']['expiration'] = form.get_component('appim_db_exp', TextInputComponent).get_int_value()
-
+    def save_settings(self, component: PanelComponent, watcher=None, expected_root=None) -> Tuple[bool, Optional[List[str]]]:
+        field = component.get_component_by_idx(0, FormComponent).get_component('installation_dir', TextInputComponent)
         try:
-            self.configman.save_config(config_)
+            with installation.configuration_lock(self.configman.file_path) as journal:
+                source = self._root()
+                value = field.get_value().strip()
+                if value == str(source) and (expected_root is None or expected_root == source):
+                    return True, None
+                if expected_root is not None and source != expected_root:
+                    raise ValueError(self.i18n['appimage.config.installation_dir.changed'])
+                target = installation.destination(value)
+                if target == source.resolve():
+                    return True, None
+                protected = (DESKTOP_ENTRIES_DIR, SYMLINKS_DIR, Path(self.configman.file_path).parent, APPIMAGE_CACHE_DIR)
+                if any(target.is_relative_to(Path(path).resolve()) for path in protected):
+                    raise ValueError(f'Unsafe AppImage destination: {target}')
+                with replacement.installation_lock(source, DESKTOP_ENTRIES_DIR):
+                    installation.recover(journal, source)
+                    entries, changes = self._move_plan(source, target)
+                    config = self.configman.get_config()
+                    config['installation_dir'] = str(target)
+                    config.pop('database', None)
+                    installation.move(source, target, journal, entries, changes,
+                                      lambda: self.configman.save_config(config),
+                                      watcher.should_stop if watcher else lambda: False)
             return True, None
-        except Exception:
-            return False, [traceback.format_exc()]
+        except (OSError, ValueError, RuntimeError, SourceError, TypeError, AttributeError) as error:
+            return False, [escape(str(error))]
 
     def gen_custom_actions(self) -> Generator[CustomSoftwareAction, None, None]:
         if self._custom_actions is None:
@@ -1012,7 +1094,8 @@ class AppImageManager(SoftwareManager, SettingsController):
         return ignored
 
     def ignore_update(self, pkg: AppImage):
-        with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
+        with self._installation_lock() as root:
+            self._current_installation(pkg, root)
             self._set_update_ignored(pkg, True)
 
     def _write_ignored_updates(self, names: Set[str]):
@@ -1029,7 +1112,8 @@ class AppImageManager(SoftwareManager, SettingsController):
                 staged.unlink(missing_ok=True)
 
     def revert_ignored_update(self, pkg: AppImage):
-        with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
+        with self._installation_lock() as root:
+            self._current_installation(pkg, root)
             self._set_update_ignored(pkg, False)
 
     def _set_update_ignored(self, pkg, ignore):
@@ -1049,7 +1133,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         if name not in ignored:
             return ignored
         specific = ignored - {name}
-        for path in Path(INSTALLATION_DIR).glob('*/data.json'):
+        for path in self._root().glob('*/data.json'):
             if path.parent.is_symlink() or path.is_symlink() or path.parent.name.startswith('.'):
                 continue
             try:
@@ -1078,7 +1162,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         return self._install(app, watcher).success
 
     def _is_self_installed(self) -> bool:
-        return os.path.exists(f'{INSTALLATION_DIR}/{self.context.app_name}/data.json')
+        return (self._root() / self.context.app_name / 'data.json').is_file()
 
     def _get_self_appimage_running(self) -> Optional[str]:
         file = os.getenv('APPIMAGE')

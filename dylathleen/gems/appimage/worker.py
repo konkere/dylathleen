@@ -6,8 +6,8 @@ from pathlib import Path
 from threading import Thread
 
 from dylathleen.api.abstract.handler import TaskManager, ProcessWatcher
-from dylathleen.api.paths import DESKTOP_ENTRIES_DIR
-from dylathleen.gems.appimage import replacement, get_icon_path, INSTALLATION_DIR, SYMLINKS_DIR, util
+from dylathleen.gems.appimage import get_icon_path, SYMLINKS_DIR, util
+from dylathleen.gems.appimage.config import CATALOGUE_TTL_SECONDS
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.appimage.sources import write_json
 from dylathleen.gems.appimage.transport import SourceError
@@ -15,27 +15,20 @@ from dylathleen.view.util.translation import I18n
 
 
 class CatalogueUpdater(Thread):
-    def __init__(self, index, adapter, i18n, logger, taskman, config_task):
+    def __init__(self, index, adapter, i18n, logger, taskman):
         super().__init__(daemon=True)
         self.index = index
         self.adapter = adapter
         self.i18n = i18n
         self.logger = logger
         self.taskman = taskman
-        self.config_task = config_task
         self.task_id = 'appim_catalogue'
         self.taskman.register_task(self.task_id, self.i18n['appimage.task.db_update'], get_icon_path())
 
     def run(self):
         try:
-            self.config_task.join()
-            config = self.config_task.config or {}
-            try:
-                expiration = max(0, int(config.get('database', {}).get('expiration', 360)))
-            except (TypeError, ValueError, AttributeError):
-                expiration = 360
             self.taskman.update_progress(self.task_id, 20, self.i18n['appimage.task.db_update.checking'])
-            self.index.refresh(self.adapter, expiration * 60)
+            self.index.refresh(self.adapter, CATALOGUE_TTL_SECONDS)
         except (SourceError, OSError, sqlite3.Error) as error:
             self.logger.warning('AppImage catalogue refresh failed: %s', error)
         finally:
@@ -45,11 +38,12 @@ class CatalogueUpdater(Thread):
 
 class SymlinksVerifier(Thread):
 
-    def __init__(self, taskman: TaskManager, i18n: I18n, logger: logging.Logger):
+    def __init__(self, taskman: TaskManager, i18n: I18n, logger: logging.Logger, locked_root):
         super(SymlinksVerifier, self).__init__(daemon=True)
         self.taskman = taskman
         self.i18n = i18n
         self.logger = logger
+        self.locked_root = locked_root
         self.task_id = 'appim_symlink_check'
         self.taskman.register_task(self.task_id, self.i18n['appimage.task.symlink_check'], get_icon_path())
 
@@ -113,16 +107,16 @@ class SymlinksVerifier(Thread):
 
     def run(self):
         try:
-            with replacement.installation_lock(INSTALLATION_DIR, DESKTOP_ENTRIES_DIR):
-                self._verify()
-        except OSError as error:
+            with self.locked_root() as root:
+                self._verify(root)
+        except (OSError, ValueError) as error:
             self.logger.warning('Could not check AppImage links: %s', error)
         finally:
             self.taskman.update_progress(self.task_id, 100, '')
             self.taskman.finish_task(self.task_id)
 
-    def _verify(self):
-        for path in Path(INSTALLATION_DIR).glob('*/data.json'):
+    def _verify(self, root):
+        for path in root.glob('*/data.json'):
             if path.is_symlink() or path.parent.is_symlink() or path.parent.name.startswith('.'):
                 continue
             try:

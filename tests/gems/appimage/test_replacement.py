@@ -32,7 +32,8 @@ class ReplacementTest(TestCase):
         self.image = self.live / 'Demo-v1.AppImage'
         self.image.write_bytes(b'old image')
         self.image.chmod(0o755)
-        self.link = root / 'demo'
+        self.link = root / 'bin' / 'demo'
+        self.link.parent.mkdir()
         self.link.symlink_to(self.image)
         self.icon = self.live / 'logo.png'
         self.icon.write_bytes(b'original icon')
@@ -69,6 +70,7 @@ class ReplacementTest(TestCase):
         context.logger = Mock()
         context.is_internet_available.return_value = True
         self.manager = controller.AppImageManager(context)
+        self.manager.configman.file_path = str(root / 'config' / 'appimage.yml')
         self.downloads = []
 
         def download(path, artefact, watcher, label):
@@ -81,7 +83,7 @@ class ReplacementTest(TestCase):
             (self.new_release, self.old_release, self.older_release), True, 8)
         self.manager.catalogue = CatalogueIndex(root / 'catalogue.sqlite')
         for name, value in dict(INSTALLATION_DIR=self.live.parent, DESKTOP_ENTRIES_DIR=self.desktop.parent,
-                                UPDATES_IGNORED_FILE=self.ignored).items():
+                                UPDATES_IGNORED_FILE=self.ignored, SYMLINKS_DIR=self.link.parent).items():
             stack.enter_context(patch.object(controller, name, str(value)))
 
     def upgrade(self):
@@ -94,6 +96,71 @@ class ReplacementTest(TestCase):
         self.assertEqual(str(self.image), os.readlink(self.link))
         self.assertEqual('1', self.pkg.version)
         self.assertEqual('1', self.manager.read_installed(None).installed[0].version)
+
+    def _move_settings(self):
+        self.target = self.live.parent.parent / 'Portable apps'
+        self.desktop.write_text(f'[Desktop Entry]\nExec="{self.image}" %U\nIcon={self.icon}\n'
+                                f'Path={self.live}\n[Desktop Action Open]\nExec="{self.image}" --open\n')
+        view, = self.manager.get_settings()
+        view.component.components[0].components[0].set_value(str(self.target))
+        return view
+
+    def test_move_preserves_installation_identity_and_launch_integrations(self):
+        view = self._move_settings()
+        old, = self.manager.read_installed(None).installed
+        self.manager.ignore_update(old)
+        internal_link = self.live / 'current'
+        internal_link.symlink_to(self.image)
+        self.assertEqual((True, None), view.save(self.watcher))
+
+        self.assertFalse(self.live.exists())
+        self.assertTrue(self.ignored.read_text().startswith('Other\n'))
+        new, = self.manager.read_installed(None).installed
+        self.assertEqual(old.install_id, new.install_id)
+        self.assertTrue(new.is_update_ignored())
+        self.assertEqual(old.current_release, new.current_release)
+        self.assertEqual(old.update_source, new.update_source)
+        moved = self.target / self.live.name
+        image = moved / self.image.name
+        self.assertEqual(self.image.name, image.name)
+        self.assertEqual(b'old image', image.read_bytes())
+        self.assertEqual(0o755, image.stat().st_mode & 0o777)
+        self.assertEqual(image, self.link.resolve(strict=True))
+        self.assertEqual(image, (moved / 'current').resolve(strict=True))
+        self.assertIn(f'Exec="{image}" %U', self.desktop.read_text())
+        self.assertIn(f'Exec="{image}" --open', self.desktop.read_text())
+        self.assertIn(f'Icon={moved / self.icon.name}', self.desktop.read_text())
+        self.assertIn(f'Path={moved}', self.desktop.read_text())
+        with patch.object(controller.subprocess, 'Popen') as launch:
+            self.manager.launch(old)
+            self.assertEqual([str(image)], launch.call_args.kwargs['args'])
+        self.assertTrue(self.manager.uninstall(new, None, self.watcher).success)
+        self.assertFalse(image.exists())
+        self.assertFalse(self.desktop.exists())
+        self.assertFalse(self.link.is_symlink())
+
+    def test_move_with_conflict_or_failed_config_preserves_all_original_paths(self):
+        view = self._move_settings()
+        content = self.desktop.read_text()
+        conflict = self.target / self.live.name
+        conflict.mkdir(parents=True)
+        self.target.chmod(0o755)
+        sentinel = conflict / 'unrelated'
+        sentinel.touch()
+        ok, errors = view.save(self.watcher)
+        self.assertFalse(ok)
+        self.assertIn('already exists', errors[0])
+        self.assertTrue(sentinel.exists())
+        other_target = self.target.with_name('Other apps')
+        view.component.components[0].components[0].set_value(str(other_target))
+        with patch.object(self.manager.configman, 'save_config', side_effect=OSError('disk full')):
+            ok, errors = view.save(self.watcher)
+        self.assertFalse(ok)
+        self.assertIn('disk full', errors[0])
+        self.assertEqual(self.image, self.link.resolve(strict=True))
+        self.assertEqual(content, self.desktop.read_text())
+        self.assertEqual(self.live.parent, self.manager._root())
+        self.assertEqual([], list(other_target.iterdir()))
 
     def test_corrupt_upgrade_preserves_installation(self):
         self.assertFalse(self.upgrade())

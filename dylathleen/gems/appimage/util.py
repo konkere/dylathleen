@@ -13,12 +13,22 @@ def find_appimage_file(folder: str) -> Optional[str]:
                 return os.path.join(r, f)
 
 
+def desktop_string(path) -> str:
+    return str(path).replace('\\', '\\\\')
+
+
+def desktop_exec(path) -> str:
+    quoted = re.sub(r'([\\"$`])', lambda match: '\\' + match[0], str(path))
+    return '"' + desktop_string(quoted.replace('%', '%%')) + '"'
+
+
 def replace_desktop_entry_exec_command(desktop_entry: str, appname: str, file_path: str) -> str:
     execs = RE_DESKTOP_EXEC.findall(desktop_entry)
 
     if not execs:
         return desktop_entry
 
+    executable = desktop_exec(file_path)
     final_entry = desktop_entry
     treated_name = appname.strip().lower()
 
@@ -36,12 +46,12 @@ def replace_desktop_entry_exec_command(desktop_entry: str, appname: str, file_pa
 
             for idx in range(len(words)):
                 if words[idx].lower() == treated_name:
-                    words[idx] = f'"{file_path}"'
+                    words[idx] = executable
                     changed = True
                     break
 
             if not changed:
-                words = [f'"{file_path}"']
+                words = [executable]
 
             final_entry = final_entry.replace(full_match, full_match.replace(exec_groups[1], ' '.join(words)))
 

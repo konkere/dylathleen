@@ -180,8 +180,9 @@ class GithubReleases(ReleaseResolver):
     page_size = 30
     history_pages = 4
 
-    def __init__(self, cache):
+    def __init__(self, cache, cache_seconds=None):
         self.cache = Path(cache)
+        self.cache_seconds = cache_seconds
 
     @contextmanager
     def _locked(self, slug):
@@ -291,8 +292,10 @@ class GithubReleases(ReleaseResolver):
         if (not isinstance(previous, dict) or not isinstance(previous.get('checked'), (int, float))
                 or not isinstance(previous.get('value'), expected_type)):
             previous = None
-        if previous and not force and now - previous['checked'] < self.ttl:
-            return previous
+        if previous and not force:
+            ttl = self.cache_seconds() if self.cache_seconds else self.ttl
+            if 0 <= now - previous['checked'] < ttl:
+                return previous
         pause = read_json(self.cache / 'rate-limit.json')
         if isinstance(pause, (int, float)) and pause > now:
             raise GithubSourceError('source_rate_limited')
