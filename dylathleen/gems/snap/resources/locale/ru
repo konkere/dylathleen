@@ -33,3 +33,8 @@ snap.notifications.api.unavailable=Похоже, что API {} в данный �
 snap.info.launch_mode=Режим запуска
 snap.info.binary_path=Путь к исполняемому файлу
 snap.launch.services=Пакет Snap содержит службы без интерактивной команды.
+
+snap.update.revisions=ревизия {} → {}
+snap.info.target_revision=Доступная ревизия
+snap.info.target_version=Доступная версия
+snap.update.disabled.tooltip=Обновите Snap через меню строки.

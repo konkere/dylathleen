@@ -78,9 +78,9 @@ class SnapdClient:
                 if json_res['status-code'] == 200:
                     return json_res['result']
 
-    def available_updates(self) -> List[dict]:
+    def available_updates(self) -> Optional[List[dict]]:
         if not self.session:
-            return []
+            return None
         try:
             response = self.session.get(f'{URL_BASE}/find', params={'select': 'refresh'}, timeout=30)
             response.raise_for_status()
@@ -89,7 +89,7 @@ class SnapdClient:
                 return payload['result']
         except (RequestException, ValueError, AttributeError) as error:
             self.logger.warning('Could not list available Snap updates: %s', error)
-        return []
+        return None
 
     def list_all_snaps(self) -> List[dict]:
         if self.session:

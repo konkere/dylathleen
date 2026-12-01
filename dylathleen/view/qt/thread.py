@@ -431,7 +431,7 @@ class UpgradeSelected(AsyncAction):
         to_update, upgrade_requires_root, bkp_supported = [], False, False
 
         for pkg in self.pkgs:
-            if pkg.model.update and not pkg.model.is_update_ignored() and pkg.update_checked:
+            if pkg.model.can_be_updated() and not pkg.model.is_update_ignored() and pkg.update_checked:
                 to_update.append(pkg)
 
                 if not bkp_supported and pkg.model.supports_backup():

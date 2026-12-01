@@ -19,6 +19,7 @@ from dylathleen.gems.snap import snap, get_icon_path, snapd
 from dylathleen.gems.snap.config import SnapConfigManager
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.gems.snap.snapd import SnapdClient
+from dylathleen.gems.snap.updates import SnapUpdateCache, revision
 
 RE_AVAILABLE_CHANNELS = re.compile(re.compile(r'(\w+)\s+(snap install.+)'))
 
@@ -34,6 +35,7 @@ class SnapManager(SoftwareManager, SettingsController):
         self.info_path = None
         self.configman = SnapConfigManager()
         self.launcher = ApplicationLauncher(self.i18n)
+        self.update_cache = SnapUpdateCache()
 
     def search(self, words: str, disk_loader: DiskCacheLoader, limit: int = -1) -> SearchResult:
         if not snap.is_installed() or not snapd.is_running():
@@ -61,13 +63,19 @@ class SnapManager(SoftwareManager, SettingsController):
     def read_installed(self, disk_loader: DiskCacheLoader, limit: int = -1, only_apps: bool = False, pkg_types: Set[Type[SoftwarePackage]] = None, internet_available: bool = None) -> SearchResult:
         if snap.is_installed() and snapd.is_running():
             snapd_client = SnapdClient(self.logger)
+            rows = snapd_client.list_all_snaps()
+            updates = self._updates(snapd_client, rows, internet_available)
             commands = defaultdict(list)
             for app in snapd_client.list_only_apps():
                 commands[app['snap']].append(app)
             profiles = self.launcher.saved_profiles()
             installed = []
-            for row in snapd_client.list_all_snaps():
+            for row in rows:
                 pkg = self._map_to_app(row, installed=True)
+                available = updates.get((pkg.name, pkg.id))
+                if available:
+                    pkg.update = True
+                    pkg.latest_version, pkg.target_revision = available
                 pkg.snap_commands = tuple(commands[pkg.name])
                 choices = snap.launch_choices(pkg.name, pkg.id, pkg.snap_commands)
                 pkg.app = bool(choices)
@@ -118,6 +126,10 @@ class SnapManager(SoftwareManager, SettingsController):
             'channel': pkg.channel,
             'type': pkg.type
         }
+
+        if pkg.update:
+            info['target_revision'] = pkg.target_revision
+            info['target_version'] = pkg.latest_version
 
         if pkg.installed:
             info['commands'] = sorted({c['name'] for c in pkg.snap_commands})
@@ -247,12 +259,33 @@ class SnapManager(SoftwareManager, SettingsController):
                                          task_icon_path=get_icon_path(), logger=self.logger)
         create_config.start()
 
+    def _updates(self, client, installed, online):
+        active = {(row['name'], row['id']): row for row in installed
+                  if row.get('name') and row.get('id') and row.get('status', 'active') == 'active'}
+        if not active:
+            return {}
+        updates = {}
+        for candidate in self.update_cache.candidates(client, installed, online):
+            if not isinstance(candidate, dict) or not all(isinstance(candidate.get(field), str)
+                                                         for field in ('name', 'id')):
+                continue
+            key = candidate['name'], candidate['id']
+            row = active.get(key)
+            if row:
+                current = revision(row.get('revision'))
+                target = revision(candidate.get('revision'))
+                if current and target and current != target:
+                    version = candidate.get('version')
+                    updates[key] = (version if isinstance(version, str) and version else row.get('version'), target)
+        return updates
+
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
-        if not internet_available or not snapd.is_running():
+        if not snap.is_installed() or not snapd.is_running():
             return []
-        return [PackageUpdate(pkg_id=row['id'], name=row['name'], version=row['version'], pkg_type='Snap')
-                for row in SnapdClient(self.logger).available_updates()
-                if isinstance(row, dict) and all(row.get(field) for field in ('id', 'name', 'version'))]
+        client = SnapdClient(self.logger)
+        updates = self._updates(client, client.list_all_snaps(), internet_available)
+        return [PackageUpdate(pkg_id=snap_id, name=name, version=version, pkg_type='Snap', revision=target)
+                for (name, snap_id), (version, target) in updates.items()]
 
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:
         if not snapd.is_running():
@@ -276,13 +309,14 @@ class SnapManager(SoftwareManager, SettingsController):
                               latest_version=app_json.get('version'),
                               description=app_json.get('description', app_json.get('summary')),
                               installed=installed,
-                              rev=app_json.get('revision'),
+                              rev=revision(app_json.get('revision')),
                               publisher=publisher.get('display-name', publisher.get('username')),
                               verified_publisher=publisher.get('validation') == 'verified',
                               icon_url=app_json.get('icon'),
                               screenshots={m['url'] for m in app_json.get('media', []) if m['type'] == 'screenshot'},
                               download_size=app_json.get('download-size'),
                               channel=app_json.get('channel'),
+                              tracking=app_json.get('tracking-channel'),
                               confinement=app_json.get('confinement'),
                               app_type=app_json.get('type'),
                               installed_size=app_json.get('installed-size'))
@@ -342,8 +376,9 @@ class SnapManager(SoftwareManager, SettingsController):
                 if not data[0].get('channels'):
                     self.logger.info(f"No channel available for '{pkg.name}'. Skipping selection.")
                 else:
-                    if pkg.channel:
-                        current_channel = pkg.channel if '/' in pkg.channel else f'latest/{pkg.channel}'
+                    tracked = pkg.tracking or pkg.channel
+                    if tracked:
+                        current_channel = tracked if '/' in tracked else f'latest/{tracked}'
                     else:
                         current_channel = f"latest/{data[0].get('channel', 'stable')}"
 

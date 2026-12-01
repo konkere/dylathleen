@@ -52,6 +52,8 @@ For Snap, choose an interactive command from the package when several are availa
 
 The **?** window for installed deb-get applications shows the paths from dpkg, detected executables, the command with arguments and available desktop files. Use the eye icon to expand file lists and the copy buttons to copy paths or the command.
 
+The main window and tray share Snap update results from snapd for each installed snap's tracking channel. A new revision can appear with the same version. Use **Refresh** in the snap's row menu to apply it. The channel chooser setting controls the choice offered during installation.
+
 ## Flatpak updates
 
 

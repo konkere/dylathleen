@@ -31,9 +31,10 @@ class CLIManager:
             self._print('There are {} updates available:\n'.format(len(updates)))
 
             for idx, u in enumerate(updates):
-                print('{}. Name: {}\tVersion: {}\tType: {}'.format(idx+1, u.name, u.version, u.type))
+                version = f'{u.version} (rev {u.revision})' if u.revision else u.version
+                print('{}. Name: {}\tVersion: {}\tType: {}'.format(idx+1, u.name, version, u.type))
             if status.incomplete:
                 self._print(status_message)
         else:
-            records = [u.__dict__ for u in updates]
+            records = [u.as_dict() for u in updates]
             print(json.dumps({'updates': records, **asdict(status)} if with_status else records))

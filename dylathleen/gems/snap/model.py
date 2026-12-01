@@ -55,6 +55,7 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
                                               license=license, installed=installed, icon_url=icon_url)
         self.publisher = publisher
         self.rev = rev
+        self.target_revision = None
         self.notes = notes
         self.confinement = confinement
         self.verified_publisher = verified_publisher
@@ -79,6 +80,15 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
 
     def can_be_downgraded(self):
         return self.installed
+
+    def can_be_updated(self):
+        # Snap refresh is the existing per-package action.
+        return False
+
+    def update_version_label(self, i18n):
+        if self.target_revision and self.latest_version == self.version:
+            build = i18n['snap.update.revisions'].format(self.rev, self.target_revision)
+            return f'{self.version or "?"} · {build}'
 
     def get_type(self):
         return 'snap'

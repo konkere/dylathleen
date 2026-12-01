@@ -7,6 +7,7 @@
 - Fit the initial settings width to its forms, including space for a vertical scrollbar.
 - Queue system refreshes while a package operation is running and wait for native deb-get cache workers before removing their temporary tools.
 - Explain why an AppImage destination is refused, including its current mode when group or other write permissions are set.
+- Show the same Snap updates in the main window and tray, including changes to the revision alone. Reuse snapd checks across both views and use the installed snap's tracking channel.
 
 # Dylath-Leen 0.7.0 — 2026-12-01
 

@@ -29,7 +29,7 @@ class PackageView:
 
     def update_model(self, model: SoftwarePackage):
         self.model = model
-        self.update_checked = model.update
+        self.update_checked = model.can_be_updated() and model.update and not model.is_update_ignored()
         self.status = PackageViewStatus.LOADING if model.status == PackageStatus.LOADING_DATA else PackageViewStatus.READY
 
     @property

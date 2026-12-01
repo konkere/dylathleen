@@ -33,3 +33,8 @@ snap.notifications.api.unavailable=It seems the {} API is unavailable at the mom
 snap.info.launch_mode=Launch mode
 snap.info.binary_path=Executable path
 snap.launch.services=This Snap provides services without an interactive command.
+
+snap.update.revisions=revision {} → {}
+snap.info.target_revision=Available revision
+snap.info.target_version=Available version
+snap.update.disabled.tooltip=Refresh the snap from its row menu.

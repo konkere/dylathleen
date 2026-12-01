@@ -45,7 +45,8 @@ def list_updates(logger: logging.Logger) -> Optional[Tuple[List[PackageUpdate], 
         return None
     try:
         result = json.loads(output)
-        updates = [PackageUpdate(pkg_id=u['id'], name=u['name'], version=u['version'], pkg_type=u['type'])
+        updates = [PackageUpdate(pkg_id=u['id'], name=u['name'], version=u['version'], pkg_type=u['type'],
+                                 revision=u.get('revision'))
                    for u in result['updates']]
         return updates, bool(result['incomplete']), bool(result.get('review_required'))
     except (ValueError, KeyError, TypeError):
@@ -176,7 +177,8 @@ class TrayIcon(QSystemTrayIcon):
     def notify_updates(self, updates: List[PackageUpdate], check_incomplete: bool = False,
                        review_required: bool = False, notify_user: bool = True):
         with self.lock_notify:
-            update_keys = {f'{up.type}:{up.id}:{up.version}' for up in updates}
+            update_keys = {f'{up.type}:{up.id}:{up.version}' + (f':{up.name}:{up.revision}' if up.revision else '')
+                           for up in updates}
             changed = bool(update_keys.difference(self.last_updates))
             became_incomplete = check_incomplete and not self.check_incomplete
             became_review_required = review_required and not self.check_review_required

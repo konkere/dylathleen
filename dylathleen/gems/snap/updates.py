@@ -1,0 +1,69 @@
+"""Share Snap Store candidates between the desktop and tray CLI."""
+import fcntl
+import json
+import time
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from dylathleen.api.paths import CACHE_DIR
+from dylathleen.commons.update_schedule import version_cache_seconds
+
+
+def revision(value):
+    return str(value) if type(value) is int or isinstance(value, str) and value else None
+
+
+class SnapUpdateCache:
+    def __init__(self):
+        self.path = Path(CACHE_DIR) / 'snap-updates.json'
+
+    def _read(self):
+        try:
+            record = json.loads(self.path.read_text())
+            if (isinstance(record, dict) and type(record.get('checked')) in (int, float)
+                    and isinstance(record.get('candidates'), list)):
+                return record
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def _write(self, record):
+        with NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(record, stream)
+                stream.flush()
+                temporary.replace(self.path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def candidates(self, client, installed, online):
+        # The store response is valid for this set of active installations,
+        # including their instance names and tracking channels.
+        inventory = sorted([str(row.get(field) or '') for field in
+                            ('name', 'id', 'revision', 'tracking-channel', 'status', 'cohort-key')]
+                           for row in installed if row.get('id'))
+        if not inventory or (not online and not self.path.is_file()):
+            return []
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.with_suffix('.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                record = self._read()
+                if (record.get('inventory') == inventory
+                        and 0 <= time.time() - record['checked'] < version_cache_seconds()):
+                    return record['candidates']
+                if not online:
+                    return []
+                result = client.available_updates()
+                if result is None:
+                    return []
+                record = {'inventory': inventory, 'candidates': result, 'checked': time.time()}
+                try:
+                    self._write(record)
+                except OSError as error:
+                    client.logger.warning('Could not save Snap update candidates: %s', error)
+                return result
+        except OSError as error:
+            client.logger.warning('Could not open Snap update cache: %s', error)
+            return (client.available_updates() or []) if online else []

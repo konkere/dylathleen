@@ -272,7 +272,7 @@ class SoftwarePackage(ABC):
 
 class PackageUpdate:
 
-    def __init__(self, pkg_id: str, version: str, pkg_type: str, name: str):
+    def __init__(self, pkg_id: str, version: str, pkg_type: str, name: str, revision: Optional[str] = None):
         """
         :param pkg_id: an unique package identifier
         :param version: the new version
@@ -282,6 +282,13 @@ class PackageUpdate:
         self.name = name
         self.version = version
         self.type = pkg_type
+        self.revision = revision
+
+    def as_dict(self):
+        data = vars(self).copy()
+        if self.revision is None:
+            data.pop('revision')
+        return data
 
     def __str__(self):
         attrs = ', '.join(f'{p}={v}' for p, v in sorted(self.__dict__.items()))
