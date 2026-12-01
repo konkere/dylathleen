@@ -1,3 +1,4 @@
+from collections import defaultdict
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -8,6 +9,7 @@ from dylathleen.gems.flatpak.model import FlatpakApplication
 class FlatpakManagerStateTest(TestCase):
     def setUp(self):
         context = Mock()
+        context.i18n = defaultdict(str)
         context.cache_factory.new.return_value.get.return_value = None
         self.manager = FlatpakManager(context)
         self.manager._read_ignored_updates = Mock(return_value=set())
