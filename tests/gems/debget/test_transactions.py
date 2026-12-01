@@ -51,6 +51,12 @@ class DebGetTransactionStateTest(TestCase):
             self.state.pop('turbojedi')
         return [], []
 
+    def test_manual_update_always_calls_native_backend(self):
+        self.watcher.request_confirmation.return_value = True
+        self.assertTrue(self.manager.check_updates(None, self.watcher))
+        self.assertTrue(self.manager.check_updates(None, self.watcher))
+        self.assertEqual(['update', 'update'], [call.args[0]['action'] for call in self.invoke.call_args_list])
+
     def test_install_info_settings_and_remove_search_without_refresh(self):
         pkg, = self.manager.search('turbojedi', None, -1).new
         result = self.manager.install(pkg, None, None, self.watcher)

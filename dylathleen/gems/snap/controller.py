@@ -248,7 +248,11 @@ class SnapManager(SoftwareManager, SettingsController):
         create_config.start()
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
-        pass
+        if not internet_available or not snapd.is_running():
+            return []
+        return [PackageUpdate(pkg_id=row['id'], name=row['name'], version=row['version'], pkg_type='Snap')
+                for row in SnapdClient(self.logger).available_updates()
+                if isinstance(row, dict) and all(row.get(field) for field in ('id', 'name', 'version'))]
 
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:
         if not snapd.is_running():

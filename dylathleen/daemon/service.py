@@ -1,7 +1,5 @@
 import os
 import socket
-import subprocess
-from pathlib import Path
 import time
 from collections import OrderedDict
 from functools import wraps
@@ -13,9 +11,10 @@ from dbus.mainloop.glib import DBusGMainLoop
 from dbus.types import UnixFd
 from gi.repository import GLib
 
-from dylathleen.daemon import inventory, operations, checks
+from dylathleen.daemon import inventory, operations, checks, timer
 from dylathleen.daemon.protocol import ACTION, NAME, PATH
-from dylathleen.gems.debget.privileged import LIMIT, package, secure, atomic_file
+from dylathleen.gems.debget.privileged import LIMIT, package
+from dylathleen.commons.update_schedule import valid_minutes
 
 def method(interface, *, in_signature, out_signature, **options):
     def decorate(function):
@@ -128,23 +127,9 @@ class Backend(dbus.service.Object):
     @method(NAME, in_signature='u', out_signature='u', **mutation)
     def ConfigureTimer(self, minutes, sender, success, failure, message=None):
         minutes = int(minutes)
-        if minutes and not 5 <= minutes <= 10080:
+        if not valid_minutes(minutes):
             raise ValueError('Check interval must be zero or 5 to 10080 minutes')
-        def configure():
-            systemctl = '/usr/bin/systemctl'
-            timer = 'dylathleen-refresh.timer'
-            dropin = Path('/etc/systemd/system/dylathleen-refresh.timer.d')
-            if minutes:
-                if not secure(dropin, directory=True, missing=True):
-                    dropin.mkdir(mode=0o755)
-                atomic_file(dropin / 'interval.conf', '[Timer]\nOnCalendar=\nOnBootSec=5min\n'
-                            f'OnUnitActiveSec={minutes}min\n')
-                subprocess.run([systemctl, 'daemon-reload'], check=True, timeout=30)
-                subprocess.run([systemctl, 'enable', '--now', timer], check=True, timeout=30)
-                subprocess.run([systemctl, 'restart', timer], check=True, timeout=30)
-            else:
-                subprocess.run([systemctl, 'disable', '--now', timer], check=True, timeout=30)
-        self.authorize(sender, success, failure, lambda: (self.start('timer', configure),))
+        self.authorize(sender, success, failure, lambda: (self.start('timer', lambda: timer.configure(minutes)),))
 
     @method(NAME, in_signature='u', out_signature='sss')
     def GetOperation(self, job, message=None):

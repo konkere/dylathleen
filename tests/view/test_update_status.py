@@ -31,7 +31,7 @@ class UpdateStatusTest(TestCase):
                 patch('dylathleen.view.qt.systray.system.execute',
                       return_value=(0, '{"updates": [], "incomplete": true, "review_required": true}')) as execute:
             self.assertEqual(([], True, True), list_updates(Mock()))
-        execute.assert_called_once_with("'/path with spaces/dylathleen-cli' updates -f json --with-status")
+        execute.assert_called_once_with("'/path with spaces/dylathleen-cli' updates -f json --with-status --system-snapshot")
 
     def test_tray_notifies_once_when_incomplete_check_becomes_actionable(self):
         tray = Mock(lock_notify=Lock(), last_updates={'AppImage:demo:2'}, check_incomplete=True,

@@ -1,11 +1,13 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from dylathleen.daemon import checks, client, inventory
+from dylathleen.commons import update_schedule
+from dylathleen.daemon import checks, client, inventory, timer
 from dylathleen.daemon.operations import allowed_source, destination
 from dylathleen.daemon.service import Backend
 
@@ -94,6 +96,40 @@ class CacheTest(unittest.TestCase):
             for file in folder.glob('*.json_extract'):
                 self.assertIn('app_2_all.deb', file.read_text())
                 self.assertNotIn('fixture', file.read_text())
+
+
+class TimerTest(unittest.TestCase):
+    def test_denial_is_reported_without_waiting_for_a_job(self):
+        api = Mock()
+        with patch.object(client, 'interface', return_value=api), \
+                patch.object(client, '_authorized_call', side_effect=client.AuthorizationDenied('Denied')), \
+                patch.object(client, 'wait') as wait:
+            with self.assertRaises(client.AuthorizationDenied):
+                client.configure_timer(15)
+        wait.assert_not_called()
+
+    def test_failure_after_writing_override_restores_previous_state(self):
+        with tempfile.TemporaryDirectory() as path:
+            dropin = Path(path) / 'interval.conf'
+            before = '[Timer]\nOnUnitActiveSec=90min\n'
+            dropin.write_text(before)
+            with patch.object(timer, 'DROP_IN', dropin), patch.object(timer, 'secure', return_value=True), \
+                    patch.object(timer, 'timer_state', side_effect=['enabled', 'active']), \
+                    patch.object(timer, '_systemctl', side_effect=[None, None, subprocess.CalledProcessError(1, 'restart'),
+                                                                   None, None, None]) as ctl:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    timer.configure(15)
+            self.assertEqual(before, dropin.read_text())
+            self.assertEqual(('restart', update_schedule.TIMER), ctl.call_args.args)
+
+    def test_local_default_ignores_the_previous_tray_only_setting(self):
+        from dylathleen.view.core.config import CoreConfigManager
+        config = CoreConfigManager()
+        with patch.object(config, 'read_config', return_value={'updates': {'check_interval': 5}}):
+            self.assertEqual(60, config.local_update_interval())
+        with patch.object(config, 'read_config', return_value={'updates': {'periodic_interval': 15}}):
+            self.assertEqual(15, config.local_update_interval())
+
 
 
 class OperationTest(unittest.TestCase):

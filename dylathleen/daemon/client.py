@@ -44,6 +44,11 @@ def wait(api, job):
         time.sleep(.2)
 
 
+def configure_timer(minutes):
+    api = interface()
+    wait(api, _authorized_call(api.ConfigureTimer, minutes, signature='u', timeout=125))
+
+
 def refresh(online):
     try:
         api = interface()

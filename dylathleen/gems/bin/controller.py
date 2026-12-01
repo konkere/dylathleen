@@ -23,8 +23,8 @@ from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.bin.client import BinCommand, BinRegistry, ChoiceRequired
 from dylathleen.gems.bin.model import ICON, BinApplication
-from dylathleen.gems.bin.registry import BinError, absolute_path, write_json
-from dylathleen.gems.bin.registry import expanded_path, unmanaged_digest
+from dylathleen.commons.update_schedule import version_cache_seconds
+from dylathleen.gems.bin.registry import BinError, absolute_path, expanded_path, unmanaged_digest, write_json
 from dylathleen.gems.bin.releases import Repository, same_variant
 
 FAILURES = (BinError, OSError, ValueError, KeyError, EOFError, requests.RequestException, subprocess.SubprocessError,
@@ -108,10 +108,10 @@ class BinManager(SoftwareManager, SettingsController):
             self.system_entries = entries
         return entries
 
-    def _applications(self, online=False):
+    def _applications(self, online=False, system_snapshot=None):
         with self.lock:
             scopes = (False, True) if not is_root() else (True,)
-            data, warning = backend.refresh(online)
+            data, warning = backend.refresh(online) if system_snapshot is None else (system_snapshot, None)
             self.system_entries = data.get('bins', self.system_entries)
             warning = warning or data.get('errors', {}).get('bin')
             if warning:
@@ -139,7 +139,7 @@ class BinManager(SoftwareManager, SettingsController):
                     self.launcher.populate(app, desktops, profiles, managed_path=app.path)
             return apps
 
-    def _check_update(self, pkg, cached, online):
+    def _check_update(self, pkg, cached, online, interval):
         if pkg.pinned or pkg.system:
             return
         stamp = hashlib.sha256(json.dumps(pkg.entry, sort_keys=True).encode()).hexdigest()
@@ -151,7 +151,7 @@ class BinManager(SoftwareManager, SettingsController):
             if prior:
                 pkg.update = True
                 pkg.latest_version = prior
-            if not online or 0 <= time.time() - record['checked'] < 60:
+            if not online or 0 <= time.time() - record.get('checked', 0) < interval:
                 return record
         if not online:
             return
@@ -175,8 +175,9 @@ class BinManager(SoftwareManager, SettingsController):
                     cached = {}
             except (OSError, ValueError):
                 cached = {}
+            interval = version_cache_seconds()
             with ThreadPoolExecutor(max_workers=4) as pool:
-                records = list(pool.map(lambda app: self._check_update(app, cached, online), apps))
+                records = list(pool.map(lambda app: self._check_update(app, cached, online, interval), apps))
             current = {app.id: row for app, row in zip(apps, records) if row}
             if current != cached:
                 try:
@@ -211,6 +212,11 @@ class BinManager(SoftwareManager, SettingsController):
             return []
         return [PackageUpdate(pkg.id, pkg.latest_version, pkg.get_type(), pkg.name)
                 for pkg in self._scan(self._applications(True)) if pkg.update]
+
+    def list_updates_from_snapshot(self, internet_available, system_snapshot):
+        return [PackageUpdate(pkg.id, pkg.latest_version, pkg.get_type(), pkg.name)
+                for pkg in self._scan(self._applications(system_snapshot=system_snapshot), internet_available)
+                if pkg.update]
 
     def list_warnings(self, internet_available):
         with self.lock:

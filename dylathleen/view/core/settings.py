@@ -1,7 +1,9 @@
 import os
+from html import escape
 import time
 import traceback
 from math import floor
+from subprocess import SubprocessError
 from threading import Thread
 from typing import List, Tuple, Optional, Dict, Type, Iterable
 
@@ -13,6 +15,8 @@ from dylathleen.api.abstract.controller import SoftwareManager, SettingsControll
 from dylathleen.api.abstract.view import TabComponent, InputOption, TextComponent, MultipleSelectComponent, \
     PanelComponent, FormComponent, TabGroupComponent, SingleSelectComponent, SelectViewType, TextInputComponent, \
     FileChooserComponent, RangeInputComponent, ViewComponentAlignment
+from dylathleen.commons.update_schedule import system_minutes, valid_minutes
+from dylathleen.daemon.client import configure_timer
 from dylathleen.commons.view_utils import new_select
 from dylathleen.view.core import timeshift
 from dylathleen.view.core.config import CoreConfigManager, BACKUP_REMOVE_METHODS, BACKUP_DEFAULT_REMOVE_METHOD
@@ -167,12 +171,6 @@ class GenericSettingsManager(SettingsController):
                           value=current_mthread_client)
 
     def _gen_tray_settings(self, core_config: dict) -> TabComponent:
-        input_update_interval = TextInputComponent(label=self.i18n['core.config.updates.interval'].capitalize(),
-                                                   tooltip=self.i18n['core.config.updates.interval.tip'],
-                                                   only_int=True,
-                                                   value=str(core_config['updates']['check_interval']),
-                                                   id_="updates_interval")
-
         allowed_exts = {'png', 'svg', 'jpg', 'jpeg', 'ico', 'xpm'}
         de_path = str(core_config['ui']['tray']['default_icon']) if core_config['ui']['tray']['default_icon'] else None
         select_def_icon = FileChooserComponent(id_='def_icon',
@@ -188,7 +186,7 @@ class GenericSettingsManager(SettingsController):
                                               file_path=up_path,
                                               allowed_extensions=allowed_exts)
 
-        sub_comps = [FormComponent([select_def_icon, select_up_icon, input_update_interval], spaces=False)]
+        sub_comps = [FormComponent([select_def_icon, select_up_icon], spaces=False)]
         return TabComponent(self.i18n['core.config.tab.tray'].capitalize(),
                             PanelComponent(sub_comps, id_='tray'), None, 'core.tray')
 
@@ -315,7 +313,18 @@ class GenericSettingsManager(SettingsController):
                                 opts=[(self.i18n['ask'].capitalize(), True, None),
                                       (self.i18n['no'].capitalize(), False, None)])
 
-        inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, inp_reboot]
+        try:
+            system_interval = system_minutes()
+            value = str(system_interval if system_interval is not None else self.configman.local_update_interval())
+        except (OSError, SubprocessError):
+            self.logger.warning('Could not read the system update interval', exc_info=True)
+            value = ''
+        self._shown_update_interval = value
+        interval = TextInputComponent(label=self.i18n['core.config.updates.interval'],
+                                      tooltip=self.i18n['core.config.updates.interval.tip'],
+                                      only_int=True, id_='updates_interval',
+                                      value=value)
+        inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, inp_reboot, interval]
         panel = PanelComponent([FormComponent(inputs, spaces=False)], id_='general')
         return TabComponent(self.i18n['core.config.tab.general'].capitalize(), panel, None, 'core.gen')
 
@@ -342,6 +351,23 @@ class GenericSettingsManager(SettingsController):
 
         # general
         gen_form = general.get_component_by_idx(0, FormComponent)
+        try:
+            interval = gen_form.get_component('updates_interval', TextInputComponent).get_int_value()
+        except ValueError:
+            interval = None
+        if not valid_minutes(interval):
+            return False, [self.i18n['core.config.updates.interval.invalid']]
+        try:
+            system_interval = system_minutes()
+        except (OSError, SubprocessError) as error:
+            return False, [escape(str(error))]
+        actual_interval = self.configman.local_update_interval() if system_interval is None else system_interval
+        if str(interval) == self._shown_update_interval:
+            interval = actual_interval
+        elif interval != actual_interval and str(actual_interval) != self._shown_update_interval:
+            return False, [self.i18n['core.config.updates.interval.changed']]
+        if system_interval is None:
+            core_config['updates']['periodic_interval'] = interval
 
         locale = gen_form.get_component('locale', SingleSelectComponent).get_selected()
 
@@ -411,9 +437,6 @@ class GenericSettingsManager(SettingsController):
         # tray
         tray_form = tray.get_component_by_idx(0, FormComponent)
 
-        updates_interval = tray_form.get_component('updates_interval', TextInputComponent).get_int_value()
-        core_config['updates']['check_interval'] = updates_interval
-
         def_icon_path = tray_form.get_component('def_icon', FileChooserComponent).file_path
         core_config['ui']['tray']['default_icon'] = def_icon_path if def_icon_path else None
 
@@ -432,7 +455,7 @@ class GenericSettingsManager(SettingsController):
 
         if previous_autoscale and not core_config['ui']['auto_scale']:
             self.logger.info("Deleting environment variable QT_AUTO_SCREEN_SCALE_FACTOR")
-            del os.environ['QT_AUTO_SCREEN_SCALE_FACTOR']
+            os.environ.pop('QT_AUTO_SCREEN_SCALE_FACTOR', None)
 
         core_config['ui']['scale_factor'] = ui_form.get_component('scalef').value / 100
 
@@ -469,9 +492,11 @@ class GenericSettingsManager(SettingsController):
 
         try:
             self.configman.save_config(core_config)
+            if system_interval is not None and interval != system_interval:
+                configure_timer(interval)
             return True, None
-        except Exception:
-            return False, [traceback.format_exc()]
+        except Exception as error:
+            return False, [escape(str(error))]
 
     def _save_views(self, views: Iterable[SettingsView], success_list: List[bool], warnings: List[str], watcher):
         success = False

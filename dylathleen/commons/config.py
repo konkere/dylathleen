@@ -3,6 +3,7 @@ import traceback
 from abc import abstractmethod, ABC
 from pathlib import Path
 from threading import Thread
+from tempfile import NamedTemporaryFile
 from typing import Optional
 
 import yaml
@@ -34,6 +35,19 @@ def read_config(file_path: str, template: dict, update_file: bool = False, updat
 def save_config(config: dict, file_path: str):
     with open(file_path, 'w+') as f:
         f.write(yaml.dump(config))
+
+
+def save_yaml_atomically(path: Path, config: dict):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            yaml.safe_dump(config, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 class ConfigManager(ABC):

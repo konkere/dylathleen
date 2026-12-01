@@ -13,4 +13,6 @@ def read() -> Namespace:
     updates_parser.add_argument('-f', '--format', help='Command output format. Default: %(default)s', choices=['text', 'json'], default='text')
     updates_parser.add_argument('--with-status', action='store_true', help='Include update check status in JSON output')
 
+    updates_parser.add_argument('--system-snapshot', action='store_true', help='Read the system update snapshot without refreshing it')
+
     return parser.parse_args()

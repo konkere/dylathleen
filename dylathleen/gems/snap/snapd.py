@@ -3,7 +3,7 @@ import traceback
 from logging import Logger
 from typing import Optional, List
 
-from requests import Session
+from requests import RequestException, Session
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection
 from urllib3.connectionpool import HTTPConnectionPool
@@ -77,6 +77,19 @@ class SnapdClient:
 
                 if json_res['status-code'] == 200:
                     return json_res['result']
+
+    def available_updates(self) -> List[dict]:
+        if not self.session:
+            return []
+        try:
+            response = self.session.get(f'{URL_BASE}/find', params={'select': 'refresh'}, timeout=30)
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload.get('result'), list) and payload.get('status-code') == 200:
+                return payload['result']
+        except (RequestException, ValueError, AttributeError) as error:
+            self.logger.warning('Could not list available Snap updates: %s', error)
+        return []
 
     def list_all_snaps(self) -> List[dict]:
         if self.session:

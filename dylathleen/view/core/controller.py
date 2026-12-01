@@ -435,7 +435,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             for man in self.managers:
                 self._can_work(man)
 
-    def list_updates(self, internet_available: bool = None) -> List[PackageUpdate]:
+    def list_updates(self, internet_available: bool = None, system_snapshot=None) -> List[PackageUpdate]:
         self._wait_to_be_ready()
 
         updates = []
@@ -445,7 +445,10 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
 
             for man in self.managers:
                 if self._can_work(man):
-                    man_updates = man.list_updates(internet_available=net_available)
+                    if system_snapshot is None:
+                        man_updates = man.list_updates(internet_available=net_available)
+                    else:
+                        man_updates = man.list_updates_from_snapshot(net_available, system_snapshot)
                     if man_updates:
                         updates.extend(man_updates)
 

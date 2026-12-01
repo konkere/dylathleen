@@ -26,7 +26,7 @@ from dylathleen.gems.debget.privileged import DebGetError, ROOT, NATIVE, atomic_
 
 FAILURES = (DebGetError, OSError, ValueError, KeyError, subprocess.SubprocessError, requests.RequestException)
 CHECK_FAILURE = re.compile(r'rate limit|failed|empty or missing|missing required|unable to|could not|ERROR!|skipping', re.I)
-SETTINGS = {'include_unsupported': False, 'refresh_interval': 5}
+SETTINGS = {'include_unsupported': False}
 
 
 class DebGetManager(SoftwareManager, SettingsController):
@@ -42,7 +42,6 @@ class DebGetManager(SoftwareManager, SettingsController):
         self.stale = set()
         self.inventory_warning = None
         self.resolved = {}
-        self.last_check = 0
         self.official_notified = set()
         self.warning = None
         self.lock = RLock()
@@ -180,6 +179,14 @@ class DebGetManager(SoftwareManager, SettingsController):
         if not internet_available:
             return []
         self._refresh(True)
+        return self._available_updates()
+
+    def list_updates_from_snapshot(self, internet_available, system_snapshot):
+        with self.lock:
+            self._set_snapshot(system_snapshot)
+            return self._available_updates()
+
+    def _available_updates(self):
         return [PackageUpdate(p.id, p.latest_version, p.get_type(), p.name)
                 for p in self._read_apps(read_launch=False) if p.update]
 
@@ -364,9 +371,6 @@ class DebGetManager(SoftwareManager, SettingsController):
 
     def _catalogue_action(self, command, root_password, watcher):
         try:
-            if command == 'update' and self.last_check and time.monotonic() - self.last_check < self._config()['refresh_interval'] * 60:
-                watcher.show_message(self._title(), self.i18n['debget.recent'])
-                return True
             recipes = catalogue.read_catalogue()
             local = [name for name, options in recipes.items() if any(r.repo == '99-local' for r in options)]
             sources = sorted({recipe.repo for options in recipes.values() for recipe in options})
@@ -380,7 +384,6 @@ class DebGetManager(SoftwareManager, SettingsController):
             if command == 'update':
                 with self.lock:
                     self.updates = client.pending_updates(lines)
-                    self.last_check = time.monotonic()
             problems = [line for line in lines if CHECK_FAILURE.search(line)]
             if problems:
                 self.warning = self.i18n['debget.partial'] + '\n' + '\n'.join(problems[-8:])
@@ -662,18 +665,13 @@ class DebGetManager(SoftwareManager, SettingsController):
         settings = self._config()
         unsupported = self._combo(self.i18n['debget.unsupported'], [
             (self.i18n['yes'].capitalize(), True), (self.i18n['no'].capitalize(), False)], settings['include_unsupported'])
-        interval = TextInputComponent(self.i18n['debget.refresh_interval'], value=str(settings['refresh_interval']), only_int=True)
-        yield SettingsView(self, PanelComponent([FormComponent([unsupported, interval])]), 'deb-get', ICON)
+        yield SettingsView(self, PanelComponent([FormComponent([unsupported])]), 'deb-get', ICON)
 
     def save_settings(self, component):
         try:
-            unsupported, interval = component.components[0].components
-            minutes = interval.get_int_value()
-            if minutes is None or not 0 <= minutes <= 120:
-                raise DebGetError(self.i18n['debget.invalid_interval'])
+            unsupported = component.components[0].components[0]
             self.settings_path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_file(self.settings_path, json.dumps({'include_unsupported': unsupported.get_selected(),
-                                                        'refresh_interval': minutes}), 0o600)
+            atomic_file(self.settings_path, json.dumps({'include_unsupported': unsupported.get_selected()}), 0o600)
             return True, None
         except FAILURES as error:
             return False, [escape(str(error))]

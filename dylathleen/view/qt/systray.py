@@ -4,10 +4,10 @@ import os
 import shutil
 import shlex
 import sys
-import traceback
+import time
 from io import StringIO
-from subprocess import Popen
-from threading import Lock, Thread
+from subprocess import Popen, SubprocessError
+from threading import Lock
 from typing import List, Optional, Tuple
 
 from PyQt5.QtCore import QThread, pyqtSignal, QCoreApplication, QSize
@@ -18,6 +18,7 @@ from dylathleen import __app_name__, DISPLAY_NAME
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.api.http import HttpClient
 from dylathleen.commons import system
+from dylathleen.commons.update_schedule import current_minutes
 from dylathleen.context import generate_i18n
 from dylathleen.view.core.tray_client import TRAY_CHECK_FILE
 from dylathleen.view.core.update import check_for_update
@@ -38,7 +39,7 @@ def list_updates(logger: logging.Logger) -> Optional[Tuple[List[PackageUpdate], 
     if not cli_path:
         logger.warning('"%s" seems not to be installed', CLI_NAME)
         return None
-    exitcode, output = system.execute(f'{shlex.quote(cli_path)} updates -f json --with-status')
+    exitcode, output = system.execute(f'{shlex.quote(cli_path)} updates -f json --with-status --system-snapshot')
     if exitcode != 0:
         logger.warning('Command "%s updates" returned exit code %s', CLI_NAME, exitcode)
         return None
@@ -56,34 +57,28 @@ class UpdateCheck(QThread):
 
     signal = pyqtSignal(list, bool, bool)
 
-    def __init__(self, check_interval: int, lock: Lock, check_file: bool, logger: logging.Logger, parent=None):
-        super(UpdateCheck, self).__init__(parent)
-        self.check_interval = check_interval
-        self.lock = lock
-        self.check_file = check_file
+    def __init__(self, logger: logging.Logger, parent=None):
+        super().__init__(parent)
         self.logger = logger
 
-    def _notify_updates(self):
-        with self.lock:
-            result = list_updates(self.logger)
-            if result is not None:
-                self.signal.emit(*result)
-
-        self.sleep(int(self.check_interval * 60))
-
     def run(self):
-        while True:
-            if self.check_file:
-                if os.path.exists(TRAY_CHECK_FILE):
-                    self._notify_updates()
-                    try:
-                        os.remove(TRAY_CHECK_FILE)
-                    except Exception:
-                        traceback.print_exc()
-                else:
-                    self.sleep(self.check_interval)
-            else:
-                self._notify_updates()
+        last_check = None
+        while not self.isInterruptionRequested():
+            try:
+                minutes = current_minutes()
+                try:
+                    os.remove(TRAY_CHECK_FILE)
+                    requested = True
+                except FileNotFoundError:
+                    requested = False
+                if requested or (minutes and (last_check is None or time.monotonic() - last_check >= minutes * 60)):
+                    result = list_updates(self.logger)
+                    last_check = time.monotonic()
+                    if result is not None:
+                        self.signal.emit(*result)
+            except (OSError, ValueError, SubprocessError):
+                self.logger.warning('Could not run the scheduled update check', exc_info=True)
+            self.sleep(5)
 
 
 class AppUpdateCheck(QThread):
@@ -161,14 +156,9 @@ class TrayIcon(QSystemTrayIcon):
         self.check_incomplete = False
         self.check_review_required = False
 
-        self.check_lock = Lock()
-        self.check_thread = UpdateCheck(check_interval=int(config['updates']['check_interval']), check_file=False, lock=self.check_lock, logger=logger)
+        self.check_thread = UpdateCheck(logger=logger)
         self.check_thread.signal.connect(self.notify_updates)
         self.check_thread.start()
-
-        self.recheck_thread = UpdateCheck(check_interval=5, check_file=True, lock=self.check_lock, logger=logger)
-        self.recheck_thread.signal.connect(self.notify_updates)
-        self.recheck_thread.start()
 
         self.update_thread = AppUpdateCheck(http_client=self.http_client, logger=self.logger, i18n=self.i18n)
         self.update_thread.start()
@@ -182,14 +172,6 @@ class TrayIcon(QSystemTrayIcon):
     def handle_click(self, reason):
         if reason == self.Trigger:
             self.show_manage_window()
-
-    def verify_updates(self, notify_user: bool = True):
-        Thread(target=self._verify_updates, args=(notify_user,), daemon=True).start()
-
-    def _verify_updates(self, notify_user: bool):
-        result = list_updates(self.logger)
-        if result is not None:
-            self.notify_updates(*result, notify_user=notify_user)
 
     def notify_updates(self, updates: List[PackageUpdate], check_incomplete: bool = False,
                        review_required: bool = False, notify_user: bool = True):
