@@ -15,7 +15,7 @@ from dylathleen.gems.flatpak import EXPORTS_PATH, VERSION_1_3, VERSION_1_2, VERS
 from dylathleen.gems.flatpak.constants import FLATHUB_URL
 
 RE_SEVERAL_SPACES = re.compile(r'\s+')
-RE_COMMIT = re.compile(r'(Latest commit|Commit)\s*:\s*(.+)')
+RE_HISTORY_COMMIT = re.compile(r'^ *Commit: *([0-9a-f]{64}) *$', re.M)
 RE_REQUIRED_RUNTIME = re.compile(r'Required\s+runtime\s+.+\(([\w./]+)\)\s*.+\s+remote\s+([\w+./]+)')
 OPERATION_UPDATE_SYMBOLS = {'i', 'u'}
 
@@ -50,22 +50,6 @@ def get_app_info_fields(app_id: str, branch: str, installation: str, fields: Lis
     return data
 
 
-def get_fields(app_id: str, branch: str, fields: List[str]) -> List[str]:
-    cmd = ['flatpak', 'info', app_id]
-
-    if branch:
-        cmd.append(branch)
-
-    info = new_subprocess(cmd).stdout
-
-    res = []
-    for o in new_subprocess(('grep', '-E', '({}):.+'.format('|'.join(fields)), '-o'), stdin=info).stdout:
-        if o:
-            res.append(o.decode().split(':')[-1].strip())
-
-    return res
-
-
 def is_installed():
     version = get_version()
     return False if version is None else True
@@ -84,13 +68,18 @@ def get_app_info(app_id: str, branch: str, installation: str) -> Optional[str]:
         return ''
 
 
-def get_commit(app_id: str, branch: str, installation: str) -> Optional[str]:
-    info = run_cmd(f'flatpak info {app_id} {branch} --{installation}')
+def _read_machine(*args):
+    return subprocess.check_output(('flatpak', *args), text=True, timeout=60, stderr=subprocess.DEVNULL,
+                                   env={**os.environ, 'LC_ALL': 'C.UTF-8', 'LANGUAGE': ''})
 
-    if info:
-        commits = RE_COMMIT.findall(info)
-        if commits:
-            return commits[0][1].strip()
+
+def get_commit(app_ref: str, installation: str) -> Optional[str]:
+    try:
+        commit = _read_machine('info', '--' + installation, '--show-commit', app_ref).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if re.fullmatch(r'[0-9a-f]{64}', commit):
+        return commit
 
 
 def list_installed(version: Tuple[str, ...]) -> List[dict]:
@@ -283,126 +272,45 @@ def downgrade(app_ref: str, commit: str, installation: str, root_password: Optio
                          wrong_error_phrases={'Warning'} if version < VERSION_1_12 else None)
 
 
-def get_app_commits(app_ref: str, origin: str, installation: str, handler: ProcessHandler) -> Optional[List[str]]:
-    try:
-        p = SimpleProcess(('flatpak', 'remote-info', '--log', origin, app_ref, f'--{installation}'))
-        success, output = handler.handle_simple(p)
-        if output.startswith('error:'):
-            return
-        else:
-            return re.findall(r'Commit+:\s(.+)', output)
-    except Exception:
-        raise NoInternetException()
-
-
 def get_app_commits_data(app_ref: str, origin: str, installation: str, full_str: bool = True) -> List[dict]:
-    log = run_cmd(f'flatpak remote-info --log {origin} {app_ref} --{installation}')
+    try:
+        log = _read_machine('remote-info', '--log', '--' + installation, origin, app_ref)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise NoInternetException() from error
 
-    if not log:
-        raise NoInternetException()
-
-    res = re.findall(r'(Commit|Subject|Date):\s(.+)', log)
-
+    parts = RE_HISTORY_COMMIT.split(log)
     commits = []
-
-    commit = {}
-
-    for idx, data in enumerate(res):
-        attr = data[0].strip().lower()
-        commit[attr] = data[1].strip()
-
-        if attr == 'commit':
-            commit[attr] = commit[attr] if full_str else commit[attr][0:8]
-
-        if attr == 'date':
-            commit[attr] = datetime.strptime(commit[attr], '%Y-%m-%d %H:%M:%S +0000')
-
-        if (idx + 1) % 3 == 0:
-            commits.append(commit)
-            commit = {}
-
+    for commit, fields in zip(parts[1::2], parts[2::2]):
+        details = dict(re.findall(r'^ *(Subject|Date): *(.*)$', fields, re.M))
+        date = details.get('Date', '')
+        try:
+            date = datetime.strptime(date, '%Y-%m-%d %H:%M:%S %z').replace(tzinfo=None)
+        except ValueError:
+            pass
+        commits.append({'commit': commit if full_str else commit[:8],
+                        'subject': details.get('Subject', ''), 'date': date})
     return commits
 
 
-def search(version: Tuple[str, ...], word: str, installation: str, app_id: bool = False) -> Optional[List[dict]]:
+def search(word: str, installation: str) -> List[dict]:
+    try:
+        arch = _read_machine('--default-arch').strip()
+        output = _read_machine('search', '--' + installation, '--arch=' + arch,
+                               '--columns=name,description,application,version,branch,remotes', '--', word)
+    except (OSError, subprocess.SubprocessError):
+        return []
 
-    res = run_cmd(f'flatpak search {word} --{installation}', lang=None)
-
-    if not res:
-        return
-
-    found = None
-    split_res = res.strip().split('\n')
-
-    if split_res and '\t' in split_res[0]:
-        found = []
-        for info in split_res:
-            if info:
-                info_list = info.split('\t')
-                if version >= VERSION_1_3:
-                    id_ = info_list[2].strip()
-
-                    if app_id and id_ != word:
-                        continue
-
-                    pkg_ver = info_list[3].strip()
-                    app = {
-                        'name': info_list[0].strip(),
-                        'description': info_list[1].strip(),
-                        'id': id_,
-                        'version': pkg_ver,
-                        'latest_version': pkg_ver,
-                        'branch': info_list[4].strip(),
-                        'origin': info_list[5].strip(),
-                        'runtime': False,
-                        'arch': None,  # unknown at this moment,
-                        'ref': None  # unknown at this moment
-                    }
-                elif version >= VERSION_1_2:
-                    id_ = info_list[1].strip()
-
-                    if app_id and id_ != word:
-                        continue
-
-                    desc = info_list[0].split('-')
-                    pkg_ver = info_list[2].strip()
-                    app = {
-                        'name': desc[0].strip(),
-                        'description': desc[1].strip(),
-                        'id': id_,
-                        'version': pkg_ver,
-                        'latest_version': pkg_ver,
-                        'branch': info_list[3].strip(),
-                        'origin': info_list[4].strip(),
-                        'runtime': False,
-                        'arch': None,  # unknown at this moment,
-                        'ref': None  # unknown at this moment
-                    }
-                else:
-                    id_ = info_list[0].strip()
-
-                    if app_id and id_ != word:
-                        continue
-
-                    pkg_ver = info_list[1].strip()
-                    app = {
-                        'name': '',
-                        'description': info_list[4].strip(),
-                        'id': id_,
-                        'version': pkg_ver,
-                        'latest_version': pkg_ver,
-                        'branch': info_list[2].strip(),
-                        'origin': info_list[3].strip(),
-                        'runtime': False,
-                        'arch': None,  # unknown at this moment,
-                        'ref': None  # unknown at this moment
-                    }
-
-                found.append(app)
-
-                if app_id and len(found) > 0:
-                    break
-
+    found = []
+    for line in output.splitlines():
+        fields = line.split('\t')
+        if len(fields) != 6:
+            continue
+        name, description, app_id, version, branch, remotes = fields
+        for origin in remotes.split(','):
+            if app_id and branch and origin.strip():
+                found.append(dict(name=name or app_id, description=description, id=app_id, version=version or None,
+                                  latest_version=version or None, branch=branch, origin=origin.strip(), arch=arch,
+                                  installation=installation))
     return found
 
 
@@ -426,19 +334,12 @@ def has_remotes_set() -> bool:
 
 def list_remotes() -> Dict[str, Set[str]]:
     res = {'system': set(), 'user': set()}
-    output = run_cmd('flatpak remotes').strip()
-
-    if output:
-        lines = output.split('\n')
-
-        for line in lines:
-            remote = line.split('\t')
-
-            if 'system' in remote[1]:
-                res['system'].add(remote[0].strip())
-            elif 'user' in remote[1]:
-                res['user'].add(remote[0].strip())
-
+    for scope in res:
+        try:
+            output = _read_machine('remotes', '--' + scope, '--columns=name')
+            res[scope] = set(output.split())
+        except (OSError, subprocess.SubprocessError):
+            continue
     return res
 
 

@@ -14,7 +14,7 @@ from dylathleen.commons.installed_files import InstalledFiles
 def _read(*args):
     result = subprocess.run(['flatpak', *args], stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=60,
-                            env={**os.environ, 'LC_ALL': 'C.UTF-8'}, check=True)
+                            env={**os.environ, 'LC_ALL': 'C.UTF-8', 'LANGUAGE': ''}, check=True)
     return result.stdout
 
 
@@ -67,6 +67,9 @@ def inventory(scope, online):
     rows = {}
     for line in output.splitlines():
         parts = line.split('\t')
+        # Flatpak 1.12 omits the final column if the deployment has no options.
+        if len(parts) == 7:
+            parts.append('')
         if len(parts) != 8:
             continue
         ref, origin, commit, version, name, description, required_runtime, options = parts

@@ -14,7 +14,7 @@ def flatpak(*args):
     subprocess.run(['flatpak', *args], check=True)
 
 
-def publish(root, name, version, build):
+def publish(root, name, version, build, branch='stable'):
     app_id = 'org.example.' + name
     stage = root / name
     data = stage / 'files/share/app-info/xmls'
@@ -29,14 +29,14 @@ def publish(root, name, version, build):
            f'<releases><release version="{version}" timestamp="1234567890"/></releases>'
            '</component></components>')
     (data / (app_id + '.xml.gz')).write_bytes(gzip.compress(xml.encode()))
-    flatpak('build-export', '--update-appstream', root / 'repo', stage, 'stable')
+    flatpak('build-export', '--update-appstream', root / 'repo', stage, branch)
 
 
 with TemporaryDirectory() as temp:
     root = Path(temp)
     os.environ.update(HOME=temp, XDG_CACHE_HOME=temp + '/cache', XDG_DATA_HOME=temp + '/data',
                       XDG_CONFIG_HOME=temp + '/config', FLATPAK_USER_DIR=temp + '/installation',
-                      LC_ALL='C.UTF-8', GSETTINGS_BACKEND='memory')
+                      LC_ALL='C.UTF-8', LANGUAGE='ru_RU:en', GSETTINGS_BACKEND='memory')
     arch = subprocess.check_output(['flatpak', '--default-arch'], text=True).strip()
     runtime = root / 'platform'
     (runtime / 'usr').mkdir(parents=True)
@@ -74,4 +74,27 @@ with TemporaryDirectory() as temp:
     assert manager.upgrade(plan, None, watcher)
     refreshed = manager.read_installed(None, internet_available=True).installed
     assert not any(pkg.update for pkg in refreshed)
-    assert next(pkg for pkg in refreshed if pkg.id == gimp.id).version == '3.2.8'
+    updated = next(pkg for pkg in refreshed if pkg.id == gimp.id)
+    assert updated.version == '3.2.8'
+    assert manager.downgrade(updated, None, watcher)
+    downgraded = next(p for p in manager.read_installed(None, internet_available=False).installed if p.id == gimp.id)
+    assert downgraded.commit == gimp.commit and downgraded.version == '3.2.4'
+    assert not manager.downgrade(downgraded, None, watcher)
+    print('Rollback and oldest commit checked with Russian locale.', flush=True)
+
+    publish(root, 'Gimp', '3.3.0', 3, 'beta')
+    flatpak('install', '--user', '-y', 'fixture', f'app/{gimp.id}/{arch}/beta')
+    assert manager.uninstall(downgraded, None, watcher, None).success
+    results = manager.search(gimp.id, None)
+    assert [app.branch for app in results.installed] == ['beta'], results.installed
+    stable, = [app for app in results.new if app.branch == 'stable']
+    assert stable.can_be_installed()
+    context.root_user = False
+    manager.configman = Mock()
+    manager.configman.get_config.return_value = {'installation_level': 'user'}
+    result = manager.install(stable, None, None, watcher)
+    assert result.success, watcher.mock_calls
+    deployed = result.installed[0]
+    assert deployed.installed and deployed.ref == downgraded.ref and deployed.version == '3.2.8'
+    assert {app.branch for app in manager.search(gimp.id, None).installed} == {'stable', 'beta'}
+    print('Installed beta remained visible while removed stable became installable in a repeated search.', flush=True)

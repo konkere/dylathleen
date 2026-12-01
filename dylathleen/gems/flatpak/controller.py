@@ -1,6 +1,7 @@
 import os
 import re
 import shlex
+import subprocess
 import traceback
 from datetime import datetime
 from operator import attrgetter
@@ -25,7 +26,7 @@ from dylathleen.gems.flatpak import flatpak, CONFIG_FILE, UPDATES_IGNORED_FILE, 
 from dylathleen.gems.flatpak.config import FlatpakConfigManager
 from dylathleen.gems.flatpak.constants import FLATHUB_API_URL
 from dylathleen.gems.flatpak.model import FlatpakApplication
-from dylathleen.gems.flatpak.inventory import application_files, deployments
+from dylathleen.gems.flatpak.inventory import application_files, deployments, inventory
 from dylathleen.gems.flatpak.worker import FlatpakAsyncDataLoader
 
 DATE_FORMAT = '%Y-%m-%dT%H:%M:%S.000Z'
@@ -76,8 +77,11 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
     def _get_search_remote(self) -> str:
         remotes = flatpak.list_remotes()
+        preferred = 'system' if self.context.root_user else self.configman.get_config()['installation_level']
 
-        if remotes['system']:
+        if preferred in remotes and remotes[preferred]:
+            remote_level = preferred
+        elif remotes['system']:
             remote_level = 'system'
         elif remotes['user']:
             remote_level = 'user'
@@ -89,28 +93,24 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
     def search(self, words: str, disk_loader: DiskCacheLoader, limit: int = -1) -> SearchResult:
         remote_level = self._get_search_remote()
-
-        res = SearchResult([], [], 0)
-        apps_found = flatpak.search(flatpak.get_version(), words, remote_level)
-
-        if apps_found:
-            already_read = set()
-            installed_apps = self.read_installed(disk_loader=disk_loader, internet_available=True).installed
-
-            if installed_apps:
-                for app_found in apps_found:
-                    for installed_app in installed_apps:
-                        if app_found['id'] == installed_app.id:
-                            res.installed.append(installed_app)
-                            already_read.add(app_found['id'])
-
-            if len(apps_found) > len(already_read):
-                for app_found in apps_found:
-                    if app_found['id'] not in already_read:
-                        res.new.append(self._map_to_model(app_found, False, disk_loader)[0])
-
-        res.total = len(res.installed) + len(res.new)
-        return res
+        found = flatpak.search(words, remote_level)
+        ids = {row['id'] for row in found}
+        term = words.casefold()
+        rows = [row for row in deployments(False) if not row['runtime'] and (
+            row['id'] in ids or any(term in row[key].casefold() for key in ('id', 'name', 'description')))]
+        keys = ('id', 'arch', 'branch', 'origin', 'installation')
+        deployed = {tuple(row[key] for key in keys) for row in rows}
+        if limit > 0:
+            rows = rows[:limit]
+        ignored = self._read_ignored_updates()
+        installed = [self._map_to_model(row, True, disk_loader)[0] for row in rows]
+        for model in installed:
+            model.updates_ignored = model.get_update_ignore_key() in ignored
+        available = [row for row in found if tuple(row[key] for key in keys) not in deployed]
+        if limit > 0:
+            available = available[:max(0, limit - len(installed))]
+        new = [self._map_to_model(row, False, disk_loader)[0] for row in available]
+        return SearchResult(installed, new, len(installed) + len(new))
 
     def read_installed(self, disk_loader: Optional[DiskCacheLoader], limit: int = -1, only_apps: bool = False, pkg_types: Set[Type[SoftwarePackage]] = None,
                        internet_available: bool = None, wait_async_data: bool = False) -> SearchResult:
@@ -136,8 +136,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
         history = self.get_history(pkg, full_commit_str=True)
 
-        # downgrade is not possible if the app current commit in the first one:
-        if history.pkg_status_idx == len(history.history) - 1:
+        if history.pkg_status_idx < 0 or history.pkg_status_idx + 1 >= len(history.history):
             watcher.show_message(self.i18n['flatpak.downgrade.impossible.title'],
                                  self.i18n['flatpak.downgrade.impossible.body'].format(bold(pkg.name)),
                                  MessageType.ERROR)
@@ -264,31 +263,12 @@ class FlatpakManager(SoftwareManager, SettingsController):
             return info
 
     def get_history(self, pkg: FlatpakApplication, full_commit_str: bool = False) -> PackageHistory:
-        pkg.commit = flatpak.get_commit(pkg.id, pkg.branch, pkg.installation)
-        pkg_commit = pkg.commit if pkg.commit else None
-
-        if pkg_commit and not full_commit_str:
-            pkg_commit = pkg_commit[0:8]
-
-        commits = flatpak.get_app_commits_data(pkg.ref, pkg.origin, pkg.installation, full_str=full_commit_str)
-
-        status_idx = 0
-        commit_found = False
-
-        if pkg_commit is None and len(commits) > 1 and commits[0]['commit'] == '(null)':
-            del commits[0]
-            pkg_commit = commits[0]
-            commit_found = True
-
-        if not commit_found:
-            for idx, data in enumerate(commits):
-                if data['commit'] == pkg_commit:
-                    status_idx = idx
-                    commit_found = True
-                    break
-
-        if not commit_found and pkg_commit and commits[0]['commit'] == '(null)':
-            commits[0]['commit'] = pkg_commit
+        current = flatpak.get_commit(pkg.ref, pkg.installation)
+        commits = flatpak.get_app_commits_data(pkg.ref, pkg.origin, pkg.installation)
+        status_idx = next((idx for idx, data in enumerate(commits) if data['commit'] == current), -1)
+        if not full_commit_str:
+            for entry in commits:
+                entry['commit'] = entry['commit'][:8]
 
         return PackageHistory(pkg=pkg, history=commits, pkg_status_idx=status_idx)
 
@@ -321,21 +301,21 @@ class FlatpakManager(SoftwareManager, SettingsController):
                                      type_=MessageType.ERROR)
                 return TransactionResult(success=False, installed=[], removed=[])
 
-            pkg.installation = install_level
+            installation = install_level
         else:
             user_level = watcher.request_confirmation(title=self.i18n['flatpak.install.install_level.title'],
                                                       body=self.i18n['flatpak.install.install_level.body'].format(bold(pkg.name)),
                                                       confirmation_label=self.i18n['no'].capitalize(),
                                                       deny_label=self.i18n['yes'].capitalize())
-            pkg.installation = 'user' if user_level else 'system'
+            installation = 'user' if user_level else 'system'
 
         remotes = flatpak.list_remotes()
 
         handler = ProcessHandler(watcher)
 
-        if pkg.installation == 'user' and not remotes['user']:
+        if installation == 'user' and not remotes['user']:
             handler.handle_simple(flatpak.set_default_remotes('user'))
-        elif pkg.installation == 'system' and not remotes['system']:
+        elif installation == 'system' and not remotes['system']:
             if user.is_root():
                 handler.handle_simple(flatpak.set_default_remotes('system'))
             else:
@@ -351,66 +331,52 @@ class FlatpakManager(SoftwareManager, SettingsController):
                         watcher.print("Operation cancelled")
                         return TransactionResult(success=False, installed=[], removed=[])
 
-        # retrieving all installed so it will be possible to know the additional installed runtimes after the operation succeeds
-        flatpak_version = flatpak.get_version()
-        installed = flatpak.list_installed(flatpak_version)
-        installed_by_level = {'{}:{}:{}'.format(p['id'], p['name'], p['branch']) for p in installed if p['installation'] == pkg.installation} if installed else None
+        if not self._make_exports_dir(watcher):
+            return TransactionResult.fail()
 
-        if not self._make_exports_dir(handler.watcher):
-            return TransactionResult(success=False, installed=[], removed=[])
+        try:
+            before = {(row['ref'], row['origin']) for row in inventory(installation, False)}
+        except (OSError, subprocess.SubprocessError) as error:
+            self.logger.warning('Cannot read Flatpak installation before installing %s: %s', pkg.id, error)
+            return TransactionResult.fail()
 
-        installed, output = handler.handle_simple(flatpak.install(str(pkg.id), pkg.origin, pkg.installation,
-                                                                  flatpak_version))
-
+        version = flatpak.get_version()
+        # Search results include a branch and the architecture used for the search.
+        ref = pkg.ref or ('/'.join(('app', pkg.id, pkg.arch or '', pkg.branch)) if pkg.branch else pkg.id)
+        installed, output = handler.handle_simple(flatpak.install(ref, pkg.origin, installation, version))
         if not installed and 'error: No ref chosen to resolve matches' in output:
-            ref_opts = RE_INSTALL_REFS.findall(output)
-
-            if ref_opts and len(ref_opts) > 1:
-                view_opts = [InputOption(label=o, value=o.strip()) for o in ref_opts if o]
-                ref_select = SingleSelectComponent(type_=SelectViewType.RADIO, options=view_opts, default_option=view_opts[0], label='')
+            refs = RE_INSTALL_REFS.findall(output)
+            if len(refs) > 1:
+                options = [InputOption(label=option, value=option.strip()) for option in refs]
+                select = SingleSelectComponent(type_=SelectViewType.RADIO, options=options,
+                                               default_option=options[0], label='')
                 if watcher.request_confirmation(title=self.i18n['flatpak.install.ref_choose.title'],
                                                 body=self.i18n['flatpak.install.ref_choose.body'].format(bold(pkg.name)),
-                                                components=[ref_select],
-                                                confirmation_label=self.i18n['proceed'].capitalize(),
+                                                components=[select], confirmation_label=self.i18n['proceed'].capitalize(),
                                                 deny_label=self.i18n['cancel'].capitalize()):
-                    ref = ref_select.get_selected()
-                    installed, output = handler.handle_simple(flatpak.install(ref, pkg.origin, pkg.installation,
-                                                                              flatpak_version))
-                    pkg.ref = ref
-                    pkg.runtime = 'runtime' in ref
-                else:
-                    watcher.print('Aborted by the user')
-                    return TransactionResult.fail()
-            else:
-                return TransactionResult.fail()
-
-        if installed:
-            try:
-                fields = flatpak.get_fields(str(pkg.id), pkg.branch, ['Ref', 'Branch'])
-
-                if fields:
-                    pkg.ref = fields[0]
-                    pkg.branch = fields[1]
-            except Exception:
-                traceback.print_exc()
-
-        if installed:
-            new_installed = [pkg]
-            current_installed = flatpak.list_installed(flatpak_version)
-            current_installed_by_level = [p for p in current_installed if p['installation'] == pkg.installation] if current_installed else None
-
-            if current_installed_by_level and (not installed_by_level or len(current_installed_by_level) > len(installed_by_level) + 1):
-                pkg_key = '{}:{}:{}'.format(pkg.id, pkg.name, pkg.branch)
-                net_available = self.context.is_internet_available()
-                for p in current_installed_by_level:
-                    current_key = '{}:{}:{}'.format(p['id'], p['name'], p['branch'])
-                    if current_key != pkg_key and (not installed_by_level or current_key not in installed_by_level):
-                        new_installed.append(self._map_to_model(app_json=p, installed=True,
-                                                                disk_loader=disk_loader, internet=net_available)[0])
-
-            return TransactionResult(success=installed, installed=new_installed, removed=[])
-        else:
+                    ref = select.get_selected()
+                    installed, output = handler.handle_simple(flatpak.install(ref, pkg.origin, installation, version))
+        if not installed:
             return TransactionResult.fail()
+
+        try:
+            current = inventory(installation, False)
+        except (OSError, subprocess.SubprocessError) as error:
+            self.logger.warning('Cannot read Flatpak installation after installing %s: %s', pkg.id, error)
+            return TransactionResult.fail()
+
+        primary = next((row for row in current if row['ref'] == ref and row['origin'] == pkg.origin), None)
+        if primary is None:
+            primary = next((row for row in current if row['id'] == pkg.id and not row['runtime']
+                            and row['origin'] == pkg.origin and (not pkg.branch or row['branch'] == pkg.branch)
+                            and (not pkg.arch or row['arch'] == pkg.arch)), None)
+        if primary is None:
+            self.logger.warning('Flatpak did not report the installed deployment for %s', pkg.id)
+            return TransactionResult.fail()
+
+        added = [row for row in current if row is not primary and (row['ref'], row['origin']) not in before]
+        models = [self._map_to_model(row, True, disk_loader, internet=False)[0] for row in [primary, *added]]
+        return TransactionResult(True, models, [])
 
     def is_enabled(self):
         return self.enabled

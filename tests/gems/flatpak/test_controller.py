@@ -1,8 +1,47 @@
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from dylathleen.gems.flatpak.controller import FlatpakManager
 from dylathleen.gems.flatpak.model import FlatpakApplication
+
+
+class FlatpakManagerStateTest(TestCase):
+    def setUp(self):
+        context = Mock()
+        context.cache_factory.new.return_value.get.return_value = None
+        self.manager = FlatpakManager(context)
+        self.manager._read_ignored_updates = Mock(return_value=set())
+
+    @patch('dylathleen.gems.flatpak.controller.flatpak.search')
+    @patch('dylathleen.gems.flatpak.controller.deployments')
+    def test_search_distinguishes_branch_scope_architecture_and_origin(self, deployments, search):
+        base = dict(id='org.example.App', name='Example', description='', branch='stable', origin='catalogue',
+                    arch='x86_64', installation='user')
+        search.return_value = [base, {**base, 'origin': 'alternate'}]
+        installed = dict(base, runtime=False)
+        scopes = ({'branch': 'beta'}, {'arch': 'i386'}, {'installation': 'system'})
+        deployments.return_value = [dict(installed, **changes) for changes in scopes]
+        with patch.object(self.manager, '_get_search_remote', return_value='user'):
+            result = self.manager.search('Example', None)
+            self.assertEqual(len(result.installed), 3)
+            self.assertEqual([app.origin for app in result.new], ['catalogue', 'alternate'])
+            deployments.return_value.append(installed)
+            result = self.manager.search('Example', None)
+            self.assertEqual([app.origin for app in result.new], ['alternate'])
+        self.assertTrue(all(call.args == (False,) for call in deployments.call_args_list))
+
+    @patch('dylathleen.gems.flatpak.controller.flatpak.downgrade')
+    @patch('dylathleen.gems.flatpak.controller.flatpak.get_app_commits_data')
+    @patch('dylathleen.gems.flatpak.controller.flatpak.get_commit', return_value='a' * 64)
+    def test_downgrade_requires_the_installed_commit_in_history(self, get_commit, history, downgrade):
+        self.manager._make_exports_dir = Mock(return_value=True)
+        pkg = FlatpakApplication(id='org.example.App', name='Example', origin='fixture',
+                                 ref='app/org.example.App/x86_64/stable', installation='user', installed=True)
+        for entries in ([], [{'commit': 'b' * 64}, {'commit': 'c' * 64}]):
+            history.return_value = entries
+            self.assertFalse(self.manager.downgrade(pkg, None, Mock()))
+        downgrade.assert_not_called()
+        get_commit.assert_called_with(pkg.ref, 'user')
 
 
 class FlatpakManagerSortUpdateOrderTest(TestCase):
