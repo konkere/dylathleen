@@ -5,6 +5,7 @@ from typing import Optional, Iterable, Tuple
 
 from dylathleen.api.abstract.model import SoftwarePackage, CustomSoftwareAction
 from dylathleen.commons import resource
+from dylathleen.commons.html import description_text
 from dylathleen.gems.appimage import ROOT_DIR, INSTALLATION_DIR
 from dylathleen.gems.appimage.sources import UpdateSource
 from dylathleen.view.util.translation import I18n
@@ -58,7 +59,8 @@ class AppImage(SoftwarePackage):
                  update_source=None, current_release=None, install_id=None, desktop_entry=None,
                  catalogue_id=None, source_page=None, manual_source=False, **kwargs):
         super(AppImage, self).__init__(id=install_id or catalogue_id or name, name=name, version=version, latest_version=version,
-                                       icon_url=url_icon, license=license, description=description,
+                                       icon_url=url_icon, license=license,
+                                       description=description_text(description) if description else description,
                                        installed=installed)
         self.source = source
 
@@ -95,6 +97,13 @@ class AppImage(SoftwarePackage):
 
     def can_be_installed(self):
         return not self.installed and bool(self.update_source or self.url_download)
+
+    def alternative_install_action(self):
+        if not self.installed and self.source_problem in {'catalogue_unsupported', 'catalogue_no_link'}:
+            return CustomSoftwareAction('appimage.source.install_short', 'appimage.source.install',
+                                        self.get_type_icon_path(), 'install_source', requires_root=False,
+                                        requires_internet=True, requires_confirmation=False,
+                                        i18n_description_key='appimage.source.install')
 
     def has_history(self):
         return self.installed and self.update_source is not None and self.update_source.kind == 'github_releases'
@@ -189,6 +198,10 @@ class AppImage(SoftwarePackage):
     def get_update_check_message(self) -> Optional[str]:
         if self.source_problem:
             return self.i18n[f'appimage.source.{self.source_problem}']
+
+    def get_update_check_label(self) -> Optional[str]:
+        if self.source_problem:
+            return self.i18n['appimage.source.check_status' if self.installed else 'appimage.source.unavailable_status']
 
     def get_custom_actions(self) -> Optional[Iterable[CustomSoftwareAction]]:
         if self.installed:

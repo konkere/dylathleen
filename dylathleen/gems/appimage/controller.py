@@ -104,7 +104,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         selected = next((option for option in options if option.value == default), options[0])
         return SingleSelectComponent(SelectViewType.COMBO, self.i18n[label], options, selected, max_width=560)
 
-    def _source_form(self, watcher, source=None, with_name=False):
+    def _source_form(self, watcher, source=None, with_name=False, default_name=''):
         kinds = [('GitHub Releases', 'github_releases'), ('HTTPS', 'https')]
         if not with_name:
             kinds.append((self.i18n['appimage.source.manual'], 'manual'))
@@ -120,7 +120,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         keyring = TextInputComponent(self.i18n['appimage.source.keyring'], value=source.keyring if source else '')
         digest = TextInputComponent('SHA-256 (HTTPS)', value=source.expected_sha256 if source else '')
         signature = TextInputComponent(self.i18n['appimage.source.signature'], value=source.signature_url if source else '')
-        name = TextInputComponent(self.i18n['name'].capitalize())
+        name = TextInputComponent(self.i18n['name'].capitalize(), value=default_name)
         fields = [name] if with_name else []
         fields.extend((kind, address, channel, selector, digest, keyring, signature))
         title = self.i18n['appimage.source.install' if with_name else 'appimage.source.configure']
@@ -213,9 +213,9 @@ class AppImageManager(SoftwareManager, SettingsController):
         pkg.url_download = selected.url
         pkg.source_problem = None
 
-    def install_source(self, root_password, watcher):
+    def install_source(self, root_password, watcher, pkg=None):
         try:
-            values = self._source_form(watcher, with_name=True)
+            values = self._source_form(watcher, with_name=True, default_name=pkg.name if pkg else '')
             if values is None:
                 return False
             source, name = values
@@ -223,12 +223,13 @@ class AppImageManager(SoftwareManager, SettingsController):
             if not selected:
                 return False
             source, release, selected_artifact = selected
-            pkg = AppImage(name=name or (source.location.rsplit('/', 1)[-1] if source.kind == 'github_releases'
-                                         else selected_artifact.name.removesuffix('.AppImage')),
-                           repository='https://github.com/' + source.location if source.kind == 'github_releases' else None,
-                           i18n=self.i18n)
-            self._set_artifact(pkg, source, release, selected_artifact)
-            return self._install(pkg, watcher).success
+            installation = AppImage(name=name or (source.location.rsplit('/', 1)[-1] if source.kind == 'github_releases'
+                                                    else selected_artifact.name.removesuffix('.AppImage')),
+                                    repository='https://github.com/' + source.location if source.kind == 'github_releases' else None,
+                                    catalogue_id=pkg.catalogue_id if pkg else None,
+                                    description=pkg.description if pkg else None, i18n=self.i18n)
+            self._set_artifact(installation, source, release, selected_artifact)
+            return self._install(installation, watcher).success
         except (SourceError, OSError, ValueError) as error:
             self._report_source_error(watcher, error)
             return False

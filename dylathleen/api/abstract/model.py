@@ -121,6 +121,9 @@ class SoftwarePackage(ABC):
     def can_be_installed(self):
         return not self.installed
 
+    def alternative_install_action(self):
+        return None
+
     def is_update_ignored(self) -> bool:
         return False
 
@@ -245,6 +248,9 @@ class SoftwarePackage(ABC):
         return self.name
 
     def get_update_check_message(self) -> Optional[str]:
+        return None
+
+    def get_update_check_label(self) -> Optional[str]:
         return None
 
     def update_version_label(self, i18n):

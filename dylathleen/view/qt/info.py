@@ -1,5 +1,6 @@
 import subprocess
 from collections.abc import Iterable
+from html import escape
 from subprocess import Popen
 
 from PyQt5.QtCore import Qt
@@ -17,6 +18,7 @@ from dylathleen.view.util import resource
 from dylathleen.view.util.translation import I18n
 
 IGNORED_ATTRS = {'name', '__app__'}
+WRAPPED_ATTRS = {'description', 'summary', 'installation_status', 'source_status'}
 
 
 class InfoDialog(QDialog):
@@ -47,6 +49,7 @@ class InfoDialog(QDialog):
         self.gbox_info = QGroupBox()
         self.gbox_info.setObjectName('fields')
         self.gbox_info.setLayout(QGridLayout())
+        self.gbox_info.layout().setColumnStretch(1, 1)
 
         comps_container.layout().addWidget(self.gbox_info)
 
@@ -84,17 +87,26 @@ class InfoDialog(QDialog):
                     val = i18n_val
                     show_val = val
 
-                text = QLineEdit()
+                if attr in WRAPPED_ATTRS:
+                    text = QLabel(val)
+                    text.setTextFormat(Qt.PlainText)
+                    text.setText(val)
+                    text.setWordWrap(True)
+                    text.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+                    text.setFocusPolicy(Qt.StrongFocus)
+                    text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                else:
+                    text = QLineEdit()
+                    text.setText(val)
+                    text.setCursorPosition(0)
+                    text.setReadOnly(True)
                 text.setObjectName('field_value')
-                text.setToolTip(val if is_file_list else show_val)
-                text.setText(val)
-                text.setCursorPosition(0)
-                text.setReadOnly(True)
+                text.setToolTip('<p>' + escape(val if is_file_list else show_val).replace('\n', '<br>') + '</p>')
 
                 label = QLabel(i18n.get(i18n_key, i18n.get(attr.lower(), attr)).capitalize())
                 label.setObjectName('field_name')
 
-                self.gbox_info.layout().addWidget(label, idx, 0)
+                self.gbox_info.layout().addWidget(label, idx, 0, Qt.AlignTop)
                 self.gbox_info.layout().addWidget(text, idx, 1)
 
                 self._add_field_actions(idx, label.text(), val, show_val)
@@ -128,10 +140,9 @@ class InfoDialog(QDialog):
 
         lower_container.layout().addWidget(self.bt_close)
         layout.addWidget(lower_container)
-        self.setMinimumWidth(int(self.gbox_info.sizeHint().width() * 1.2))
-
-        screen_height = get_current_screen_geometry().height()
-        self.setMaximumHeight(int(screen_height * 0.8))
+        screen = get_current_screen_geometry()
+        self.setMinimumWidth(min(620, int(screen.width() * 0.9)))
+        self.setMaximumHeight(int(screen.height() * 0.8))
         self.adjustSize()
 
     @staticmethod

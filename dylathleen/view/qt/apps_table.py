@@ -403,7 +403,10 @@ class PackagesTable(QTableWidget):
                                         callback=install,
                                         tip=self.i18n['manage_window.bt_install.tip'])
         else:
-            item = None
+            action = pkg.model.alternative_install_action()
+            item = self._gen_row_button(text=self.i18n[action.i18n_label_key], name='bt_install_source',
+                                        callback=lambda: self.window.begin_execute_custom_action(pkg, action),
+                                        tip=self.i18n[action.i18n_description_key]) if action else None
 
         toolbar.add_widget(item)
         toolbar.add_space()
@@ -469,7 +472,11 @@ class PackagesTable(QTableWidget):
         check_message = pkg.model.get_update_check_message()
         if check_message:
             tooltip = f'{tooltip}\n{check_message}'
-            label_version.setText(f'{label_version.text()}\n{check_message}')
+            status = pkg.model.get_update_check_label()
+            if status and not pkg.model.version:
+                label_version.setText(status)
+            else:
+                label_version.setText(f'{label_version.text()}\n{status or check_message}')
 
         if getattr(pkg.model, 'runtime', False) and pkg.model.installed and pkg.model.get_type() == 'flatpak':
             model = pkg.model
@@ -574,6 +581,7 @@ class PackagesTable(QTableWidget):
     def _set_col_description(self, col: int, pkg: PackageView, screen_width: int):
         item = QLabel()
         item.setObjectName('app_description')
+        item.setTextFormat(Qt.PlainText)
 
         if pkg.model.description is not None or not pkg.model.is_application() or pkg.model.status == PackageStatus.READY:
             desc = pkg.model.description.split('\n')[0] if pkg.model.description else pkg.model.description
@@ -592,7 +600,7 @@ class PackagesTable(QTableWidget):
             item.setText(desc)
 
         if pkg.model.description:
-            item.setToolTip(pkg.model.description)
+            item.setToolTip('<p>' + escape(pkg.model.description).replace('\n', '<br>') + '</p>')
 
         if getattr(pkg.model, 'runtime', False) and pkg.model.installed and pkg.model.get_type() == 'flatpak':
             model = pkg.model
