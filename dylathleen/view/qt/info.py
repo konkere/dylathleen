@@ -13,7 +13,7 @@ from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.commons.installed_files import InstalledFiles
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.components import new_spacer
-from dylathleen.view.qt.qt_utils import get_current_screen_geometry
+from dylathleen.view.qt.qt_utils import fit_dialog
 from dylathleen.view.util import resource
 from dylathleen.view.util.translation import I18n
 
@@ -37,7 +37,6 @@ class InfoDialog(QDialog):
         comps_container = QWidget()
         comps_container.setObjectName('root_container')
         comps_container.setLayout(QVBoxLayout())
-        scroll.setWidget(comps_container)
 
         # shows complete field string
         self.text_field = QPlainTextEdit()
@@ -140,10 +139,9 @@ class InfoDialog(QDialog):
 
         lower_container.layout().addWidget(self.bt_close)
         layout.addWidget(lower_container)
-        screen = get_current_screen_geometry()
-        self.setMinimumWidth(min(620, int(screen.width() * 0.9)))
-        self.setMaximumHeight(int(screen.height() * 0.8))
-        self.adjustSize()
+        scroll.setWidget(comps_container)
+        self.setMinimumWidth(min(620, int(QApplication.desktop().availableGeometry(self.cursor().pos()).width() * 0.9)))
+        fit_dialog(self, scroll)
 
     @staticmethod
     def open_url(url: str):

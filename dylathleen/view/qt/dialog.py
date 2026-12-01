@@ -1,12 +1,13 @@
 from typing import List, Optional
 
-from PyQt5.QtCore import QSize, Qt
+from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon, QCursor
-from PyQt5.QtWidgets import QApplication, QMessageBox, QLabel, QWidget, QHBoxLayout, QDialog, QVBoxLayout, QSizePolicy, QPushButton, \
+from PyQt5.QtWidgets import QMessageBox, QLabel, QWidget, QHBoxLayout, QDialog, QVBoxLayout, QSizePolicy, QPushButton, \
     QScrollArea, QFrame, QCheckBox
 
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.view.qt.components import new_spacer
+from dylathleen.view.qt.qt_utils import fit_dialog
 from dylathleen.view.util.translation import I18n
 
 MSG_TYPE_MAP = {
@@ -70,7 +71,6 @@ class ConfirmationDialog(QDialog):
                 scroll.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
                 scroll.setFrameShape(QFrame.NoFrame)
                 scroll.setWidgetResizable(True)
-                scroll.setWidget(container_body)
                 self.layout().addWidget(scroll)
             else:
                 self.layout().addWidget(container_body, 1)
@@ -137,28 +137,9 @@ class ConfirmationDialog(QDialog):
                 bt_cancel.setDefault(True)
                 bt_cancel.setAutoDefault(True)
 
-        if widgets:
-            self.ensurePolished()
-            screen_size = QApplication.desktop().availableGeometry(QCursor.pos()).size()
-            available = (screen_size - QSize(32, 64)).boundedTo(self.maximumSize())
         if scroll:
-            # A scroll area's size hint can be smaller than even a short form.
-            # Fit the form initially and keep scrolling for oversized content.
-            body_size = container_body.sizeHint().expandedTo(container_body.minimumSizeHint())
-            extra = self.layout().sizeHint() - scroll.sizeHint()
-            size = (body_size + extra).expandedTo(self.sizeHint()).boundedTo(available)
-            body_width = max(0, size.width() - extra.width())
-            wrapped_height = container_body.layout().totalHeightForWidth(body_width)
-            required_height = max(body_size.height(), wrapped_height) + extra.height()
-            if required_height > available.height():
-                # A vertical bar reduces the viewport's width. Reserve that
-                # space so a tall list does not gain a horizontal bar as well.
-                bar_width = scroll.verticalScrollBar().sizeHint().width()
-                size.setWidth(min(available.width(), size.width() + bar_width))
-            size.setHeight(min(available.height(), max(size.height(), required_height)))
-            self.resize(size)
-        elif widgets:
-            self.resize(self.sizeHint().boundedTo(available))
+            scroll.setWidget(container_body)
+        fit_dialog(self, scroll)
 
     def confirm(self):
         self.confirmed = True
