@@ -155,8 +155,7 @@ class DebGetManager(SoftwareManager, SettingsController):
         self.inventory_warning = warning or data.get('errors', {}).get('debget')
         self.stale = set(data.get('stale', ()))
         self.system_snapshot = data
-        if 'updates' in data:
-            self.updates = {k[7:]: v for k, v in data['updates'].items() if k.startswith('debget:')}
+        self.updates = {k[7:]: v for k, v in data.get('updates', {}).items() if k.startswith('debget:')}
 
     def read_installed(self, disk_loader, limit, only_apps, pkg_types, internet_available):
         if pkg_types and DebGetApplication not in pkg_types:
@@ -176,9 +175,7 @@ class DebGetManager(SoftwareManager, SettingsController):
         return SearchResult([p for p in apps if p.installed], [p for p in apps if not p.installed], len(apps))
 
     def list_updates(self, internet_available):
-        if not internet_available:
-            return []
-        self._refresh(True)
+        self._refresh(internet_available)
         return self._available_updates()
 
     def list_updates_from_snapshot(self, internet_available, system_snapshot):

@@ -48,6 +48,48 @@ class CacheTest(unittest.TestCase):
                          [('user:' + key, '1', '1'), ('system:' + key, '2', '3')])
         self.assertIn('stale', rows[1].description)
 
+    def test_system_updates_match_inventory_and_tray_with_pins_and_removed_rows(self):
+        from collections import defaultdict
+        from dylathleen.gems.bin.controller import BinManager
+        from dylathleen.gems.debget.controller import DebGetManager
+        from dylathleen.view.core.config import CoreConfigManager
+        from dylathleen.view.core.controller import GenericSoftwareManager
+
+        path = '/usr/local/bin/tool'
+        pinned = path + '-pin'
+        snapshot = {'bins': {path: {'path': path, 'version': '1'},
+                             pinned: {'path': pinned, 'version': '1', 'pinned': True}},
+                    'debget': {'direct': ['1', 'installed', 'github'],
+                               'leftover': ['1', 'config-files', 'direct']},
+                    'updates': {'bin:' + path: '2', 'bin:' + pinned: '2',
+                                'debget:direct': '2', 'debget:leftover': '2', 'debget:removed': '9'},
+                    'stale': ['bin:' + path, 'debget:direct']}
+        context = Mock(i18n=defaultdict(str), is_internet_available=lambda: False)
+        bin_manager, debget = BinManager(context), DebGetManager(context)
+        bin_manager.launcher = debget.launcher = Mock()
+        config = CoreConfigManager().get_default_config()
+        generic = GenericSoftwareManager([bin_manager, debget], context, config)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch('dylathleen.gems.bin.controller.is_root', return_value=True), \
+                patch.object(bin_manager, 'can_work', return_value=(True, None)), \
+                patch.object(debget, 'can_work', return_value=(True, None)), \
+                patch('dylathleen.gems.debget.controller.catalogue.read_catalogue', return_value={}), \
+                patch('dylathleen.gems.debget.controller.catalogue.machine', return_value=('amd64', 'jammy', 'ubuntu')), \
+                patch('dylathleen.gems.debget.controller.catalogue.installed_files', return_value=()), \
+                patch.object(client, 'refresh', return_value=(snapshot, '')) as refresh:
+            bin_manager.check_cache = Path(folder) / 'bin-cache.json'
+            installed = {(row.id, row.latest_version) for row in generic.read_installed().installed if row.update}
+            expected = {('system:' + path, '2'), ('direct', '2')}
+            self.assertEqual(installed, expected)
+            refresh.reset_mock()
+            tray = generic.list_updates(system_snapshot=snapshot)
+            self.assertEqual({(row.id, row.version) for row in tray}, expected)
+            refresh.assert_not_called()
+            self.assertEqual({(row.id, row.version) for row in generic.list_updates()}, expected)
+            self.assertTrue(all(call.args == (False,) for call in refresh.call_args_list))
+            snapshot['updates'] = {}
+            self.assertEqual(generic.list_updates(system_snapshot=snapshot), [])
+
     def test_registry_failure_preserves_entries(self):
         with patch.object(inventory.registry, 'transact', side_effect=ValueError):
             data = inventory.inventory({'bins': {'key': {'version': '1'}}})

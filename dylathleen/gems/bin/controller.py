@@ -208,10 +208,9 @@ class BinManager(SoftwareManager, SettingsController):
         return SearchResult(installed=apps, new=[], total=len(apps))
 
     def list_updates(self, internet_available):
-        if not internet_available:
-            return []
+        apps = self._applications(internet_available)
         return [PackageUpdate(pkg.id, pkg.latest_version, pkg.get_type(), pkg.name)
-                for pkg in self._scan(self._applications(True)) if pkg.update]
+                for pkg in self._scan(apps, internet_available) if pkg.update]
 
     def list_updates_from_snapshot(self, internet_available, system_snapshot):
         return [PackageUpdate(pkg.id, pkg.latest_version, pkg.get_type(), pkg.name)

@@ -201,6 +201,16 @@ class ReplacementTest(TestCase):
         self.assertNotIn('categories', self.manager.get_info(installed))
         self.assertEqual(previous_data, json.loads(self.metadata.read_text()))
 
+    def test_ignored_installation_is_excluded_from_gui_and_tray_updates(self):
+        pkg, = self.manager.read_installed(None, internet_available=True).installed
+        self.assertTrue(pkg.is_update_ignored())
+        self.assertEqual(self.manager.list_updates_from_snapshot(True, {'updates': {}}), [])
+        self.manager.revert_ignored_update(pkg)
+        current, = self.manager.read_installed(None, internet_available=True).installed
+        pending, = self.manager.list_updates(True)
+        self.assertTrue(current.update)
+        self.assertEqual((pending.id, pending.version), (current.id, current.latest_version))
+
     def test_catalogue_search_reads_index_without_resolving_releases(self):
         adapter = Mock(id='appimagehub')
         adapter.fetch.return_value = CatalogueSnapshot(

@@ -14,6 +14,21 @@ class FlatpakManagerStateTest(TestCase):
         self.manager = FlatpakManager(context)
         self.manager._read_ignored_updates = Mock(return_value=set())
 
+    @patch('dylathleen.gems.flatpak.controller.deployments')
+    def test_update_list_respects_same_ignored_scopes_as_installed_table(self, deployments):
+        row = dict(id='org.example.App', name='Example', origin='fixture', ref='app/org.example.App/x86_64/stable',
+                   branch='stable', arch='x86_64', version='1', latest_version='1', update=True,
+                   commit='a' * 12, target_commit='b' * 12)
+        deployments.return_value = [dict(row, installation=scope) for scope in ('system', 'user')]
+        self.manager._read_ignored_updates.return_value = {'system:org.example.App:stable'}
+        installed = self.manager.read_installed(None, internet_available=True).installed
+        self.assertTrue(installed[0].is_update_ignored())
+        self.assertFalse(installed[1].is_update_ignored())
+        pending, = self.manager.list_updates_from_snapshot(True, {'updates': {}})
+        self.assertEqual((pending.id, pending.version), ('org.example.App:stable:user', '1'))
+        self.manager._read_ignored_updates.return_value.add('user:org.example.App:stable')
+        self.assertEqual(self.manager.list_updates(True), [])
+
     @patch('dylathleen.gems.flatpak.controller.flatpak.search')
     @patch('dylathleen.gems.flatpak.controller.deployments')
     def test_search_distinguishes_branch_scope_architecture_and_origin(self, deployments, search):
