@@ -1,10 +1,13 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from PyQt5.QtWidgets import QApplication, QToolButton
+from PyQt5.QtWidgets import QApplication, QScrollArea, QTableWidget, QToolButton
 
+from dylathleen.api.abstract.model import PackageHistory
 from dylathleen.commons.installed_files import InstalledFiles
 from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.gems.snap.model import SnapApplication
+from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
@@ -30,6 +33,33 @@ class InfoDialogTest(TestCase):
         self.dialog.show()
         self.addCleanup(self.dialog.close)
         self.grid = self.dialog.gbox_info.layout()
+
+    def test_snap_details_with_long_values_wrap_at_opening(self):
+        i18n = self.dialog.i18n
+        dialog = InfoDialog({
+            '__app__': PackageView(SnapApplication(name='Chromium'), i18n),
+            'description': 'Chromium is an open-source browser. ' * 45,
+            'publisher': 'Canonical',
+            'channel': 'latest/stable',
+            'commands': ['chromium', 'chromium.chromedriver'],
+            'launch_command': '/snap/bin/chromium ' + ' '.join('--feature-' + str(i) for i in range(50)),
+        }, None, i18n, True)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.qt.processEvents()
+        scroll = dialog.findChild(QScrollArea)
+        self.assertEqual(0, scroll.horizontalScrollBar().maximum())
+
+    def test_history_fits_short_content_and_scrolls_when_large(self):
+        for rows in (2, 100):
+            history = PackageHistory(FlatpakApplication(name='Example'),
+                                     [{'version': f'v{row}', 'commit': 'f' * 40} for row in range(rows)], 0)
+            dialog = HistoryDialog(history, None, self.dialog.i18n)
+            self.addCleanup(dialog.close)
+            dialog.show()
+            self.qt.processEvents()
+            table = dialog.findChild(QTableWidget)
+            self.assertEqual(rows > 2, table.verticalScrollBar().maximum() > 0)
 
     def test_row_buttons_copy_their_own_display_value(self):
         for row, expected in ((1, self.paths[0]), (2, self.command)):

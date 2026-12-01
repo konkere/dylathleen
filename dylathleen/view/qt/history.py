@@ -1,12 +1,10 @@
-import operator
-from functools import reduce
-
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QSize, Qt
 from PyQt5.QtGui import QIcon, QCursor
 from PyQt5.QtWidgets import QDialog, QVBoxLayout, QTableWidget, QHeaderView, QLabel
 
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.model import PackageHistory
+from dylathleen.view.qt.qt_utils import dialog_work_area
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n
 
@@ -59,8 +57,18 @@ class HistoryDialog(QDialog):
         for i in range(0, table_history.columnCount()):
             header_horizontal.setSectionResizeMode(i, QHeaderView.Stretch)
 
-        new_width = reduce(operator.add, [table_history.columnWidth(i) for i in range(table_history.columnCount())])
-        self.resize(new_width, table_history.height())
+        table_history.ensurePolished()
+        layout.activate()
+        columns_width = sum(max(table_history.sizeHintForColumn(i), header_horizontal.sectionSizeHint(i))
+                            for i in range(table_history.columnCount()))
+        rows_height = sum(table_history.rowHeight(row) for row in range(table_history.rowCount()))
+        margins = layout.contentsMargins()
+        frame = table_history.frameWidth() * 2
+        height = rows_height + header_horizontal.sizeHint().height() + frame + margins.top() + margins.bottom()
+        available = dialog_work_area(self)
+        scrollbar = table_history.verticalScrollBar().sizeHint().width() if height > available.height() else 0
+        width = columns_width + scrollbar + frame + margins.left() + margins.right()
+        self.resize(QSize(width, height).boundedTo(available))
 
         # THERE ARE CRASHES WITH SOME RARE ICONS ( like insomnia ). IT CAN BE A QT BUG. IN THE MEANTIME, ONLY THE TYPE ICON WILL BE RENDERED
         #

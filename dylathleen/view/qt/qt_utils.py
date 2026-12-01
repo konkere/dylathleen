@@ -44,6 +44,11 @@ def get_current_screen_geometry(source_widget: Optional[Union[QWidget, QPoint]] 
     return desktop.screen(current_screen_idx).geometry()
 
 
+def dialog_work_area(dialog):
+    screen = QApplication.desktop().availableGeometry(dialog.cursor().pos())
+    return (screen.size() - QSize(24, 48)).boundedTo(dialog.maximumSize())
+
+
 def fit_dialog(dialog, scroll=None):
     """Fit the initial window to its content within the current work area."""
     dialog.ensurePolished()
@@ -51,8 +56,7 @@ def fit_dialog(dialog, scroll=None):
         child.ensurePolished()
     layout = dialog.layout()
     layout.activate()
-    screen = QApplication.desktop().availableGeometry(dialog.cursor().pos())
-    available = (screen.size() - QSize(32, 64)).boundedTo(dialog.maximumSize())
+    available = dialog_work_area(dialog)
     preferred = layout.sizeHint().expandedTo(dialog.minimumSize())
     if scroll is None:
         dialog.resize(preferred.boundedTo(available))
