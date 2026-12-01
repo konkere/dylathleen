@@ -1,6 +1,6 @@
 import re
-import shlex
 import traceback
+from collections import defaultdict
 from typing import List, Set, Type, Optional, Tuple, Generator
 
 from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, ApplicationContext, UpgradeRequirements, \
@@ -11,6 +11,7 @@ from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, Packa
 from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent
 from dylathleen.api.exception import NoInternetException
 from dylathleen.commons.boot import CreateConfigFile
+from dylathleen.commons.app_launch import ApplicationLauncher, LaunchState
 from dylathleen.commons.html import bold
 from dylathleen.commons.system import SystemProcess, ProcessHandler, new_root_subprocess
 from dylathleen.commons.view_utils import new_select, get_human_size_str
@@ -32,9 +33,10 @@ class SnapManager(SoftwareManager, SettingsController):
         self.ubuntu_distro = context.distro == 'ubuntu'
         self.info_path = None
         self.configman = SnapConfigManager()
+        self.launcher = ApplicationLauncher(self.i18n)
 
     def search(self, words: str, disk_loader: DiskCacheLoader, limit: int = -1) -> SearchResult:
-        if not snap.is_installed() and not snapd.is_running():
+        if not snap.is_installed() or not snapd.is_running():
             return SearchResult([], [], 0)
 
         snapd_client = SnapdClient(self.logger)
@@ -46,14 +48,10 @@ class SnapManager(SoftwareManager, SettingsController):
             installed = self.read_installed(disk_loader=None).installed
 
             for app_json in apps_found:
-                already_installed = None
-
-                if installed:
-                    already_installed = [i for i in installed if i.id == app_json.get('id')]
-                    already_installed = already_installed[0] if already_installed else None
-
-                if already_installed:
-                    res.installed.append(already_installed)
+                snap_id = app_json.get('id')
+                matches = [pkg for pkg in installed if snap_id and pkg.id == snap_id]
+                if matches:
+                    res.installed.extend(matches)
                 else:
                     res.new.append(self._map_to_app(app_json, installed=False))
 
@@ -63,10 +61,20 @@ class SnapManager(SoftwareManager, SettingsController):
     def read_installed(self, disk_loader: DiskCacheLoader, limit: int = -1, only_apps: bool = False, pkg_types: Set[Type[SoftwarePackage]] = None, internet_available: bool = None) -> SearchResult:
         if snap.is_installed() and snapd.is_running():
             snapd_client = SnapdClient(self.logger)
-            app_names = {a['snap'] for a in snapd_client.list_only_apps()}
-            installed = [self._map_to_app(app_json=appjson,
-                                          installed=True,
-                                          is_application=app_names and appjson['name'] in app_names) for appjson in snapd_client.list_all_snaps()]
+            commands = defaultdict(list)
+            for app in snapd_client.list_only_apps():
+                commands[app['snap']].append(app)
+            profiles = self.launcher.saved_profiles()
+            installed = []
+            for row in snapd_client.list_all_snaps():
+                pkg = self._map_to_app(row, installed=True)
+                pkg.snap_commands = tuple(commands[pkg.name])
+                choices = snap.launch_choices(pkg.name, pkg.id, pkg.snap_commands)
+                pkg.app = bool(choices)
+                self.launcher.populate_commands(pkg, choices, pkg.name, profiles)
+                if not choices and any(command.get('daemon') for command in pkg.snap_commands):
+                    pkg.launch_state = LaunchState(reason='snap.launch.services')
+                installed.append(pkg)
             return SearchResult(installed, None, len(installed))
         else:
             return SearchResult([], None, 0)
@@ -112,12 +120,15 @@ class SnapManager(SoftwareManager, SettingsController):
         }
 
         if pkg.installed:
-            commands = SnapdClient(self.logger).list_commands(pkg.name)
-            info['commands'] = sorted({c['name'] for c in commands})
-            selected = snap.launch_args(pkg.name, commands)
-            if selected:
-                info['launch_command'] = shlex.join(selected)
-                info['app_files'] = snap.application_files(pkg.name, selected[-1], commands)
+            info['commands'] = sorted({c['name'] for c in pkg.snap_commands})
+            state = pkg.launch_state
+            info['launch_mode'] = self.i18n[state.reason] if state.reason else self.i18n[
+                'launch.mode.terminal' if state.command.terminal else 'launch.mode.gui']
+            if state.command:
+                info.update(self.launcher.information(pkg))
+                info['app_files'] = snap.application_files(pkg.name, state.command.selector, pkg.snap_commands)
+                if info['app_files']:
+                    info['binary_path'] = info['app_files'].location
 
             if pkg.installed_size:
                 info['installed_size']: get_human_size_str(pkg.installed_size)
@@ -183,23 +194,16 @@ class SnapManager(SoftwareManager, SettingsController):
 
     def _gen_installation_response(self, success: bool, pkg: SnapApplication, installed: Set[str], disk_loader: DiskCacheLoader):
         if success:
-            new_installed = []
             try:
-                net_available = self.context.internet_checker.is_available()
-                current_installed = self.read_installed(disk_loader=disk_loader, internet_available=net_available).installed
+                current = self.read_installed(disk_loader=disk_loader).installed
             except Exception:
-                new_installed = [pkg]
                 traceback.print_exc()
-                current_installed = None
-
-            if current_installed:
-                for p in current_installed:
-                    if p.name == pkg.name or (not installed or p.name not in installed):
-                        new_installed.append(p)
-
-            return TransactionResult(success=success, installed=new_installed, removed=[])
-        else:
-            return TransactionResult.fail()
+                return TransactionResult.fail()
+            primary = next((model for model in current if model.name == pkg.name), None)
+            if primary:
+                others = [model for model in current if model.name != pkg.name and model.name not in installed]
+                return TransactionResult(True, [primary, *others], [])
+        return TransactionResult.fail()
 
     def is_enabled(self) -> bool:
         return self.enabled
@@ -259,7 +263,8 @@ class SnapManager(SoftwareManager, SettingsController):
                 self.logger.warning(f'It seems Snap API is not available. Search output: {output}')
                 return [self.i18n['snap.notifications.api.unavailable'].format(bold('Snaps'), bold('Snap'))]
 
-    def _map_to_app(self, app_json: dict, installed: bool, is_application: bool = False) -> SnapApplication:
+    def _map_to_app(self, app_json: dict, installed: bool) -> SnapApplication:
+        publisher = app_json.get('publisher') or {}
         app = SnapApplication(id=app_json.get('id'),
                               name=app_json.get('name'),
                               license=app_json.get('license'),
@@ -268,15 +273,14 @@ class SnapManager(SoftwareManager, SettingsController):
                               description=app_json.get('description', app_json.get('summary')),
                               installed=installed,
                               rev=app_json.get('revision'),
-                              publisher=app_json['publisher'].get('display-name', app_json['publisher'].get('username')),
-                              verified_publisher=app_json['publisher'].get('validation') == 'verified',
+                              publisher=publisher.get('display-name', publisher.get('username')),
+                              verified_publisher=publisher.get('validation') == 'verified',
                               icon_url=app_json.get('icon'),
                               screenshots={m['url'] for m in app_json.get('media', []) if m['type'] == 'screenshot'},
                               download_size=app_json.get('download-size'),
                               channel=app_json.get('channel'),
                               confinement=app_json.get('confinement'),
                               app_type=app_json.get('type'),
-                              app=is_application,
                               installed_size=app_json.get('installed-size'))
 
         app.status = PackageStatus.READY
@@ -286,12 +290,10 @@ class SnapManager(SoftwareManager, SettingsController):
         return True
 
     def launch(self, pkg: SnapApplication):
-        commands = SnapdClient(self.logger).list_commands(pkg.name)
+        self.launcher.launch(pkg)
 
-        args = snap.launch_args(pkg.name, commands)
-        if args:
-            self.logger.info("Running %s: %s", pkg.name, shlex.join(args))
-            snap.run(args)
+    def configure_launch(self, pkg, root_password, watcher):
+        return bool(pkg.launch_choices) and self.launcher.configure(pkg, watcher)
 
     def get_screenshots(self, pkg: SnapApplication) -> Generator[str, None, None]:
         if pkg.screenshots:

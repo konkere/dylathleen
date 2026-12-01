@@ -298,7 +298,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         pkg.installed = installed
         pkg.update = False
 
-        if pkg.latest_version:
+        if not installed and pkg.latest_version:
             pkg.version = pkg.latest_version
 
     def _update_post_transaction_status(self, res: TransactionResult):

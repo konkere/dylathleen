@@ -1436,6 +1436,8 @@ class ManageWindow(QWidget):
         self._write_operation_logs('install', res['pkg'])
 
         if res['success']:
+            if res['installed']:
+                res['pkg'].update_model(res['installed'][0])
             if self._can_notify_user():
                 util.notify_user(msg='{} ({}) {}'.format(res['pkg'].model.name, res['pkg'].model.get_type(), self.i18n['installed']))
 

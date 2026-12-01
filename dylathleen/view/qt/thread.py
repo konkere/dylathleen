@@ -760,12 +760,11 @@ class InstallPackage(AsyncAction):
                 res['installed'] = transaction_res.installed
                 res['removed'] = transaction_res.removed
 
-                if transaction_res.success:
-                    self.pkg.model.installed = True
-
-                    if self.pkg.model.supports_disk_cache():
-                        icon_data = self.icon_cache.get(self.pkg.model.icon_url)
-                        self.manager.cache_to_disk(pkg=self.pkg.model,
+                if transaction_res.success and transaction_res.installed:
+                    primary = transaction_res.installed[0]
+                    if primary.supports_disk_cache():
+                        icon_data = self.icon_cache.get(primary.icon_url)
+                        self.manager.cache_to_disk(pkg=primary,
                                                    icon_bytes=icon_data.get('bytes') if icon_data else None,
                                                    only_icon=False)
             except (requests.exceptions.ConnectionError, NoInternetException):

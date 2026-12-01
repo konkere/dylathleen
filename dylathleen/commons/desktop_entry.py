@@ -106,10 +106,12 @@ def _name(entry, path):
 @dataclass(frozen=True)
 class LaunchCommand:
     argv: tuple[str, ...]
-    terminal: bool
+    terminal: bool | None
     executable: str
     desktop: str = ''
     cwd: str | None = None
+    selector: str = ''
+    arguments_from: int | None = None
 
 
 @dataclass(frozen=True)

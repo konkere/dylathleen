@@ -96,17 +96,20 @@ class DebGetManager(SoftwareManager, SettingsController):
             return SETTINGS.copy()
 
     def _apps(self, read_launch=True):
-        if 'debget' in self.system_snapshot:
+        with self.lock:
+            snapshot = self.system_snapshot
+            updates = self.updates.copy()
+            stale = self.stale.copy()
+            warning = self.inventory_warning
+        if 'debget' in snapshot:
             recipes = catalogue.read_catalogue()
-            state = self.system_snapshot['debget']
+            state = snapshot['debget']
             registry = {name: row[2] for name, row in state.items()}
             statuses = {name: row[:2] for name, row in state.items()}
         else:
             recipes, registry, statuses = catalogue.inventory()
         arch, codename, distro = catalogue.machine()
         settings = self._config()
-        with self.lock:
-            updates = self.updates.copy()
         result = []
         for name in sorted(set(recipes) | set(statuses)):
             choices = recipes.get(name, [])
@@ -119,7 +122,7 @@ class DebGetManager(SoftwareManager, SettingsController):
                     available = None
                 result.append(DebGetApplication(name, recipe, status, registry.get(name), available, self.actions, compatible))
         for app in result:
-            if app.installed and (self.inventory_warning or 'debget:' + app.deb_name in self.stale):
+            if app.installed and (warning or 'debget:' + app.deb_name in stale):
                 app.description = ' · '.join(filter(None, (app.description, self.i18n['debget.stale'])))
         installed = [app for app in result if app.installed] if read_launch else []
         if installed:
@@ -131,7 +134,9 @@ class DebGetManager(SoftwareManager, SettingsController):
                 except (OSError, subprocess.SubprocessError, UnicodeError) as error:
                     self.logger.warning('deb-get: could not read files for %s: %s', app.deb_name, error)
                     files = ()
-                self.launcher.populate(app, desktops, profiles, files=files)
+                named = [path for path in files if Path(path).name == app.deb_name]
+                self.launcher.populate(app, desktops, profiles, files=files,
+                                       preferred_path=named[0] if len(named) == 1 else None)
         return result
 
     def _read_apps(self, read_launch=True):
@@ -143,13 +148,16 @@ class DebGetManager(SoftwareManager, SettingsController):
             return []
 
     def _refresh(self, online):
-        data, warning = backend.refresh(online)
         with self.lock:
-            self.inventory_warning = warning or data.get('errors', {}).get('debget')
-            self.stale = set(data.get('stale', ()))
-            self.system_snapshot = data
-            if 'updates' in data:
-                self.updates = {k[7:]: v for k, v in data['updates'].items() if k.startswith('debget:')}
+            data, warning = backend.refresh(online)
+            self._set_snapshot(data, warning)
+
+    def _set_snapshot(self, data, warning=None):
+        self.inventory_warning = warning or data.get('errors', {}).get('debget')
+        self.stale = set(data.get('stale', ()))
+        self.system_snapshot = data
+        if 'updates' in data:
+            self.updates = {k[7:]: v for k, v in data['updates'].items() if k.startswith('debget:')}
 
     def read_installed(self, disk_loader, limit, only_apps, pkg_types, internet_available):
         if pkg_types and DebGetApplication not in pkg_types:
@@ -250,6 +258,13 @@ class DebGetManager(SoftwareManager, SettingsController):
                 raise
             self._save_log(response[0])
             watcher.change_progress(100)
+            if command in {'install', 'remove', 'purge', 'reinstall', 'upgrade-one', 'upgrade'}:
+                # The daemon persists its inventory before reporting completion.
+                data = backend.load()
+                if 'debget' in data and not data.get('errors', {}).get('debget'):
+                    self._set_snapshot(data)
+                else:
+                    self.system_snapshot = {}
             if pkg and command != 'show':
                 self.updates.pop(pkg.deb_name, None)
                 self.resolved.pop(pkg.deb_name, None)
@@ -299,8 +314,9 @@ class DebGetManager(SoftwareManager, SettingsController):
 
     def install(self, pkg, root_password, disk_loader, watcher):
         if self._apply(pkg, 'install', root_password, watcher):
-            app = next((item for item in self._read_apps() if item.deb_name == pkg.deb_name), pkg)
-            return TransactionResult(True, [app], [])
+            app = next((item for item in self._read_apps() if item.deb_name == pkg.deb_name and item.installed), None)
+            if app:
+                return TransactionResult(True, [app], [])
         return TransactionResult.fail()
 
     def uninstall(self, pkg, root_password, watcher, disk_loader):

@@ -30,3 +30,6 @@ snap.install.channel.body=Выберите канал для продолжен�
 snap.notification.snap.disable=Если вы не хотите использовать приложения Snap, снимите флажок {} в {}
 snap.notification.snapd_unavailable={} кажется, не запускается и не включается. {} пакеты будут недоступны.
 snap.notifications.api.unavailable=Похоже, что API {} в данный момент недоступен. Невозможно будет искать новые приложения {}.
+snap.info.launch_mode=Режим запуска
+snap.info.binary_path=Путь к исполняемому файлу
+snap.launch.services=Пакет Snap содержит службы без интерактивной команды.

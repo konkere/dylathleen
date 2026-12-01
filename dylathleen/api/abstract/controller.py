@@ -115,7 +115,8 @@ class UpgradeRequirements:
 
 class TransactionResult:
     """
-    The result of a given operation
+    The result of a given operation. Installation returns the requested package
+    first, followed by any additional packages installed with it.
     """
 
     def __init__(self, success: bool, installed: Optional[List[SoftwarePackage]], removed: Optional[List[SoftwarePackage]]):

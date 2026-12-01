@@ -30,3 +30,6 @@ snap.install.channel.body=Select a channel to proceed
 snap.notification.snap.disable=If you do not want to use Snap applications, uncheck {} in {}
 snap.notification.snapd_unavailable={} seems not to be started or enabled. {} packages will not be available.
 snap.notifications.api.unavailable=It seems the {} API is unavailable at the moment. It will not be possible to search for new {} applications.
+snap.info.launch_mode=Launch mode
+snap.info.binary_path=Executable path
+snap.launch.services=This Snap provides services without an interactive command.

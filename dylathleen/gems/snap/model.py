@@ -2,10 +2,13 @@ from typing import Optional, Set, Iterable, Tuple
 
 from dylathleen.api.abstract.model import SoftwarePackage, CustomSoftwareAction
 from dylathleen.commons import resource
+from dylathleen.commons.app_launch import LaunchablePackage
 from dylathleen.gems.snap import ROOT_DIR
 
 
-class SnapApplication(SoftwarePackage):
+class SnapApplication(LaunchablePackage, SoftwarePackage):
+    launch_command_selection = True
+    snap_commands = ()
 
     __actions: Optional[Tuple[CustomSoftwareAction, CustomSoftwareAction]] = None
 
@@ -105,14 +108,13 @@ class SnapApplication(SoftwarePackage):
         # Snap metadata comes from snapd. The disk cache only stores icons.
         pass
 
-    def can_be_run(self) -> bool:
-        return bool(self.installed and self.is_application())
-
     def get_publisher(self):
         return self.publisher
 
     def get_custom_actions(self) -> Optional[Iterable[CustomSoftwareAction]]:
         if self.installed:
+            if self.launch_choices:
+                return (self.configure_launch_action(), *self.actions())
             return self.actions()
 
     def supports_backup(self) -> bool:

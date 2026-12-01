@@ -7,7 +7,6 @@ from unittest.mock import patch
 from dylathleen.gems.appimage.controller import AppImageManager
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.flatpak.inventory import application_files
-from dylathleen.gems.snap.snap import launch_args
 
 
 class InstalledFilesTest(unittest.TestCase):
@@ -46,9 +45,21 @@ class InstalledFilesTest(unittest.TestCase):
             self.assertEqual(files.location, str(binary))
             self.assertEqual(files.paths, [str(binary), str(root / 'metadata')])
 
-    def test_snap_selects_qualified_desktop_command(self):
-        apps = [{'name': 'service', 'daemon': 'simple', 'desktop-file': 'service.desktop'},
-                {'name': 'cli'}, {'name': 'gui', 'desktop-file': 'gui.desktop'}]
-        self.assertEqual(launch_args('example', apps), ['snap', 'run', 'example.gui'])
-        self.assertEqual(launch_args('example', [{'name': 'example'}]), ['snap', 'run', 'example'])
-        self.assertIsNone(launch_args('example', []))
+    def test_snap_reports_packaged_executable_and_wrapper(self):
+        from dylathleen.gems.snap import snap
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / 'example' / 'current'
+            binary = directory / 'lib/program'
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            (directory / 'meta').mkdir()
+            metadata = directory / 'meta/snap.yaml'
+            metadata.write_text('apps:\n  gui:\n    command: lib/program\n')
+            wrapper = root / 'bin' / 'example.gui'
+            wrapper.parent.mkdir()
+            wrapper.touch()
+            with patch.object(snap, 'SNAP_MOUNTS', (root,)):
+                files = snap.application_files('example', 'example.gui', [])
+            self.assertEqual(files.location, str(binary))
+            self.assertEqual(files.paths, [str(binary), str(wrapper), str(metadata)])
