@@ -36,3 +36,5 @@ Use a disposable machine with deb-get installed.
 - Check updates, then try a selected update and a bulk update. Verify that an unavailable API or an APT lock is reported and review the operation log.
 - Import a recipe, verify the red warning, run Bash syntax checking and save it. Edit and restore a saved revision. Compare a local override with an official recipe and switch only after inspecting the diff.
 - Generate Dylath-Leen's universal recipe and TurboJedi's platform-specific recipe. Check a GitLab project with DEB release links. Save a recipe and resolve it separately before installing.
+
+Use the **Check deb-get updates** action for an immediate native check. In **Settings → General**, set the periodic interval shared with the system service.

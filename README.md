@@ -20,9 +20,11 @@ If a release no longer matches the saved filename rule or matches several files,
 
 Open the operation details to follow the download and verification. Rollback confirmation shows the installed and target versions. The tray reports incomplete checks and highlights AppImages that need review. `dylathleen-cli updates --format json --with-status` includes the `incomplete` and `review_required` fields alongside `updates`.
 
+In **Settings → AppImage**, change the directory for managed installations. Dylath-Leen moves the AppImages and their metadata, updates desktop launchers and command links, and keeps their update sources and preferences. Choose a directory on an executable filesystem owned by your account. A conflict with an existing installation path stops the move. The AppImageHub snapshot uses an internal 60-minute refresh interval. The explicit catalogue refresh remains available.
+
 ## System service
 
-The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. The timer checks for updates hourly by default. System changes require Polkit authorization, and deb-get package transactions show the APT plan for confirmation. [Timer, credentials, system directories and security review](docs/system-service.md)
+The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. Set the interval for periodic package checks in **Settings → General**. The default is 60 minutes and zero turns periodic checks off. The tray checks user managers and reads the system snapshot. The service checks system bin and deb-get on its own timer. System changes require Polkit authorization, and deb-get package transactions show the APT plan for confirmation. [Timer, credentials, system directories and security review](docs/system-service.md)
 
 For SSH with X11 forwarding, connect with `ssh -X -t host` and run `dylathleen` in the foreground. If no graphical Polkit agent is available, look for the password prompt in the SSH terminal. [SSH authorization](docs/system-service.md#authorization-over-ssh)
 
@@ -30,7 +32,7 @@ For SSH with X11 forwarding, connect with `ssh -X -t host` and run `dylathleen` 
 
 Install [marcosnils/bin](https://github.com/marcosnils/bin/releases) v0.29.4 or later and make it available in `PATH` or in one of the configured bin directories. Open **Actions → Install from a repository (bin)** and enter the HTTPS repository URL. The dialog supports GitHub, Codeberg and GitLab release attachments for `owner/repo` URLs. Pick a release (the latest stable one is selected initially), a file for your OS and architecture, and, when prompted, the executable inside the archive. Sources, checksums and signatures are filtered out. GitLab assets exposed only through the package registry or release descriptions can be installed with the CLI.
 
-Choose a user installation (`~/.local/bin` by default) or a system installation (`/usr/local/bin`). The table shows both scopes and exposes pin and unpin in the row menu. System entries appear automatically. Release downloads run as the desktop user and dylathleend commits system changes after Polkit authorization.
+Choose a user installation (`~/.local/bin` by default) or a system installation (`/usr/local/bin`). The table shows both scopes and exposes pin and unpin in the row menu. System entries appear automatically. If an unregistered binary matches the downloaded release, Dylath-Leen registers it in place. A different file is replaced only after confirmation. Release downloads run as the desktop user and dylathleend commits system changes after Polkit authorization.
 
 Edit the directories in **Settings → bin** to move the files registered in each changed scope. The migration updates absolute paths and the CLI's default directory. A destination conflict or a locally replaced binary stops that scope's migration. If you change both fields, each scope is saved independently. Add the destination to your shell's `PATH` to launch commands by name after moving them.
 

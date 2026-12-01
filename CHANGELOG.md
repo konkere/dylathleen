@@ -1,3 +1,10 @@
+# Unreleased
+
+- Size confirmation and package information dialogs to their content and the available screen area on opening.
+- Register matching unmanaged bin executables and ask before replacing a different file.
+- Configure periodic package checks from General settings. The default interval is 60 minutes. Remove the AppImage catalogue interval control and the delay between manual deb-get checks.
+- Change the AppImage installation directory and move managed installations with their metadata, launchers, command links, and update preferences.
+
 # Dylath-Leen 0.7.0 — 2026-12-01
 
 - Use AppImageHub for discovery and keep the last valid SQLite snapshot for offline search. Each installed AppImage tracks its own update source, channel, build rule and update preferences. Existing installations retain their files, launchers, command links and update preferences. Removed the runtime dependency on bauh-files and the dependency on the `sqlite3` command.
