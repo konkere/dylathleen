@@ -92,6 +92,10 @@ def digest(stream):
     return checksum.hexdigest()
 
 
+def file_identity(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def unmanaged_digest(path, system=False):
     """Inspect an existing file without following links or opening special files."""
     try:
@@ -101,17 +105,14 @@ def unmanaged_digest(path, system=False):
     info = regular_file(path, system)
     if info is None:
         return None
-    if info.st_uid != (0 if system else os.geteuid()) or info.st_mode & 0o022:
+    if info.st_uid != (0 if system else os.geteuid()) or info.st_mode & 0o6022:
         raise BinError(f'Unsafe file: {path}')
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    def identity(state):
-        return state.st_dev, state.st_ino, state.st_mode, state.st_size, state.st_mtime_ns, state.st_ctime_ns
-
     with os.fdopen(fd, 'rb') as stream:
-        if identity(os.fstat(fd)) != identity(info):
+        if file_identity(os.fstat(fd)) != file_identity(info):
             raise BinError(f'Destination changed during the operation: {path}')
         checksum = digest(stream)
-        if identity(path.lstat()) != identity(info):
+        if file_identity(path.lstat()) != file_identity(info):
             raise BinError(f'Destination changed during the operation: {path}')
         return checksum
 
@@ -157,14 +158,16 @@ def check_registry_unchanged(path, previous):
         raise BinError('The bin registry changed during the operation. Refresh and retry.')
 
 
-def backup_file(path, cleanup, rollback):
+def backup_file(path, cleanup, rollback=None):
     folder = cleanup.enter_context(TemporaryDirectory(dir=path.parent, prefix='.dylathleen-bin-'))
     backup = Path(folder) / path.name
     os.link(path, backup, follow_symlinks=False)
-    rollback.callback(os.replace, backup, path)
+    if rollback is not None:
+        rollback.callback(os.replace, backup, path)
+    return backup
 
 
-def publish_file(stream, target, mode, expected_hash, replace=False):
+def publish_file(stream, target, mode, expected_hash, replace=False, before_replace=None):
     with NamedTemporaryFile('w+b', dir=target.parent, delete=False) as output:
         temporary = Path(output.name)
         try:
@@ -177,6 +180,8 @@ def publish_file(stream, target, mode, expected_hash, replace=False):
             os.fchmod(output.fileno(), mode)
             os.fsync(output.fileno())
             if replace:
+                if before_replace is not None:
+                    before_replace()
                 os.replace(temporary, target)
             else:
                 os.link(temporary, target)
@@ -213,29 +218,49 @@ def save_entry(path, previous, request, artifact, system):
             else:
                 info = check_registered_file(target, expected or {}, system)
             approved = request.get('replace_hash')
+            unmanaged = expected is None and artifact is not None and info is not None
+
+            def check_target(identity):
+                if file_identity(target.lstat()) != identity:
+                    raise BinError(f'Destination changed during the operation: {target}')
+
             if expected is None and artifact is not None:
                 current_hash = unmanaged_digest(target, system)
                 if (info is None) != (current_hash is None) or (approved and current_hash != approved):
                     raise BinError(f'Destination changed during the operation: {target}')
-                if info and current_hash == entry['hash'] and info.st_mode & 0o100:
-                    if digest(artifact) != entry['hash']:
-                        raise BinError(f'Binary checksum mismatch: {target}')
-                    check_registry_unchanged(path, previous)
-                    write_json(path, updated)
-                    return updated
-                if info and current_hash != entry['hash'] and not approved:
-                    raise BinError(f'Destination already exists: {target}')
+                if unmanaged:
+                    identity = file_identity(info)
+                    check_target(identity)
+                    if current_hash == entry['hash'] and info.st_mode & 0o100:
+                        if digest(artifact) != entry['hash']:
+                            raise BinError(f'Binary checksum mismatch: {target}')
+                        check_target(identity)
+                        check_registry_unchanged(path, previous)
+                        write_json(path, updated)
+                        return updated
+                    if current_hash != entry['hash'] and not approved:
+                        raise BinError(f'Destination already exists: {target}')
             elif expected is None and info:
                 raise BinError(f'Destination already exists: {target}')
-            if info:
-                backup_file(target, cleanup, rollback)
+            backup = backup_file(target, cleanup) if info else None
+            before_replace = None
+            if unmanaged:
+                # The backup hard link changes ctime. Its inode and data must
+                # still match the file we checked and the final link must agree.
+                backed_up = file_identity(backup.lstat())
+                if backed_up[:-1] != identity[:-1]:
+                    raise BinError(f'Destination changed during the operation: {target}')
+                before_replace = lambda: check_target(backed_up)
             if artifact is not None:
                 mode = 0o755 if system else request['mode'] & 0o777 | 0o100
-                publish_file(artifact, target, mode, entry['hash'], replace=info is not None)
-                if not info:
+                publish_file(artifact, target, mode, entry['hash'], replace=info is not None,
+                             before_replace=before_replace)
+                if not backup:
                     rollback.callback(target.unlink)
-            elif info:
+            elif backup:
                 target.unlink()
+            if backup:
+                rollback.callback(os.replace, backup, target)
 
         check_registry_unchanged(path, previous)
         write_json(path, updated)
