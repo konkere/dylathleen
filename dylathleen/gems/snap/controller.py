@@ -1,6 +1,9 @@
 import re
+import subprocess
+import time
 import traceback
 from collections import defaultdict
+from html import escape
 from typing import List, Set, Type, Optional, Tuple, Generator
 
 from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, ApplicationContext, UpgradeRequirements, \
@@ -8,12 +11,11 @@ from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, Ap
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, PackageUpdate, PackageStatus
-from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent
-from dylathleen.api.exception import NoInternetException
+from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent, MessageType
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.app_launch import ApplicationLauncher, LaunchState
 from dylathleen.commons.html import bold
-from dylathleen.commons.system import SystemProcess, ProcessHandler, new_root_subprocess
+from dylathleen.commons.system import ProcessHandler
 from dylathleen.commons.view_utils import new_select, get_human_size_str
 from dylathleen.gems.snap import snap, get_icon_path, snapd
 from dylathleen.gems.snap.config import SnapConfigManager
@@ -21,7 +23,16 @@ from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.gems.snap.snapd import SnapdClient
 from dylathleen.gems.snap.updates import SnapUpdateCache, revision
 
-RE_AVAILABLE_CHANNELS = re.compile(re.compile(r'(\w+)\s+(snap install.+)'))
+RE_AVAILABLE_CHANNELS = re.compile(r'^[ \t]*([a-z0-9][a-z0-9/.-]*)[ \t]+snap install[ \t]+--', re.MULTILINE)
+CHANGE_TIMEOUT = 30 * 60
+
+
+class StoreUnavailable(Exception):
+    pass
+
+
+class ChannelSelectionCancelled(Exception):
+    pass
 
 
 class SnapManager(SoftwareManager, SettingsController):
@@ -69,9 +80,11 @@ class SnapManager(SoftwareManager, SettingsController):
             for app in snapd_client.list_only_apps():
                 commands[app['snap']].append(app)
             profiles = self.launcher.saved_profiles()
+            ignored = self._ignored_updates()
             installed = []
             for row in rows:
                 pkg = self._map_to_app(row, installed=True)
+                pkg.updates_ignored = pkg.name in ignored
                 available = updates.get((pkg.name, pkg.id))
                 if available:
                     pkg.update = True
@@ -97,8 +110,109 @@ class SnapManager(SoftwareManager, SettingsController):
 
         return ProcessHandler(watcher).handle_simple(snap.downgrade_and_stream(pkg.name, root_password))[0]
 
-    def upgrade(self, requirements: UpgradeRequirements, root_password: Optional[str], watcher: ProcessWatcher) -> SystemProcess:
-        raise Exception(f"'upgrade' is not supported by {SnapManager.__class__.__name__}")
+    def upgrade(self, requirements: UpgradeRequirements, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
+        ignored = self._ignored_updates()
+        names = tuple(dict.fromkeys(req.pkg.name for req in requirements.to_upgrade or ()
+                                    if req.pkg.can_be_updated() and not req.pkg.is_update_ignored()
+                                    and req.pkg.name not in ignored))
+        return not names or self._refresh(names, root_password, watcher)
+
+    def read_installed_after_transaction(self, disk_loader, internet_available):
+        return self.read_installed(disk_loader, internet_available=False)
+
+    def _ignored_updates(self):
+        return set(self.configman.get_config()['ignored_updates'])
+
+    def _set_ignored(self, pkg, ignore):
+        config = self.configman.get_config()
+        ignored = set(config['ignored_updates'])
+        if ignore:
+            ignored.add(pkg.name)
+        else:
+            ignored.discard(pkg.name)
+        config['ignored_updates'] = sorted(ignored)
+        self.configman.save_config(config)
+        pkg.updates_ignored = ignore
+
+    def ignore_update(self, pkg):
+        self._set_ignored(pkg, True)
+
+    def revert_ignored_update(self, pkg):
+        self._set_ignored(pkg, False)
+
+    def _refresh(self, names, root_password, watcher, channel=None):
+        watcher.enable_progress_controll()
+        watcher.change_progress(0)
+        label = ', '.join(names)
+        watcher.change_substatus(escape(self.i18n['snap.update.starting'].format(label)))
+        handler = ProcessHandler(watcher)
+        try:
+            started, output = handler.handle_simple(snap.start_refresh(names, root_password, channel), timeout=45)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.logger.warning('Could not start Snap refresh: %s', error)
+            watcher.print(self.i18n['snap.update.start_failed'].format(label))
+            return False
+        if not started:
+            return False
+
+        change_id = next((line for line in map(str.strip, output.splitlines())
+                          if line.isascii() and line.isdecimal()), None)
+        if change_id is None:
+            # The CLI reports a no-op (e.g. already up to date) with exit code 0 and no change ID.
+            watcher.change_progress(100)
+            return True
+
+        client = SnapdClient(self.logger)
+        deadline = time.monotonic() + CHANGE_TIMEOUT
+        failed_reads = progress = 0
+        last_stage = None
+        while time.monotonic() < deadline:
+            change = client.change(change_id)
+            if change is None:
+                failed_reads += 1
+                if failed_reads >= 3:
+                    break
+            else:
+                failed_reads = 0
+                if change.get('ready'):
+                    if change.get('status') == 'Done':
+                        watcher.change_progress(100)
+                        watcher.print(self.i18n['snap.update.done'].format(label))
+                        return True
+                    watcher.print(change.get('err') or self.i18n['snap.update.failed'].format(label, change.get('status')))
+                    return False
+                if change.get('status') == 'Wait':
+                    watcher.print(self.i18n['snap.update.waiting'].format(change_id))
+                    return False
+
+                tasks = change.get('tasks') or []
+                running = [task for task in tasks if task.get('status') in ('Doing', 'Undoing')]
+                stage = next((task for task in running if task.get('kind') not in
+                              ('check-rerefresh', 'process-delayed-security-backend-effects')), None)
+                stage = stage or (running[0] if running else None)
+                if stage and stage.get('summary') and stage['summary'] != last_stage:
+                    last_stage = stage['summary']
+                    watcher.change_substatus(escape(last_stage))
+                    watcher.print(last_stage)
+                if tasks:
+                    completed = sum(self._task_completion(task) for task in tasks)
+                    progress = max(progress, min(99, int(100 * completed / len(tasks))))
+                    watcher.change_progress(progress)
+            time.sleep(0.5)
+
+        watcher.print(self.i18n['snap.update.status_unavailable'].format(change_id))
+        return False
+
+    @staticmethod
+    def _task_completion(task):
+        if task.get('status') == 'Done':
+            return 1
+        if task.get('status') == 'Doing':
+            progress = task.get('progress') or {}
+            total, done = progress.get('total'), progress.get('done')
+            if isinstance(total, int) and total > 0 and isinstance(done, int):
+                return min(1, max(0, done / total))
+        return 0
 
     def uninstall(self, pkg: SnapApplication, root_password: Optional[str], watcher: ProcessWatcher, disk_loader: DiskCacheLoader) -> TransactionResult:
         if snap.is_installed() and snapd.is_running():
@@ -169,52 +283,50 @@ class SnapManager(SoftwareManager, SettingsController):
 
         try:
             channel = self._request_channel_installation(pkg=pkg, snap_config=snap_config, snapd_client=client, watcher=watcher)
-            pkg.channel = channel
-        except Exception:
+        except StoreUnavailable:
+            watcher.print(self.i18n['snap.action.channel.error.store'].format(pkg.name))
+            channel = None
+        except ChannelSelectionCancelled:
             watcher.print('Aborted by user')
             return TransactionResult.fail()
+        pkg.channel = channel
 
         res, output = ProcessHandler(watcher).handle_simple(snap.install_and_stream(app_name=pkg.name,
                                                                                     confinement=pkg.confinement,
                                                                                     root_password=root_password,
                                                                                     channel=channel))
 
-        if 'error:' in output:
-            res = False
-            if 'not available on stable' in output:
-                channels = RE_AVAILABLE_CHANNELS.findall(output)
+        if not res and not channel:
+            channels = RE_AVAILABLE_CHANNELS.findall(output)
+            if channels:
+                opts = [InputOption(label=c, value=c) for c in channels]
+                channel_select = SingleSelectComponent(type_=SelectViewType.RADIO, label='', options=opts, default_option=opts[0])
+                body = f"<p>{self.i18n['snap.install.available_channels.message'].format(bold(self.i18n['stable']), bold(pkg.name))}.</p>"
+                body += f"<p>{self.i18n['snap.install.available_channels.help']}:</p>"
 
-                if channels:
-                    opts = [InputOption(label=c[0], value=c[1]) for c in channels]
-                    channel_select = SingleSelectComponent(type_=SelectViewType.RADIO, label='', options=opts, default_option=opts[0])
-                    body = f"<p>{self.i18n['snap.install.available_channels.message'].format(bold(self.i18n['stable']), bold(pkg.name))}.</p>"
-                    body += f"<p>{self.i18n['snap.install.available_channels.help']}:</p>"
-
-                    if watcher.request_confirmation(title=self.i18n['snap.install.available_channels.title'],
-                                                    body=body,
-                                                    components=[channel_select],
-                                                    confirmation_label=self.i18n['continue'],
-                                                    deny_label=self.i18n['cancel']):
-                        self.logger.info(f"Installing '{pkg.name}' with the custom command '{channel_select.value}'")
-                        res = ProcessHandler(watcher).handle(SystemProcess(new_root_subprocess(channel_select.value.value.split(' '), root_password=root_password)))
-                        return self._gen_installation_response(success=res, pkg=pkg,
-                                                               installed=installed_names, disk_loader=disk_loader)
-                else:
-                    self.logger.error(f"Could not find available channels in the installation output: {output}")
+                if watcher.request_confirmation(title=self.i18n['snap.install.available_channels.title'],
+                                                body=body,
+                                                components=[channel_select],
+                                                confirmation_label=self.i18n['continue'],
+                                                deny_label=self.i18n['cancel']):
+                    pkg.channel = channel_select.get_selected()
+                    res, _ = ProcessHandler(watcher).handle_simple(
+                        snap.install_and_stream(pkg.name, pkg.confinement, root_password, pkg.channel))
 
         return self._gen_installation_response(success=res, pkg=pkg, installed=installed_names, disk_loader=disk_loader)
 
     def _gen_installation_response(self, success: bool, pkg: SnapApplication, installed: Set[str], disk_loader: DiskCacheLoader):
         if success:
             try:
-                current = self.read_installed(disk_loader=disk_loader).installed
+                current = self.read_installed_after_transaction(disk_loader, internet_available=False).installed
             except Exception:
-                traceback.print_exc()
-                return TransactionResult.fail()
+                self.logger.exception('Could not reload installed Snap %s', pkg.name)
+                current = []
             primary = next((model for model in current if model.name == pkg.name), None)
             if primary:
                 others = [model for model in current if model.name != pkg.name and model.name not in installed]
                 return TransactionResult(True, [primary, *others], [])
+            return TransactionResult(True, [pkg], [])
         return TransactionResult.fail()
 
     def is_enabled(self) -> bool:
@@ -229,13 +341,7 @@ class SnapManager(SoftwareManager, SettingsController):
     def requires_root(self, action: SoftwareAction, pkg: SnapApplication) -> bool:
         return action not in (SoftwareAction.PREPARE, SoftwareAction.SEARCH)
 
-    def refresh(self, pkg: SnapApplication, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        return ProcessHandler(watcher).handle_simple(snap.refresh_and_stream(pkg.name, root_password))[0]
-
     def change_channel(self, pkg: SnapApplication, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        if not self.context.internet_checker.is_available():
-            raise NoInternetException()
-
         try:
             channel = self._request_channel_installation(pkg=pkg,
                                                          snap_config=None,
@@ -243,16 +349,18 @@ class SnapManager(SoftwareManager, SettingsController):
                                                          watcher=watcher,
                                                          exclude_current=True)
 
-            if not channel:
-                watcher.show_message(title=self.i18n['snap.action.channel.label'],
-                                     body=self.i18n['snap.action.channel.error.no_channel'])
-                return False
-
-            return ProcessHandler(watcher).handle_simple(snap.refresh_and_stream(app_name=pkg.name,
-                                                                                 root_password=root_password,
-                                                                                 channel=channel))[0]
-        except Exception:
+        except StoreUnavailable:
+            watcher.show_message(title=self.i18n['snap.action.channel.label'],
+                                 body=self.i18n['snap.action.channel.error.store'].format(escape(pkg.name)),
+                                 type_=MessageType.WARNING)
             return False
+        except ChannelSelectionCancelled:
+            return False
+        if not channel:
+            watcher.show_message(title=self.i18n['snap.action.channel.label'],
+                                 body=self.i18n['snap.action.channel.error.no_channel'].format(escape(pkg.name)))
+            return False
+        return self._refresh((pkg.name,), root_password, watcher, channel)
 
     def prepare(self, task_manager: TaskManager, root_password: Optional[str], internet_available: bool):
         create_config = CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
@@ -284,8 +392,9 @@ class SnapManager(SoftwareManager, SettingsController):
             return []
         client = SnapdClient(self.logger)
         updates = self._updates(client, client.list_all_snaps(), internet_available)
+        ignored = self._ignored_updates()
         return [PackageUpdate(pkg_id=snap_id, name=name, version=version, pkg_type='Snap', revision=target)
-                for (name, snap_id), (version, target) in updates.items()]
+                for (name, snap_id), (version, target) in updates.items() if name not in ignored]
 
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:
         if not snapd.is_running():
@@ -293,12 +402,8 @@ class SnapManager(SoftwareManager, SettingsController):
             return [self.i18n['snap.notification.snapd_unavailable'].format(bold('snapd'), snap_bold),
                     self.i18n['snap.notification.snap.disable'].format(snap_bold,
                                                                        bold(f"{self.i18n['settings'].capitalize()} > {self.i18n['core.config.tab.types']}"))]
-        elif internet_available:
-            available, output = snap.is_api_available()
-
-            if not available:
-                self.logger.warning(f'It seems Snap API is not available. Search output: {output}')
-                return [self.i18n['snap.notifications.api.unavailable'].format(bold('Snaps'), bold('Snap'))]
+        elif internet_available and SnapdClient(self.logger).query('snapd') is None:
+            return [self.i18n['snap.notifications.api.unavailable'].format(bold('Snaps'), bold('Snap'))]
 
     def _map_to_app(self, app_json: dict, installed: bool) -> SnapApplication:
         publisher = app_json.get('publisher') or {}
@@ -364,11 +469,11 @@ class SnapManager(SoftwareManager, SettingsController):
 
     def _request_channel_installation(self, pkg: SnapApplication, snap_config: Optional[dict], snapd_client: SnapdClient, watcher: ProcessWatcher, exclude_current: bool = False) -> Optional[str]:
         if snap_config is None or snap_config['install_channel']:
-            try:
-                data = [r for r in snapd_client.find_by_name(pkg.name) if r['name'] == pkg.name]
-            except Exception:
-                self.logger.warning(f"snapd client could not retrieve channels for '{pkg.name}'")
-                return
+            name = pkg.name.split('_', 1)[0]
+            results = snapd_client.find_by_name(name)
+            if results is None:
+                raise StoreUnavailable()
+            data = [row for row in results if row.get('name') == name]
 
             if not data:
                 self.logger.warning(f"snapd client could find a match for name '{pkg.name}' when retrieving its channels")
@@ -409,6 +514,6 @@ class SnapManager(SoftwareManager, SettingsController):
                                                         components=[select],
                                                         confirmation_label=self.i18n['proceed'].capitalize(),
                                                         deny_label=self.i18n['cancel'].capitalize()):
-                        raise Exception('aborted')
+                        raise ChannelSelectionCancelled()
                     else:
                         return select.get_selected()

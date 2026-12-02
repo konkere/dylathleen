@@ -403,3 +403,5 @@ core.config.updates.interval=Update check interval (minutes)
 core.config.updates.interval.tip=Applies to Dylath-Leen package checks in the tray and to the system timer for all users. Enter 0 to disable periodic checks.
 core.config.updates.interval.invalid=Enter 0 or a check interval from 5 to 10080 minutes.
 core.config.updates.interval.changed=The update interval changed since settings were opened. Reopen settings before changing it.
+manage_window.apps_table.row.actions.upgrade=Update
+operation.unexpected_error=An unexpected error occurred during the operation.

@@ -247,6 +247,7 @@ class UpgradeSelected(AsyncAction):
         self.manager = manager
         self.internet_checker = internet_checker
         self._parent_widget = parent_widget
+        self.explicit_package = False
 
     def _req_as_option(self, req: UpgradeRequirement, tooltip: bool = True, custom_tooltip: str = None, required_size: bool = True, display_sizes: bool = True,
                        positive_size_symbol: bool = False) -> InputOption:
@@ -418,20 +419,28 @@ class UpgradeSelected(AsyncAction):
         except Exception:
             traceback.print_exc()
 
-    def _handle_internet_off(self):
-        self.pkgs = None
-        self.print(self.i18n['internet.required'])
-        self.notify_finished({'success': False, 'updated': 0, 'types': set(), 'id': None})
-
     def run(self):
+        result = {'success': False, 'updated': 0, 'types': set(), 'id': None}
+        try:
+            self._run_upgrade(result)
+        except Exception:
+            self.manager.logger.exception('Package upgrade failed')
+            self.print(self.i18n['operation.unexpected_error'])
+        finally:
+            self.pkgs = None
+            self.explicit_package = False
+            self.notify_finished(result)
+
+    def _run_upgrade(self, result):
         if not self.internet_checker.is_available():
-            return self._handle_internet_off()
+            self.print(self.i18n['internet.required'])
+            return
 
         root_user = user.is_root()
         to_update, upgrade_requires_root, bkp_supported = [], False, False
 
         for pkg in self.pkgs:
-            if pkg.model.can_be_updated() and not pkg.model.is_update_ignored() and pkg.update_checked:
+            if pkg.model.can_be_updated() and not pkg.model.is_update_ignored() and (pkg.update_checked or self.explicit_package):
                 to_update.append(pkg)
 
                 if not bkp_supported and pkg.model.supports_backup():
@@ -446,8 +455,6 @@ class UpgradeSelected(AsyncAction):
             valid_password, root_password = True, None
 
         if not valid_password:
-            self.notify_finished({'success': False, 'updated': 0, 'types': set(), 'id': None})
-            self.pkgs = None
             return
 
         if len(to_update) > 1:
@@ -455,18 +462,12 @@ class UpgradeSelected(AsyncAction):
         else:
             self.enable_progress_controll()
 
-        success = False
-
-        updated, updated_types = 0, set()
-
         models = [view.model for view in to_update]
 
         self.change_substatus(self.i18n['action.update.requirements.status'])
         requirements = self.manager.get_upgrade_requirements(models, root_password, self)
 
         if not requirements:
-            self.pkgs = None
-            self.notify_finished({'success': success, 'updated': updated, 'types': updated_types, 'id': None})
             return
 
         comps = []
@@ -497,12 +498,11 @@ class UpgradeSelected(AsyncAction):
         if not self.request_confirmation(title=self.i18n['action.update.summary'].capitalize(), body='', components=comps,
                                          confirmation_label=self.i18n['proceed'].capitalize(), deny_label=self.i18n['cancel'].capitalize(),
                                          confirmation_button=can_upgrade, min_width=int(0.45 * screen_width)):
-            self.notify_finished({'success': success, 'updated': updated, 'types': updated_types, 'id': None})
-            self.pkgs = None
             return
 
         if not self.internet_checker.is_available():
-            return self._handle_internet_off()
+            self.print(self.i18n['internet.required'])
+            return
 
         self.change_substatus('')
 
@@ -523,8 +523,6 @@ class UpgradeSelected(AsyncAction):
             valid_password, root_password = self._request_password()
 
             if not valid_password:
-                self.notify_finished({'success': False, 'updated': 0, 'types': set(), 'id': None})
-                self.pkgs = None
                 return
 
         # performing backup
@@ -535,25 +533,24 @@ class UpgradeSelected(AsyncAction):
                                                          pkg=None,
                                                          backup_only=True)
             if not proceed:
-                self.notify_finished({'success': False, 'updated': 0, 'types': set(), 'id': None})
-                self.pkgs = None
                 return
 
         self.change_substatus('')
 
         timestamp = datetime.now()
         upgrade_id = 'upgrade_{}{}{}_{}'.format(timestamp.year, timestamp.month, timestamp.day, int(time.time()))
+        result['id'] = upgrade_id
 
         self._write_summary_log(upgrade_id, requirements)
 
-        success = bool(self.manager.upgrade(requirements, root_password, self))
-        self.change_substatus('')
+        try:
+            result['success'] = bool(self.manager.upgrade(requirements, root_password, self))
+        finally:
+            result['types'] = requirements.attempted_types
+            self.change_substatus('')
 
-        if success:
-            if requirements.to_upgrade:
-                updated = len(requirements.to_upgrade)
-                updated_types.update((req.pkg.__class__ for req in requirements.to_upgrade))
-
+        if result['success']:
+            result['updated'] = len(requirements.to_upgrade or ())
             if should_trim:
                 self._trim_disk(root_password)
 
@@ -563,9 +560,6 @@ class UpgradeSelected(AsyncAction):
                                                              self.i18n['action.update.success.reboot.line3'])
                 self.request_reboot(msg)
 
-        self.notify_finished({'success': success, 'updated': updated, 'types': updated_types, 'id': upgrade_id})
-        self.pkgs = None
-
 
 class RefreshApps(AsyncAction):
 
@@ -573,11 +567,12 @@ class RefreshApps(AsyncAction):
         super(RefreshApps, self).__init__(i18n=i18n)
         self.manager = manager
         self.pkg_types = pkg_types
+        self.after_transaction = False
 
     def run(self):
         try:
             res = self.manager.read_installed(pkg_types=self.pkg_types, disk_loader=None, only_apps=False,
-                                              internet_available=True, limit=-1)
+                                              internet_available=True, limit=-1, after_transaction=self.after_transaction)
             refreshed_types = set()
 
             if res:
@@ -594,6 +589,7 @@ class RefreshApps(AsyncAction):
             self.notify_finished({'installed': [], 'total': 0, 'types': set()})
         finally:
             self.pkg_types = None
+            self.after_transaction = False
 
 
 class UninstallPackage(AsyncAction):
@@ -986,20 +982,13 @@ class CustomAction(AsyncAction):
 
     def run(self):
         res = {'success': False, 'pkg': self.pkg, 'action': self.custom_action, 'error': None, 'error_type': MessageType.ERROR}
-
-        if self.custom_action.backup:
-            proceed, _ = self.request_backup(app_config=CoreConfigManager().get_config(),
-                                             action_key=None,
-                                             root_password=self.root_pwd,
-                                             pkg=self.pkg)
-            if not proceed:
-                self.notify_finished(res)
-                self.pkg = None
-                self.custom_action = None
-                self.root_pwd = None
-                return
-
         try:
+            if self.custom_action.backup:
+                proceed, _ = self.request_backup(app_config=CoreConfigManager().get_config(),
+                                                 action_key=None, root_password=self.root_pwd, pkg=self.pkg)
+                if not proceed:
+                    return
+
             res['success'] = self.manager.execute_custom_action(action=self.custom_action,
                                                                 pkg=self.pkg.model if self.pkg else None,
                                                                 root_password=self.root_pwd,
@@ -1009,11 +998,15 @@ class CustomAction(AsyncAction):
             res['error'] = 'internet.required'
             res['error_type'] = MessageType.WARNING
             self.signal_output.emit(self.i18n['internet.required'])
-
-        self.notify_finished(res)
-        self.pkg = None
-        self.custom_action = None
-        self.root_pwd = None
+        except Exception:
+            self.manager.logger.exception('Custom package action failed')
+            res['error'] = 'operation.unexpected_error'
+            self.print(self.i18n[res['error']])
+        finally:
+            self.pkg = None
+            self.custom_action = None
+            self.root_pwd = None
+            self.notify_finished(res)
 
 
 class ShowScreenshots(AsyncAction):
@@ -1039,18 +1032,20 @@ class IgnorePackageUpdates(AsyncAction):
 
     def run(self):
         if self.pkg:
+            ignored = self.pkg.model.is_update_ignored()
+            action = 'ignore_updates_reverse' if ignored else 'ignore_updates'
+            res = {'action': action, 'success': False, 'pkg': self.pkg}
             try:
-                if self.pkg.model.is_update_ignored():
+                if ignored:
                     self.manager.revert_ignored_update(self.pkg.model)
-                    res = {'action': 'ignore_updates_reverse', 'success': not self.pkg.model.is_update_ignored(), 'pkg': self.pkg}
                 else:
                     self.manager.ignore_update(self.pkg.model)
-                    res = {'action': 'ignore_updates', 'success': self.pkg.model.is_update_ignored(), 'pkg': self.pkg}
-
-                self.notify_finished(res)
-
+                res['success'] = self.pkg.model.is_update_ignored() != ignored
+            except Exception:
+                self.manager.logger.exception('Could not change update exclusion')
             finally:
                 self.pkg = None
+                self.notify_finished(res)
 
 
 class SaveTheme(QThread):

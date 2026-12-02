@@ -21,7 +21,7 @@ class SnapUpdateCache:
         try:
             record = json.loads(self.path.read_text())
             if (isinstance(record, dict) and type(record.get('checked')) in (int, float)
-                    and isinstance(record.get('candidates'), list)):
+                    and isinstance(record.get('candidates'), list) and isinstance(record.get('inventory'), list)):
                 return record
         except (OSError, ValueError):
             pass
@@ -37,27 +37,42 @@ class SnapUpdateCache:
             finally:
                 temporary.unlink(missing_ok=True)
 
+    @staticmethod
+    def _matching_candidates(record, inventory):
+        previous = {tuple(row) for row in record['inventory'] if isinstance(row, list)
+                    and all(isinstance(value, str) for value in row)}
+        unchanged = {(row[0], row[1]) for row in inventory if tuple(row) in previous}
+        return [candidate for candidate in record['candidates'] if isinstance(candidate, dict)
+                and isinstance(candidate.get('name'), str) and isinstance(candidate.get('id'), str)
+                and (candidate['name'], candidate['id']) in unchanged]
+
+    def _fresh_record(self):
+        record = self._read()
+        if record and 0 <= time.time() - record['checked'] < version_cache_seconds():
+            return record
+        return {}
+
     def candidates(self, client, installed, online):
         # The store response is valid for this set of active installations,
         # including their instance names and tracking channels.
         inventory = sorted([str(row.get(field) or '') for field in
                             ('name', 'id', 'revision', 'tracking-channel', 'status', 'cohort-key')]
                            for row in installed if row.get('id'))
-        if not inventory or (not online and not self.path.is_file()):
+        if not inventory:
             return []
+        if not online:
+            record = self._fresh_record()
+            return self._matching_candidates(record, inventory) if record else []
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.with_suffix('.lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                record = self._read()
-                if (record.get('inventory') == inventory
-                        and 0 <= time.time() - record['checked'] < version_cache_seconds()):
+                record = self._fresh_record()
+                if record and record.get('inventory') == inventory:
                     return record['candidates']
-                if not online:
-                    return []
                 result = client.available_updates()
                 if result is None:
-                    return []
+                    return self._matching_candidates(record, inventory) if record else []
                 record = {'inventory': inventory, 'candidates': result, 'checked': time.time()}
                 try:
                     self._write(record)
@@ -66,4 +81,4 @@ class SnapUpdateCache:
                 return result
         except OSError as error:
             client.logger.warning('Could not open Snap update cache: %s', error)
-            return (client.available_updates() or []) if online else []
+            return client.available_updates() or []

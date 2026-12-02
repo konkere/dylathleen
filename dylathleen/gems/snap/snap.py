@@ -1,9 +1,8 @@
 import re
 import shlex
 import shutil
-from io import StringIO
 from pathlib import Path
-from typing import Tuple, Optional
+from typing import Iterable, Optional
 
 import yaml
 
@@ -17,10 +16,7 @@ def is_installed() -> bool:
 
 
 def uninstall_and_stream(app_name: str, root_password: Optional[str]) -> SimpleProcess:
-    return SimpleProcess(cmd=('snap', 'remove', app_name),
-                         root_password=root_password,
-                         lang=None,
-                         shell=True)
+    return SimpleProcess(('snap', 'remove', app_name), root_password=root_password, lang=None)
 
 
 def install_and_stream(app_name: str, confinement: str, root_password: Optional[str], channel: Optional[str] = None) -> SimpleProcess:
@@ -33,26 +29,21 @@ def install_and_stream(app_name: str, confinement: str, root_password: Optional[
     if channel:
         install_cmd.append(f'--channel={channel}')
 
-    return SimpleProcess(install_cmd, root_password=root_password, shell=True, lang=None)
+    return SimpleProcess(install_cmd, root_password=root_password, lang=None)
 
 
 def downgrade_and_stream(app_name: str, root_password: Optional[str]) -> SimpleProcess:
-    return SimpleProcess(cmd=('snap', 'revert', app_name),
-                         root_password=root_password,
-                         shell=True,
-                         lang=None)
+    return SimpleProcess(('snap', 'revert', app_name), root_password=root_password, lang=None)
 
 
-def refresh_and_stream(app_name: str, root_password: Optional[str], channel: Optional[str] = None) -> SimpleProcess:
-    cmd = ['snap', 'refresh', app_name]
+def start_refresh(names: Iterable[str], root_password: Optional[str], channel: Optional[str] = None) -> SimpleProcess:
+    cmd = ['snap', 'refresh', '--no-wait']
 
     if channel:
         cmd.append(f'--channel={channel}')
 
-    return SimpleProcess(cmd=cmd,
-                         root_password=root_password,
-                         lang=None,
-                         shell=True)
+    cmd.extend(('--', *names))
+    return SimpleProcess(cmd, root_password=root_password, lang=None)
 
 
 SNAP_MOUNTS = (Path('/snap'), Path('/var/lib/snapd/snap'))
@@ -161,14 +152,3 @@ def application_files(name, command, apps):
             pass  # The public snap launcher also works with incomplete metadata.
         entries = [app.get('desktop-file') for app in apps]
         return InstalledFiles.collect(directory, launcher, wrapper, *entries)
-
-
-def is_api_available() -> Tuple[bool, str]:
-    output = StringIO()
-    for o in SimpleProcess(('snap', 'search'), lang=None).instance.stdout:
-        if o:
-            output.write(o.decode())
-
-    output.seek(0)
-    output = output.read()
-    return 'error:' not in output, output

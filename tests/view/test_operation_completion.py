@@ -1,0 +1,63 @@
+import os
+import subprocess
+import sys
+import time
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+from PyQt5.QtCore import QSize
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication
+
+from dylathleen.api.abstract.model import CustomSoftwareAction
+from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.qt.systray import TrayIcon
+from dylathleen.view.qt.thread import CustomAction, UpgradeSelected
+
+
+class OperationCompletionTest(TestCase):
+    def test_custom_action_always_notifies_and_releases_password(self):
+        manager = Mock()
+        manager.execute_custom_action.side_effect = RuntimeError('action failed')
+        action = CustomSoftwareAction('label', 'status', None, 'execute', True)
+        worker = CustomAction(manager, {'operation.unexpected_error': 'Error'}, action, root_password='fixture')
+        results = []
+        worker.signal_finished.connect(results.append)
+        worker.run()
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0]['success'])
+        self.assertEqual(results[0]['error'], 'operation.unexpected_error')
+        self.assertIsNone(worker.root_pwd)
+        self.assertIsNone(worker.custom_action)
+
+    def test_upgrade_preflight_exception_always_notifies(self):
+        internet = Mock()
+        internet.is_available.side_effect = RuntimeError('preflight failed')
+        worker = UpgradeSelected(Mock(), internet, {'operation.unexpected_error': 'Error'}, None, [])
+        results = []
+        worker.signal_finished.connect(results.append)
+        worker.run()
+        self.assertEqual(results, [{'success': False, 'updated': 0, 'types': set(), 'id': None}])
+        self.assertIsNone(worker.pkgs)
+
+    def test_tray_reaps_both_closed_windows_without_another_click(self):
+        app = QApplication.instance() or QApplication([])
+        config = CoreConfigManager().get_default_config()
+        with subprocess.Popen([sys.executable, '-c', 'pass']) as manage, \
+                subprocess.Popen([sys.executable, '-c', 'pass']) as settings, \
+                patch('dylathleen.view.qt.systray.UpdateCheck.start'), \
+                patch('dylathleen.view.qt.systray.AppUpdateCheck.start'):
+            tray = TrayIcon(config, QSize(800, 600), Mock(), manage, settings)
+            deadline = time.monotonic() + 3
+            while (tray.manage_process or tray.settings_process) and time.monotonic() < deadline:
+                QTest.qWait(20)
+            self.assertIsNone(tray.manage_process)
+            self.assertIsNone(tray.settings_process)
+            for child in (manage, settings):
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(child.pid, os.WNOHANG)
+            tray.child_timer.stop()
+            tray.deleteLater()
+            app.processEvents()

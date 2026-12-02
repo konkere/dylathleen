@@ -429,6 +429,7 @@ class ManageWindow(QWidget):
         self.progress_bar = QProgressBar()
         self.progress_bar.setObjectName('progress_manage')
         self.progress_bar.setCursor(QCursor(Qt.WaitCursor))
+        self.progress_bar.setMinimumWidth(160)
 
         self.progress_bar.setTextVisible(False)
         self.container_progress.add_widget(self.progress_bar)
@@ -442,6 +443,7 @@ class ManageWindow(QWidget):
         self.filter_installed = False
         self._maximized = False
         self.progress_controll_enabled = True
+        self._post_upgrade_failed = None
         self.recent_uninstall = False
 
         self.dialog_about = None
@@ -487,6 +489,7 @@ class ManageWindow(QWidget):
 
     def _update_process_progress(self, val: int):
         if self.progress_controll_enabled:
+            self.progress_bar.setTextVisible(True)
             self.thread_animate_progress.set_progress(val)
 
     def _change_status(self, status: str = None):
@@ -726,7 +729,8 @@ class ManageWindow(QWidget):
         self.check_details.setChecked(False)
         self.textarea_details.hide()
 
-    def begin_refresh_packages(self, pkg_types: Optional[Set[Type[SoftwarePackage]]] = None):
+    def begin_refresh_packages(self, pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
+                               after_transaction: bool = False):
         self.table_apps.stop_file_downloader()
         self.search_bar.clear()
 
@@ -737,6 +741,7 @@ class ManageWindow(QWidget):
         self.search_performed = False
 
         self.thread_refresh.pkg_types = pkg_types
+        self.thread_refresh.after_transaction = after_transaction
         self.thread_refresh.start()
 
     def _finish_refresh_packages(self, res: dict, as_installed: bool = True):
@@ -749,6 +754,13 @@ class ManageWindow(QWidget):
         self._hide_filters_no_packages()
         self._update_installed_button()
         self._reorganize()
+
+        if self._post_upgrade_failed is not None:
+            failed = self._post_upgrade_failed
+            self._post_upgrade_failed = None
+            self._show_console_checkbox_if_output()
+            if failed:
+                self._show_console_errors()
 
         if self.first_refresh:
             self.first_refresh = False
@@ -1152,12 +1164,19 @@ class ManageWindow(QWidget):
                               i18n=self.i18n, body=None,
                               widgets=[body]).ask():
 
-            self._begin_action(action_label=self.i18n['manage_window.status.upgrading'],
-                               action_id=ACTION_UPGRADE)
-            self.comp_manager.set_components_visible(False)
-            self._handle_console_option(True)
-            self.thread_update.pkgs = self.matched_packages
-            self.thread_update.start()
+            self._start_upgrade(self.matched_packages)
+
+    def upgrade_package(self, pkg: PackageView):
+        self._start_upgrade([pkg], explicit_package=True)
+
+    def _start_upgrade(self, packages, explicit_package=False):
+        self._begin_action(action_label=self.i18n['manage_window.status.upgrading'],
+                           action_id=ACTION_UPGRADE)
+        self.comp_manager.set_components_visible(False)
+        self._handle_console_option(True)
+        self.thread_update.pkgs = packages
+        self.thread_update.explicit_package = explicit_package
+        self.thread_update.start()
 
     def _finish_upgrade_selected(self, res: dict):
         self._finish_action()
@@ -1168,18 +1187,20 @@ class ManageWindow(QWidget):
             summ_msg = '* ' + self.i18n['console.upgrade_summary'].format(path=f'"{sum_log_file}"')
             self.textarea_details.appendPlainText(summ_msg)
 
-        if res['success']:
+        if res['types']:
             self.comp_manager.remove_saved_state(ACTION_UPGRADE)
-            self.begin_refresh_packages(pkg_types=res['types'])
-            self._show_console_checkbox_if_output()
-
-            if self._can_notify_user():
-                util.notify_user('{} {}'.format(res['updated'], self.i18n['notification.update_selected.success']))
-
+            self._post_upgrade_failed = not res['success']
+            self.begin_refresh_packages(pkg_types=res['types'], after_transaction=True)
             notify_tray()
         else:
             self.comp_manager.restore_state(ACTION_UPGRADE)
-            self._show_console_errors()
+
+        if res['success']:
+            if self._can_notify_user():
+                util.notify_user('{} {}'.format(res['updated'], self.i18n['notification.update_selected.success']))
+        else:
+            if not res['types']:
+                self._show_console_errors()
 
             if self._can_notify_user():
                 util.notify_user(self.i18n['notification.update_selected.failed'])
@@ -1556,7 +1577,10 @@ class ManageWindow(QWidget):
             if res['action'].refresh:
                 self.comp_manager.remove_saved_state(ACTION_CUSTOM_ACTION)
                 self.update_custom_actions()
-                self.begin_refresh_packages(pkg_types={res['pkg'].model.__class__} if res['pkg'] else None)
+                self.begin_refresh_packages(pkg_types={res['pkg'].model.__class__} if res['pkg'] else None,
+                                            after_transaction=True)
+                if res['pkg']:
+                    notify_tray()
             else:
                 self.comp_manager.restore_state(ACTION_CUSTOM_ACTION)
 
@@ -1642,6 +1666,7 @@ class ManageWindow(QWidget):
                                 body=self.i18n['action.{}.success'.format(res['action'])].format(bold(res['pkg'].model.name)),
                                 type_=MessageType.INFO)
             self.begin_apply_filters(keep_page=True)
+            notify_tray()
         else:
             dialog.show_message(title=self.i18n['fail'].capitalize(),
                                 body=self.i18n['action.{}.fail'.format(res['action'])].format(bold(res['pkg'].model.name)),

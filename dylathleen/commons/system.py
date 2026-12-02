@@ -1,10 +1,10 @@
 import os
-import re
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from io import StringIO
+from shlex import quote
 from subprocess import PIPE
 from typing import List, Tuple, Set, Dict, Optional, Iterable, Union, IO, Any
 
@@ -24,7 +24,7 @@ if GLOBAL_PY_LIBS not in PATH:
 
 USE_GLOBAL_INTERPRETER = bool(os.getenv('VIRTUAL_ENV'))
 
-RE_SUDO_OUTPUT = re.compile(r'[sudo]\s*[\w\s]+:\s*')
+SUDO_PROMPT = '[dylathleen sudo] '
 
 
 def gen_env(global_interpreter: bool = USE_GLOBAL_INTERPRETER, lang: Optional[str] = DEFAULT_LANG,
@@ -89,8 +89,9 @@ class SimpleProcess:
 
         self.shell = shell
 
-        if isinstance(root_password, str):
-            final_cmd.extend(['sudo', '-S'])
+        self.uses_sudo = isinstance(root_password, str)
+        if self.uses_sudo:
+            final_cmd.extend(['sudo', '-S', '-p', quote(SUDO_PROMPT) if shell else SUDO_PROMPT])
 
             if preserve_env:
                 for var in preserve_env:
@@ -205,37 +206,39 @@ class ProcessHandler:
         return process.subproc.returncode is None or process.subproc.returncode == 0
 
     def handle_simple(self, proc: SimpleProcess, output_handler=None, notify_watcher: bool = True,
-                      output_as_substatus: bool = False) -> Tuple[bool, str]:
-        if notify_watcher:
-            self._notify_watcher((proc.instance.args if isinstance(proc.instance.args, str) else ' '.join(proc.instance.args)) + '\n')
-
+                      output_as_substatus: bool = False, timeout: Optional[float] = None) -> Tuple[bool, str]:
         output = StringIO()
-        for o in proc.instance.stdout:
-            if o:
-                try:
-                    line = o.decode()
-                except UnicodeDecodeError:
-                    continue
-
-                if line.startswith('[sudo]'):
-                    line = RE_SUDO_OUTPUT.split(line)[1]
-
+        child = proc.instance
+        try:
+            if notify_watcher:
+                self._notify_watcher((child.args if isinstance(child.args, str) else ' '.join(child.args)) + '\n')
+            # A timeout is used for commands that return a short, machine-readable reply.
+            lines = child.stdout if timeout is None else child.communicate(timeout=timeout)[0].splitlines(keepends=True)
+            for raw in lines:
+                line = raw.decode(errors='replace')
+                if proc.uses_sudo:
+                    line = line.removeprefix(SUDO_PROMPT)
                 output.write(line)
-
                 line = line.strip()
-
                 if line:
                     if output_handler:
                         output_handler(line)
-
                     if notify_watcher:
                         self._notify_watcher(line, as_substatus=output_as_substatus)
+        except BaseException:
+            if child.poll() is None:
+                try:
+                    child.terminate()
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+            raise
+        finally:
+            child.stdout.close()
+            child.wait()
 
-        proc.instance.wait()
-        output.seek(0)
-
-        success = proc.instance.returncode == proc.expected_code
-        string_output = output.read()
+        success = child.returncode == proc.expected_code
+        string_output = output.getvalue()
 
         if proc.success_phrases:
             for phrase in proc.success_phrases:

@@ -403,3 +403,5 @@ core.config.updates.interval=Интервал проверки обновлен�
 core.config.updates.interval.tip=Действует для проверок пакетов Dylath-Leen в трее и системного таймера для всех пользователей. Значение 0 отключает периодические проверки.
 core.config.updates.interval.invalid=Введите 0 или интервал от 5 до 10080 минут.
 core.config.updates.interval.changed=Интервал изменился после открытия настроек. Откройте настройки заново.
+manage_window.apps_table.row.actions.upgrade=Обновить
+operation.unexpected_error=Произошла непредвиденная ошибка при выполнении операции.

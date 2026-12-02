@@ -36,6 +36,10 @@ QProgressBar {
     max-height: 4px;
 }
 
+QProgressBar#progress_manage {
+    max-height: 18px;
+}
+
 QTableWidget QToolButton {
     padding: 5px;
     margin-top: 3px;

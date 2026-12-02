@@ -1,4 +1,4 @@
-from typing import Optional, Set, Iterable, Tuple
+from typing import Optional, Set, Iterable
 
 from dylathleen.api.abstract.model import SoftwarePackage, CustomSoftwareAction
 from dylathleen.commons import resource
@@ -10,30 +10,13 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
     launch_command_selection = True
     snap_commands = ()
 
-    __actions: Optional[Tuple[CustomSoftwareAction, CustomSoftwareAction]] = None
-
-    @classmethod
-    def actions(cls) -> Tuple[CustomSoftwareAction, CustomSoftwareAction]:
-        if cls.__actions is None:
-            cls.__actions = (
-                CustomSoftwareAction(i18n_status_key='snap.action.refresh.status',
-                                     i18n_label_key='snap.action.refresh.label',
-                                     i18n_description_key='snap.action.refresh.desc',
-                                     icon_path=resource.get_path('img/refresh.svg', ROOT_DIR),
-                                     manager_method='refresh',
-                                     requires_root=True,
-                                     i18n_confirm_key='snap.action.refresh.confirm'),
-                CustomSoftwareAction(i18n_status_key='snap.action.channel.status',
-                                     i18n_label_key='snap.action.channel.label',
-                                     i18n_confirm_key='snap.action.channel.confirm',
-                                     i18n_description_key='snap.action.channel.desc',
-                                     icon_path=resource.get_path('img/refresh.svg', ROOT_DIR),
-                                     manager_method='change_channel',
-                                     requires_root=True,
-                                     requires_confirmation=False)
-            )
-
-        return cls.__actions
+    change_channel_action = CustomSoftwareAction(i18n_status_key='snap.action.channel.status',
+                                                 i18n_label_key='snap.action.channel.label',
+                                                 i18n_description_key='snap.action.channel.desc',
+                                                 icon_path=resource.get_path('img/refresh.svg', ROOT_DIR),
+                                                 manager_method='change_channel',
+                                                 requires_root=True,
+                                                 requires_confirmation=False)
 
     def __init__(self, id: str = None, name: str = None, version: str = None, latest_version: str = None,
                  description: str = None, publisher: str = None, rev: str = None, notes: str = None,
@@ -56,6 +39,7 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
         self.publisher = publisher
         self.rev = rev
         self.target_revision = None
+        self.updates_ignored = False
         self.notes = notes
         self.confinement = confinement
         self.verified_publisher = verified_publisher
@@ -81,9 +65,11 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
     def can_be_downgraded(self):
         return self.installed
 
-    def can_be_updated(self):
-        # Snap refresh is the existing per-package action.
-        return False
+    def supports_ignored_updates(self):
+        return self.installed
+
+    def is_update_ignored(self):
+        return self.updates_ignored
 
     def update_version_label(self, i18n):
         if self.target_revision and self.latest_version == self.version:
@@ -124,8 +110,8 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
     def get_custom_actions(self) -> Optional[Iterable[CustomSoftwareAction]]:
         if self.installed:
             if self.launch_choices:
-                return (self.configure_launch_action(), *self.actions())
-            return self.actions()
+                return (self.configure_launch_action(), self.change_channel_action)
+            return (self.change_channel_action,)
 
     def supports_backup(self) -> bool:
         return True

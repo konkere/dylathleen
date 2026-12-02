@@ -10,7 +10,7 @@ from subprocess import Popen, SubprocessError
 from threading import Lock
 from typing import List, Optional, Tuple
 
-from PyQt5.QtCore import QThread, pyqtSignal, QCoreApplication, QSize
+from PyQt5.QtCore import QThread, pyqtSignal, QCoreApplication, QSize, QTimer
 from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import QSystemTrayIcon, QMenu
 
@@ -110,6 +110,9 @@ class TrayIcon(QSystemTrayIcon):
         self.screen_size = screen_size
         self.manage_process = manage_process
         self.settings_process = settings_process
+        self.child_timer = QTimer(self)
+        self.child_timer.timeout.connect(self._reap_windows)
+        self.child_timer.start(500)
         self.logger = logger
         self.http_client = HttpClient(logger=logger)
 
@@ -213,18 +216,20 @@ class TrayIcon(QSystemTrayIcon):
                 util.notify_user(msg=message)
 
     def show_manage_window(self):
+        self._reap_windows()
         if self.manage_process is None:
             self.manage_process = Popen([shutil.which(__app_name__) or __app_name__])
-        elif self.manage_process.poll() is not None:  # it means it has finished
-            self.manage_process = None
-            self.show_manage_window()
 
     def show_settings_window(self):
+        self._reap_windows()
         if self.settings_process is None:
             self.settings_process = Popen([shutil.which(__app_name__) or __app_name__, '--settings'])
-        elif self.settings_process.poll() is not None:  # it means it has finished
+
+    def _reap_windows(self):
+        if self.manage_process is not None and self.manage_process.poll() is not None:
+            self.manage_process = None
+        if self.settings_process is not None and self.settings_process.poll() is not None:
             self.settings_process = None
-            self.show_settings_window()
 
     def show_about(self):
         if self.dialog_about is None:

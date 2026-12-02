@@ -7,9 +7,11 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from dylathleen.api.abstract.view import MessageType
 from dylathleen.cli.controller import CLIManager
 from dylathleen.gems.snap import ROOT_DIR
 from dylathleen.gems.snap.controller import SnapManager
+from dylathleen.gems.snap.snap import start_refresh
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.qt.commons import new_pkgs_info, update_info
@@ -73,7 +75,7 @@ class SnapUpdatesTest(TestCase):
                 self.assertEqual(gnome.tracking, 'latest/beta')
                 self.assertEqual(gui.get_info(gnome)['target_revision'], '184')
                 view = PackageView(gnome, self.i18n)
-                self.assertFalse(view.update_checked)
+                self.assertTrue(view.update_checked)
                 info = new_pkgs_info()
                 update_info(view, info)
                 self.assertEqual(info['napp_updates'], 1)
@@ -112,3 +114,91 @@ class SnapUpdatesTest(TestCase):
                          'latest/stable')
         select, = watcher.request_confirmation.call_args.kwargs['components']
         self.assertEqual([opt.value for opt in select.options], ['latest/stable'])
+
+    def test_exclusions_are_persisted_by_instance_and_applied_to_tray_and_refresh(self):
+        manager = self.manager()
+        models = manager.read_installed(None, internet_available=True).installed
+        browser, runtime = models
+        manager.ignore_update(browser)
+        self.assertFalse(PackageView(browser, self.i18n).update_checked)
+        self.assertEqual([row.name for row in self.manager().list_updates(True)], [runtime.name])
+        other_reader = self.manager()
+        other_browser = other_reader.read_installed(None, internet_available=False).installed[0]
+        self.assertTrue(other_browser.is_update_ignored())
+        requirements = manager.get_upgrade_requirements(models, None, Mock())
+        with patch.object(manager, '_refresh', return_value=True) as refresh:
+            watcher = Mock()
+            self.assertTrue(manager.upgrade(requirements, None, watcher))
+            refresh.assert_called_once_with((runtime.name,), None, watcher)
+        other_reader.revert_ignored_update(other_browser)
+        self.assertEqual(len(manager.list_updates(True)), 2)
+
+    def test_refresh_tracks_snapd_completion_before_reloading_local_inventory(self):
+        manager = self.manager()
+        models = manager.read_installed(None, internet_available=True).installed
+        self.snapd.change.side_effect = [
+            {'ready': False, 'tasks': [{'status': 'Done'}, {'status': 'Doing', 'summary': 'Download Chromium',
+                                                            'progress': {'done': 10, 'total': 20}}]},
+            {'ready': True, 'status': 'Done'},
+        ]
+        reqs = manager.get_upgrade_requirements(models[:1], None, Mock())
+        watcher = Mock()
+        with patch('dylathleen.gems.snap.controller.snap.start_refresh') as start, \
+                patch('dylathleen.gems.snap.controller.ProcessHandler') as handler, \
+                patch('dylathleen.gems.snap.controller.time.sleep'):
+            handler.return_value.handle_simple.return_value = (True, '72\n')
+            self.assertTrue(manager.upgrade(reqs, 'test', watcher))
+        start.assert_called_once_with(('chromium',), 'test', None)
+        self.assertEqual([call.args[0] for call in watcher.change_progress.call_args_list], [0, 75, 100])
+        watcher.change_substatus.assert_called_with('Download Chromium')
+        self.assertEqual(self.snapd.change.call_count, 2)
+
+        self.chromium.update(revision='3610', version='158.0.8127.88')
+        self.snapd.available_updates.return_value = None
+        browser, runtime = manager.read_installed_after_transaction(None, internet_available=True).installed
+        self.assertEqual((browser.rev, browser.tracking, browser.update), ('3610', 'latest/stable', False))
+        self.assertEqual((runtime.rev, runtime.target_revision, runtime.update), ('180', '184', True))
+        self.snapd.available_updates.assert_called_once_with()
+        self.assertEqual([row.name for row in manager.list_updates(True)], [runtime.name])
+
+    def test_refresh_reports_daemon_failure_and_lost_status(self):
+        manager = self.manager()
+        for replies, message in (([{'ready': True, 'status': 'Error', 'err': 'store failed'}], 'store failed'),
+                                 ([None, None, None], 'Could not confirm the result of Snap change 72. See snap tasks.')):
+            with self.subTest(replies=replies):
+                self.snapd.change.side_effect = replies
+                watcher = Mock()
+                with patch('dylathleen.gems.snap.controller.snap.start_refresh'), \
+                        patch('dylathleen.gems.snap.controller.ProcessHandler') as handler, \
+                        patch('dylathleen.gems.snap.controller.time.sleep'):
+                    handler.return_value.handle_simple.return_value = (True, '72\n')
+                    self.assertFalse(manager._refresh(('chromium',), None, watcher))
+                watcher.print.assert_called_with(message)
+                watcher.change_progress.assert_called_once_with(0)
+
+    def test_change_channel_distinguishes_store_failure_empty_and_cancellation(self):
+        manager = self.manager()
+        pkg = manager._map_to_app(self.chromium, installed=True)
+        watcher = Mock()
+        self.snapd.find_by_name.return_value = None
+        self.assertFalse(manager.change_channel(pkg, None, watcher))
+        self.assertEqual(watcher.show_message.call_args.kwargs['type_'], MessageType.WARNING)
+        self.assertIn('chromium from the Snap Store', watcher.show_message.call_args.kwargs['body'])
+        self.snapd.find_by_name.return_value = [{'name': 'chromium', 'channels': {'latest/stable': {}}}]
+        self.assertFalse(manager.change_channel(pkg, None, watcher))
+        self.assertEqual(watcher.show_message.call_args.kwargs['body'], 'No alternative channel is available for chromium.')
+        watcher.reset_mock()
+        self.snapd.find_by_name.return_value[0]['channels']['latest/beta'] = {}
+        watcher.request_confirmation.return_value = False
+        self.assertFalse(manager.change_channel(pkg, None, watcher))
+        watcher.show_message.assert_not_called()
+        watcher.request_confirmation.return_value = True
+        with patch.object(manager, '_refresh', return_value=True) as refresh:
+            self.assertTrue(manager.change_channel(pkg, 'test', watcher))
+            refresh.assert_called_once_with(('chromium',), 'test', watcher, 'latest/beta')
+
+    def test_refresh_runs_only_explicitly_named_snaps_without_changing_channels(self):
+        with patch('dylathleen.gems.snap.snap.SimpleProcess') as process:
+            start_refresh(('chromium', 'core22'), 'test')
+            process.assert_called_once_with(['snap', 'refresh', '--no-wait', '--', 'chromium', 'core22'],
+                                            root_password='test', lang=None)

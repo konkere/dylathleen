@@ -80,6 +80,9 @@ class ProcessWatcher:
         :return:
         """
 
+    def enable_progress_controll(self):
+        """Allow the current operation to report measured progress."""
+
     def should_stop(self) -> bool:
         """
         :return: if the use requested to stop the process.

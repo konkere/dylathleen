@@ -201,6 +201,10 @@ class SoftwareManager(ABC):
         """
         pass
 
+    def read_installed_after_transaction(self, disk_loader, internet_available):
+        return self.read_installed(disk_loader, limit=-1, only_apps=False, pkg_types=None,
+                                   internet_available=internet_available)
+
     @abstractmethod
     def downgrade(self, pkg: SoftwarePackage, root_password: Optional[str], handler: ProcessWatcher) -> bool:
         """

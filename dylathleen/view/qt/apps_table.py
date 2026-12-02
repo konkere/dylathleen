@@ -151,6 +151,7 @@ class PackagesTable(QTableWidget):
 
     def has_any_settings(self, pkg: PackageView):
         return pkg.model.has_history() or \
+            pkg.model.can_be_updated() or \
             pkg.model.can_be_downgraded() or \
             pkg.model.supports_ignored_updates() or \
             bool(pkg.model.get_custom_actions())
@@ -171,6 +172,11 @@ class PackagesTable(QTableWidget):
         menu_row.setCursor(QCursor(Qt.PointingHandCursor))
 
         if pkg.model.installed:
+
+            if pkg.model.can_be_updated() and not pkg.model.is_update_ignored():
+                menu_row.addAction(QCustomMenuAction(parent=menu_row,
+                                                     label=self.i18n['manage_window.apps_table.row.actions.upgrade'],
+                                                     action=lambda: self.window.upgrade_package(pkg)))
 
             if pkg.model.has_history():
                 def show_history():

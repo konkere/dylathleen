@@ -1,5 +1,4 @@
 import socket
-import traceback
 from logging import Logger
 from typing import Optional, List
 
@@ -11,128 +10,99 @@ from urllib3.connectionpool import HTTPConnectionPool
 from dylathleen.commons.system import run_cmd
 
 URL_BASE = 'http://snapd/v2'
+LOCAL_TIMEOUT = (3, 5)
+STORE_TIMEOUT = (3, 30)
 
 
 class SnapdConnection(HTTPConnection):
     def __init__(self):
-        super(SnapdConnection, self).__init__('localhost')
+        super().__init__('localhost')
 
     def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect("/run/snapd.socket")
+        with_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            with_socket.settimeout(self.timeout)
+            with_socket.connect('/run/snapd.socket')
+        except OSError:
+            with_socket.close()
+            raise
+        self.sock = with_socket
 
 
 class SnapdConnectionPool(HTTPConnectionPool):
     def __init__(self):
-        super(SnapdConnectionPool, self).__init__('localhost')
+        super().__init__('localhost')
 
     def _new_conn(self):
         return SnapdConnection()
 
 
 class SnapdAdapter(HTTPAdapter):
+    def __init__(self):
+        super().__init__()
+        self.snapd_pool = SnapdConnectionPool()
 
     def get_connection(self, url, proxies=None):
-        return SnapdConnectionPool()
+        return self.snapd_pool
 
     def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
         # Requests >= 2.32 uses this hook in place of get_connection.
-        return SnapdConnectionPool()
+        return self.snapd_pool
+
+    def close(self):
+        self.snapd_pool.close()
+        super().close()
 
 
 class SnapdClient:
-
     def __init__(self, logger: Logger):
         self.logger = logger
-        self.session = self._new_session()
+        self.session = Session()
+        self.session.trust_env = False
+        self.session.mount('http://snapd/', SnapdAdapter())
 
-    def _new_session(self) -> Optional[Session]:
+    def _get(self, path, result_type, params=None, timeout=LOCAL_TIMEOUT, allow_missing=False):
         try:
-            session = Session()
-            session.trust_env = False
-            session.mount("http://snapd/", SnapdAdapter())
-            return session
-        except Exception:
-            self.logger.error("Could not establish a connection to 'snapd.socker'")
-            traceback.print_exc()
-
-    def query(self, query: str) -> Optional[List[dict]]:
-        final_query = query.strip()
-
-        if final_query and self.session:
-            res = self.session.get(url=f'{URL_BASE}/find', params={'q': final_query})
-
-            if res.status_code == 200:
-                json_res = res.json()
-
-                if json_res['status-code'] == 200:
-                    return json_res['result']
-
-    def find_by_name(self, name: str) -> Optional[List[dict]]:
-        if name and self.session:
-            res = self.session.get(f'{URL_BASE}/find?name={name}')
-
-            if res.status_code == 200:
-                json_res = res.json()
-
-                if json_res['status-code'] == 200:
-                    return json_res['result']
-
-    def available_updates(self) -> Optional[List[dict]]:
-        if not self.session:
-            return None
-        try:
-            response = self.session.get(f'{URL_BASE}/find', params={'select': 'refresh'}, timeout=30)
-            response.raise_for_status()
-            payload = response.json()
-            if isinstance(payload.get('result'), list) and payload.get('status-code') == 200:
-                return payload['result']
-        except (RequestException, ValueError, AttributeError) as error:
-            self.logger.warning('Could not list available Snap updates: %s', error)
+            with self.session.get(f'{URL_BASE}/{path}', params=params, timeout=timeout) as response:
+                payload = response.json()
+                if allow_missing and response.status_code == 404:
+                    result = payload.get('result') if isinstance(payload, dict) else None
+                    if isinstance(result, dict) and result.get('kind') == 'snap-not-found':
+                        return []
+                response.raise_for_status()
+                if isinstance(payload, dict) and payload.get('status-code') == 200:
+                    result = payload.get('result')
+                    if isinstance(result, result_type):
+                        return result
+                self.logger.warning('Unexpected snapd response for %s', path)
+        except (RequestException, ValueError) as error:
+            self.logger.warning('Could not query snapd (%s): %s', path, error)
         return None
 
+    def query(self, query: str) -> Optional[List[dict]]:
+        if query.strip():
+            return self._get('find', list, {'q': query.strip()}, STORE_TIMEOUT)
+
+    def find_by_name(self, name: str) -> Optional[List[dict]]:
+        if name:
+            return self._get('find', list, {'name': name}, STORE_TIMEOUT, allow_missing=True)
+
+    def available_updates(self) -> Optional[List[dict]]:
+        return self._get('find', list, {'select': 'refresh'}, STORE_TIMEOUT)
+
     def list_all_snaps(self) -> List[dict]:
-        if self.session:
-            res = self.session.get(f'{URL_BASE}/snaps')
-
-            if res.status_code == 200:
-                json_res = res.json()
-
-                if json_res['status-code'] == 200:
-                    return json_res['result']
-
-        return []
+        return self._get('snaps', list) or []
 
     def list_only_apps(self) -> List[dict]:
-        if self.session:
-            res = self.session.get(f'{URL_BASE}/apps')
-
-            if res.status_code == 200:
-                json_res = res.json()
-
-                if json_res['status-code'] == 200:
-                    return json_res['result']
-        return []
+        return self._get('apps', list) or []
 
     def list_commands(self, name: str) -> List[dict]:
-        if self.session:
-            res = self.session.get(f'{URL_BASE}/apps?names={name}')
+        return [row for row in self._get('apps', list, {'names': name}) or [] if row.get('snap') == name]
 
-            if res.status_code == 200:
-                json_res = res.json()
-
-                if json_res['status-code'] == 200:
-                    return [r for r in json_res['result'] if r['snap'] == name]
-        return []
+    def change(self, change_id: str) -> Optional[dict]:
+        return self._get(f'changes/{change_id}', dict)
 
 
 def is_running() -> bool:
-    status = run_cmd('systemctl is-active snapd.service snapd.socket', print_error=False)
-    if not status:
-        return False
-    else:
-        for status in status.split('\n'):
-            if status.strip().lower() == 'active':
-                return True
-
-        return False
+    status = run_cmd('systemctl is-active snapd.service snapd.socket', ignore_return_code=True, print_error=False)
+    return bool(status and 'active' in status.splitlines())

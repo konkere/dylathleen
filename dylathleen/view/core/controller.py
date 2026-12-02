@@ -32,6 +32,7 @@ class GenericUpgradeRequirements(UpgradeRequirements):
         super(GenericUpgradeRequirements, self).__init__(to_install=to_install, to_upgrade=to_upgrade,
                                                          to_remove=to_remove, cannot_upgrade=cannot_upgrade)
         self.sub_requirements = sub_requirements
+        self.attempted_types = set()
 
 
 class GenericSoftwareManager(SoftwareManager, SettingsController):
@@ -199,15 +200,20 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         return pkg.name.lower()
 
     def _fill_read_installed(self, man: SoftwareManager, disk_loader: DiskCacheLoader, internet_available: bool,
-                             output: List[SearchResult]):
+                             output: List[SearchResult], after_transaction: bool):
         mti = time.time()
-        man_res = man.read_installed(disk_loader=disk_loader, pkg_types=None, internet_available=internet_available,
-                                     limit=-1, only_apps=False)
+        if after_transaction:
+            man_res = man.read_installed_after_transaction(disk_loader, internet_available)
+        else:
+            man_res = man.read_installed(disk_loader=disk_loader, pkg_types=None, internet_available=internet_available,
+                                         limit=-1, only_apps=False)
         mtf = time.time()
         self.logger.info(f'{man.__class__.__name__} took {mtf - mti:.4f} seconds')
         output.append(man_res)
 
-    def read_installed(self, disk_loader: DiskCacheLoader = None, limit: int = -1, only_apps: bool = False, pkg_types: Set[Type[SoftwarePackage]] = None, internet_available: bool = None) -> SearchResult:
+    def read_installed(self, disk_loader: DiskCacheLoader = None, limit: int = -1, only_apps: bool = False,
+                       pkg_types: Set[Type[SoftwarePackage]] = None, internet_available: bool = None,
+                       after_transaction: bool = False) -> SearchResult:
         ti = time.time()
         self._wait_to_be_ready()
 
@@ -227,7 +233,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                         disk_loader.start()
 
                     t = Thread(target=self._fill_read_installed,
-                               args=(man, disk_loader, net_available, results),
+                               args=(man, disk_loader, net_available, results, after_transaction),
                                daemon=True)
                     t.start()
                     read_threads.append(t)
@@ -243,7 +249,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                         disk_loader.start()
 
                     t = Thread(target=self._fill_read_installed,
-                               args=(man, disk_loader, net_available, results),
+                               args=(man, disk_loader, net_available, results, after_transaction),
                                daemon=True)
                     t.start()
                     read_threads.append(t)
@@ -287,6 +293,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
 
     def upgrade(self, requirements: GenericUpgradeRequirements, root_password: Optional[str], handler: ProcessWatcher) -> bool:
         for man, man_reqs in requirements.sub_requirements.items():
+            requirements.attempted_types.update(type(req.pkg) for req in man_reqs.to_upgrade or ())
             res = man.upgrade(man_reqs, root_password, handler)
 
             if not res:
