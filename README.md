@@ -6,7 +6,7 @@ Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinif
 
 ## Install and run
 
-Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.0-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
+Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.1-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
 
 Refresh to list installed software, search by name, or filter the list by package manager. Select updates and review the confirmation before applying them. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
 
@@ -20,7 +20,7 @@ If a release no longer matches the saved filename rule or matches several files,
 
 Open the operation details to follow the download and verification. Rollback confirmation shows the installed and target versions. The tray reports incomplete checks and highlights AppImages that need review. `dylathleen-cli updates --format json --with-status` includes the `incomplete` and `review_required` fields alongside `updates`.
 
-In **Settings → AppImage**, change the directory for managed installations. Dylath-Leen moves the AppImages and their metadata, updates desktop launchers and command links, and keeps their update sources and preferences. Choose a directory on an executable filesystem owned by your account. A conflict with an existing installation path stops the move. The AppImageHub snapshot uses an internal 60-minute refresh interval. The explicit catalogue refresh remains available.
+In **Settings → AppImage**, change the directory for managed installations. Dylath-Leen moves the AppImages and their metadata, updates desktop launchers and command links, and keeps their update sources and preferences. Choose a directory that you own, with write access limited to your account, on a filesystem that allows execution. A conflict with an existing installation path stops the move. The AppImageHub snapshot uses an internal 60-minute refresh interval. The explicit catalogue refresh remains available.
 
 ## System service
 
@@ -52,7 +52,11 @@ For Snap, choose an interactive command from the package when several are availa
 
 The **?** window for installed deb-get applications shows the paths from dpkg, detected executables, the command with arguments and available desktop files. Use the eye icon to expand file lists and the copy buttons to copy paths or the command.
 
-The main window and tray share Snap update results from snapd for each installed snap's tracking channel. A new revision can appear with the same version. Use **Refresh** in the snap's row menu to apply it. The channel chooser setting controls the choice offered during installation.
+## Snap updates
+
+Use the green update toggles to select Snap packages for an update, or choose **Update** in a row to update one package. Dylath-Leen respects **Ignore updates** and follows each installed snap's tracking channel. The main window and tray share update results from snapd, including new revisions with the same version. The window shows progress and refreshes the installed revision when snapd finishes.
+
+**Choose a channel during installation** controls the choice offered when installing a snap. Use **Change channel** in the row menu to change the tracking channel of an installed snap.
 
 ## Flatpak updates
 

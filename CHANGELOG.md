@@ -1,13 +1,13 @@
-# Unreleased
+# Dylath-Leen 0.7.1 — 2026-12-02
 
-- Size confirmation and package information dialogs to their content and the available screen area on opening.
-- Register matching unmanaged bin executables and ask before replacing a different file.
-- Configure periodic package checks from General settings. The default interval is 60 minutes. Remove the AppImage catalogue interval control and the delay between manual deb-get checks.
-- Change the AppImage installation directory and move managed installations with their metadata, launchers, command links, and update preferences.
-- Fit the initial settings width to its forms, including space for a vertical scrollbar.
-- Queue system refreshes while a package operation is running and wait for native deb-get cache workers before removing their temporary tools.
-- Explain why an AppImage destination is refused, including its current mode when group or other write permissions are set.
-- Show the same Snap updates in the main window and tray, including changes to the revision alone. Reuse snapd checks across both views and use the installed snap's tracking channel.
+- Apply individual, selected and bulk Snap updates through the standard update controls. Updates follow each installed snap's tracking channel and respect saved exclusions. The main window and tray share candidates from snapd and show revision changes even when the version label stays the same.
+- Show progress from snapd and reload the installed revision when an operation completes. Local inventory reflects a successful update even if the Snap Store becomes unavailable. Store lookups have a timeout and distinguish lookup failure from the absence of another channel. **Choose a channel during installation** applies to new installations. Use **Change channel** for an installed snap.
+- Preserve command output with sudo, collect terminated child processes and restore the interface after operation errors. The tray collects closed window processes automatically. Timeshift snapshot listing drains both output streams before waiting for the process to exit.
+- Set a shared interval for desktop and system package checks in **Settings → General**. The default is 60 minutes. The AppImage catalogue keeps its own refresh schedule, and manual deb-get checks can run successively.
+- Queue system refreshes while a package operation is running. Wait for native deb-get cache workers before removing their temporary tools. Offline CLI output uses known bin and deb-get candidates, with installed state and update preferences taken into account.
+- Move managed AppImage installations from **Settings → AppImage**, including metadata, launchers, command links and update preferences. The app explains why a destination was refused and shows the directory mode when write access is too broad.
+- Register matching unmanaged bin executables in place. Replacing a different file requires confirmation and revalidation of the file before it is written.
+- Size confirmation, package details and history dialogs to the available screen area. Fit the initial settings width to its forms and allow room for a vertical scrollbar.
 
 # Dylath-Leen 0.7.0 — 2026-12-01
 
