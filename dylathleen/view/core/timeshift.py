@@ -17,8 +17,7 @@ def delete_all_snapshots(root_password: Optional[str]) -> SimpleProcess:
 
 
 def delete(snapshot_name: str, root_password: Optional[str]) -> SimpleProcess:
-    return SimpleProcess(('timeshift', '--delete', '--snapshot', snapshot_name),
-                         shell=True, root_password=root_password)
+    return SimpleProcess(('timeshift', '--delete', '--snapshot', snapshot_name), root_password=root_password)
 
 
 def create_snapshot(root_password: Optional[str], mode: str) -> SimpleProcess:
@@ -27,12 +26,8 @@ def create_snapshot(root_password: Optional[str], mode: str) -> SimpleProcess:
 
 
 def read_created_snapshots(root_password: Optional[str]) -> Generator[str, None, None]:
-    proc = new_root_subprocess(cmd=('timeshift', '--list'), root_password=root_password, shell=True)
-    proc.wait()
-
-    if proc.returncode == 0:
-        output = '\n'.join((o.decode() for o in proc.stdout))
-
-        if output:
-            for name in RE_SNAPSHOTS.findall(output):
-                yield name
+    with new_root_subprocess(cmd=('timeshift', '--list'), root_password=root_password) as proc:
+        output, _ = proc.communicate()
+        if proc.returncode:
+            return
+    yield from RE_SNAPSHOTS.findall(output.decode(errors='replace'))

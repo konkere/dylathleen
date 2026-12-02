@@ -25,6 +25,7 @@ from dylathleen.gems.snap.updates import SnapUpdateCache, revision
 
 RE_AVAILABLE_CHANNELS = re.compile(r'^[ \t]*([a-z0-9][a-z0-9/.-]*)[ \t]+snap install[ \t]+--', re.MULTILINE)
 CHANGE_TIMEOUT = 30 * 60
+DAEMON_RESTART_GRACE = 5
 
 
 class StoreUnavailable(Exception):
@@ -164,16 +165,19 @@ class SnapManager(SoftwareManager, SettingsController):
 
         client = SnapdClient(self.logger)
         deadline = time.monotonic() + CHANGE_TIMEOUT
-        failed_reads = progress = 0
+        unavailable_since = None
+        progress = 0
         last_stage = None
         while time.monotonic() < deadline:
             change = client.change(change_id)
             if change is None:
-                failed_reads += 1
-                if failed_reads >= 3:
+                now = time.monotonic()
+                if unavailable_since is None:
+                    unavailable_since = now
+                elif now - unavailable_since >= DAEMON_RESTART_GRACE:
                     break
             else:
-                failed_reads = 0
+                unavailable_since = None
                 if change.get('ready'):
                     if change.get('status') == 'Done':
                         watcher.change_progress(100)

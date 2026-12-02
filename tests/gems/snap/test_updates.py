@@ -164,17 +164,29 @@ class SnapUpdatesTest(TestCase):
     def test_refresh_reports_daemon_failure_and_lost_status(self):
         manager = self.manager()
         for replies, message in (([{'ready': True, 'status': 'Error', 'err': 'store failed'}], 'store failed'),
-                                 ([None, None, None], 'Could not confirm the result of Snap change 72. See snap tasks.')):
+                                 ([None, None], 'Could not confirm the result of Snap change 72. See snap tasks.')):
             with self.subTest(replies=replies):
                 self.snapd.change.side_effect = replies
                 watcher = Mock()
                 with patch('dylathleen.gems.snap.controller.snap.start_refresh'), \
                         patch('dylathleen.gems.snap.controller.ProcessHandler') as handler, \
-                        patch('dylathleen.gems.snap.controller.time.sleep'):
+                        patch('dylathleen.gems.snap.controller.time.sleep'), \
+                        patch('dylathleen.gems.snap.controller.DAEMON_RESTART_GRACE', 0):
                     handler.return_value.handle_simple.return_value = (True, '72\n')
                     self.assertFalse(manager._refresh(('chromium',), None, watcher))
                 watcher.print.assert_called_with(message)
                 watcher.change_progress.assert_called_once_with(0)
+
+    def test_refresh_reconnects_after_temporary_snapd_restart(self):
+        manager = self.manager()
+        self.snapd.change.side_effect = [None] * 4 + [{'ready': True, 'status': 'Done'}]
+        watcher = Mock()
+        with patch('dylathleen.gems.snap.controller.snap.start_refresh'), \
+                patch('dylathleen.gems.snap.controller.ProcessHandler') as handler, \
+                patch('dylathleen.gems.snap.controller.time.sleep'):
+            handler.return_value.handle_simple.return_value = (True, '72\n')
+            self.assertTrue(manager._refresh(('snapd',), None, watcher))
+        watcher.change_progress.assert_called_with(100)
 
     def test_change_channel_distinguishes_store_failure_empty_and_cancellation(self):
         manager = self.manager()
