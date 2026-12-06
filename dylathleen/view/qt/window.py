@@ -27,7 +27,7 @@ from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.tray_client import notify_tray
 from dylathleen.view.qt import dialog, commons, qt_utils
 from dylathleen.view.qt.about import AboutDialog
-from dylathleen.view.qt.apps_table import PackagesTable, UpgradeToggleButton
+from dylathleen.view.qt.apps_table import PackagesTable
 from dylathleen.view.qt.commons import sum_updates_displayed, PackageFilters
 from dylathleen.view.qt.components import new_spacer, IconButton, QtComponentsManager, to_widget, QSearchBar, \
     QCustomMenuAction, QCustomToolbar
@@ -93,7 +93,6 @@ GROUP_LOWER_BTS = 5
 
 class ManageWindow(QWidget):
     signal_user_res = pyqtSignal(bool)
-    signal_root_password = pyqtSignal(bool, str)
     signal_table_update = pyqtSignal()
     signal_stop_notifying = pyqtSignal()
 
@@ -564,7 +563,6 @@ class ManageWindow(QWidget):
             action.signal_root_password.connect(self._pause_and_ask_root_password)
 
             self.signal_user_res.connect(action.confirm)
-            self.signal_root_password.connect(action.set_root_password)
 
         return action
 
@@ -591,11 +589,13 @@ class ManageWindow(QWidget):
         self.signal_user_res.emit(res)
 
     def _pause_and_ask_root_password(self):
+        action = self.sender()
         self.thread_animate_progress.pause()
-        valid, password = RootDialog.ask_password(self.context, i18n=self.i18n, comp_manager=self.comp_manager)
+        valid, password = RootDialog.ask_password(self.context, i18n=self.i18n, comp_manager=self.comp_manager,
+                                                  cache_password=not isinstance(action, UpgradeSelected))
 
         self.thread_animate_progress.animate()
-        self.signal_root_password.emit(valid, password)
+        action.set_root_password(valid, password)
 
     def _show_message(self, msg: dict):
         self.thread_animate_progress.pause()
@@ -1155,16 +1155,7 @@ class ManageWindow(QWidget):
         self.progress_controll_enabled = enabled
 
     def upgrade_selected(self):
-        body = QWidget()
-        body.setLayout(QHBoxLayout())
-        body.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
-        body.layout().addWidget(QLabel(self.i18n['manage_window.upgrade_all.popup.body']))
-        body.layout().addWidget(UpgradeToggleButton(pkg=None, root=self, i18n=self.i18n, clickable=False))
-        if ConfirmationDialog(title=self.i18n['manage_window.upgrade_all.popup.title'],
-                              i18n=self.i18n, body=None,
-                              widgets=[body]).ask():
-
-            self._start_upgrade(self.matched_packages)
+        self._start_upgrade(self.matched_packages)
 
     def upgrade_package(self, pkg: PackageView):
         self._start_upgrade([pkg], explicit_package=True)
@@ -1202,7 +1193,7 @@ class ManageWindow(QWidget):
             if not res['types']:
                 self._show_console_errors()
 
-            if self._can_notify_user():
+            if not res.get('cancelled') and self._can_notify_user():
                 util.notify_user(self.i18n['notification.update_selected.failed'])
 
         self.update_custom_actions()

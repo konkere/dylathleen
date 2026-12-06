@@ -163,43 +163,36 @@ class FlatpakManager(SoftwareManager, SettingsController):
         if not self._make_exports_dir(watcher):
             return False
 
+        groups = {}
         for req in requirements.to_upgrade:
-            watcher.change_status("{} {} ({})...".format(self.i18n['manage_window.status.upgrading'], req.pkg.name, req.pkg.version))
-            related, deps = True, True
-            ref = req.pkg.ref
+            pkg = req.pkg
+            origin = pkg.origin if pkg.update_component else None
+            groups.setdefault((pkg.installation, origin), []).append(pkg)
 
-            if req.pkg.partial and flatpak_version < VERSION_1_5:
-                related, deps = True, True
-                ref = req.pkg.base_ref
-
-            try:
-                if req.pkg.update_component:
-                    self.logger.info(f"Installing {req.pkg}")
-                    res, _ = ProcessHandler(watcher).handle_simple(flatpak.install(app_id=ref,
-                                                                                   installation=req.pkg.installation,
-                                                                                   origin=req.pkg.origin,
-                                                                                   version=flatpak_version))
-
-                else:
-                    self.logger.info(f"Updating {req.pkg}")
-                    res, _ = ProcessHandler(watcher).handle_simple(flatpak.update(app_ref=ref,
-                                                                                  installation=req.pkg.installation,
-                                                                                  related=related,
-                                                                                  deps=deps,
-                                                                                  version=flatpak_version))
-
-                watcher.change_substatus('')
-                if not res:
-                    self.logger.warning("Could not upgrade '{}'".format(req.pkg.id))
-                    return False
-            except Exception:
-                watcher.change_substatus('')
-                self.logger.error("An error occurred while upgrading '{}'".format(req.pkg.id))
-                traceback.print_exc()
+        success = True
+        handler = ProcessHandler(watcher)
+        for (installation, origin), packages in groups.items():
+            if watcher.should_stop():
                 return False
-
-        watcher.change_substatus('')
-        return True
+            label = ', '.join(pkg.name for pkg in packages)
+            watcher.change_status(f"{self.i18n['manage_window.status.upgrading']} {label}")
+            refs = tuple(dict.fromkeys(pkg.base_ref if pkg.partial and flatpak_version < VERSION_1_5 else pkg.ref
+                                       for pkg in packages))
+            try:
+                if origin is None:
+                    process = flatpak.update(refs, installation, flatpak_version, related=True, deps=True)
+                else:
+                    process = flatpak.install_refs(refs, origin, installation, flatpak_version)
+                updated, _ = handler.handle_simple(process)
+                if not updated:
+                    self.logger.warning("Could not upgrade Flatpak refs %s (%s)", refs, installation)
+                    success = False
+            except (OSError, subprocess.SubprocessError):
+                self.logger.exception("Could not upgrade Flatpak refs %s (%s)", refs, installation)
+                success = False
+            finally:
+                watcher.change_substatus('')
+        return success
 
     def uninstall(self, pkg: FlatpakApplication, root_password: Optional[str], watcher: ProcessWatcher, disk_loader: DiskCacheLoader) -> TransactionResult:
 

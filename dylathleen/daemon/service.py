@@ -33,6 +33,7 @@ def method(interface, *, in_signature, out_signature, **options):
 
 
 mutation = dict(sender_keyword='sender', async_callbacks=('success', 'failure'))
+UPGRADE_TIMEOUT = 3600
 
 
 class Backend(dbus.service.Object):
@@ -43,17 +44,54 @@ class Backend(dbus.service.Object):
         self.loop = loop
         self.last = time.monotonic()
         self.pending = set()
+        self.upgrades = {}
         self.active = None
         self.jobs = OrderedDict()
         self.sequence = 0
         self.want_online = False
         self.queued_refresh = None
+        bus.add_signal_receiver(self.connection_changed, signal_name='NameOwnerChanged',
+                                dbus_interface='org.freedesktop.DBus', bus_name='org.freedesktop.DBus')
         GLib.timeout_add_seconds(10, self.idle)
 
     def idle(self):
-        if not self.active and not self.pending and time.monotonic() - self.last > 60:
+        now = time.monotonic()
+        self.upgrades = {sender: upgrade for sender, upgrade in self.upgrades.items() if upgrade[0] > now}
+        if not self.active and not self.pending and not self.upgrades and now - self.last > 60:
             self.loop.quit()
         return True
+
+    def connection_changed(self, name, old, new):
+        if old and not new:
+            self.upgrades.pop(name, None)
+
+    @method(NAME, in_signature='asas', out_signature='', **mutation)
+    def BeginUpgrade(self, debget, binaries, sender, success, failure, message=None):
+        if (not debget and not binaries or len(debget) + len(binaries) > 1024
+                or any(not key or len(key) > 4096 for key in binaries)):
+            raise ValueError('Invalid system upgrade selection')
+        targets = {'deb-get': {package(name) for name in debget}, 'bin': set(binaries)}
+
+        def begin():
+            if sender in self.upgrades or len(self.upgrades) >= 8 or not self.bus.name_has_owner(sender):
+                raise ValueError('System upgrade authorization unavailable')
+            self.upgrades[sender] = (time.monotonic() + UPGRADE_TIMEOUT, targets)
+            return ()
+
+        self.authorize(sender, success, failure, begin)
+
+    def use_upgrade(self, sender, backend, key, start):
+        expiry, targets = self.upgrades.get(sender, (0, {}))
+        if expiry <= time.monotonic() or key not in targets.get(backend, ()):
+            raise dbus.DBusException('System upgrade authorization is no longer available',
+                                     name=NAME + '.UpgradeUnavailable')
+        if self.active:
+            raise dbus.DBusException('Another system operation is running', name=NAME + '.Busy')
+        result = start()
+        targets[backend].remove(key)
+        if not any(targets.values()):
+            del self.upgrades[sender]
+        return result
 
     def reserve_job(self, label, status):
         self.sequence += 1
@@ -191,6 +229,9 @@ class Backend(dbus.service.Object):
         if action not in operations.ACTIONS or len(packages) != (0 if action in ('update', 'catalogue', 'upgrade') else 1):
             raise ValueError('Invalid deb-get operation')
         request = {'operation': 'native', 'action': action, 'packages': [package(p) for p in packages]}
+        if action == 'upgrade-selected':
+            success(*self.use_upgrade(sender, 'deb-get', request['packages'][0], lambda: self.stream(request)))
+            return
         self.authorize(sender, success, failure, lambda: self.stream(request))
 
     @method(NAME, in_signature='sssss', out_signature='uh', **mutation)
@@ -202,6 +243,9 @@ class Backend(dbus.service.Object):
 
     @method(NAME, in_signature='ssa{ss}a{ss}sah', out_signature='u', **mutation)
     def Bin(self, action, key, expected, entry, directory, files, sender, success, failure, message=None):
+        scoped_update = action == 'upgrade-selected'
+        if scoped_update:
+            action = 'update'
         if (action not in ('install', 'replace', 'update', 'pin', 'unpin', 'remove', 'migrate')
                 or len(files) != int(action in ('install', 'replace', 'update')) or max(len(key), len(directory)) > 4096
                 or any(k not in inventory.FIELDS or len(v) > 4096 for d in (entry, expected) for k, v in d.items())):
@@ -219,7 +263,10 @@ class Backend(dbus.service.Object):
             else:
                 operations.bin_change(action, key, unpack(expected), unpack(entry), directory)
             inventory.persist(inventory.inventory(inventory.load()))
-        self.authorize(sender, success, failure, lambda: (self.start('bin', run),))
+        if scoped_update:
+            success(self.use_upgrade(sender, 'bin', key, lambda: self.start('bin', run)))
+        else:
+            self.authorize(sender, success, failure, lambda: (self.start('bin', run),))
 
 
 def main():

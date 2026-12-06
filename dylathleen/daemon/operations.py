@@ -14,7 +14,8 @@ from dylathleen.daemon.inventory import public_entry, FIELDS
 from dylathleen.gems.bin import registry
 from dylathleen.gems.debget import privileged as dg
 
-ACTIONS = {'update', 'catalogue', 'upgrade', 'install', 'upgrade-one', 'remove', 'reinstall', 'purge', 'show'}
+ACTIONS = {'update', 'catalogue', 'upgrade', 'install', 'upgrade-one', 'upgrade-selected', 'remove', 'reinstall',
+           'purge', 'show'}
 RECIPES = {'backups', 'restore', 'delete', 'save'}
 
 

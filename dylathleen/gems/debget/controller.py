@@ -11,7 +11,8 @@ from threading import RLock
 
 import requests
 
-from dylathleen.api.abstract.controller import SearchResult, SettingsController, SettingsView, SoftwareManager, TransactionResult
+from dylathleen.api.abstract.controller import (SearchResult, SettingsController, SettingsView, SoftwareManager,
+                                                TransactionResult, UpgradeRequirement, UpgradeRequirements)
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.api.abstract.view import (FileChooserComponent, FormComponent, InputOption, MessageType, MultipleSelectComponent,
                                           PanelComponent, SelectViewType, SingleSelectComponent, TextInputComponent, TextInputType)
@@ -262,7 +263,7 @@ class DebGetManager(SoftwareManager, SettingsController):
                 raise
             self._save_log(response[0])
             watcher.change_progress(100)
-            if command in {'install', 'remove', 'purge', 'reinstall', 'upgrade-one', 'upgrade'}:
+            if command in {'install', 'remove', 'purge', 'reinstall', 'upgrade-one', 'upgrade-selected', 'upgrade'}:
                 # The daemon persists its inventory before reporting completion.
                 data = backend.load()
                 if 'debget' in data and not data.get('errors', {}).get('debget'):
@@ -304,7 +305,7 @@ class DebGetManager(SoftwareManager, SettingsController):
         if verb in {'install', 'reinstall', 'upgrade_one', 'upgrade-one'} and (not info or info[1] != 'installed' or not marked):
             raise DebGetError(self.i18n['debget.state_unchanged'])
 
-    def _apply(self, pkg, verb, password, watcher, *, stop_on_denial=False):
+    def _apply(self, pkg, verb, password, watcher):
         try:
             self._transaction(pkg, verb, password, watcher)
             return True
@@ -312,8 +313,6 @@ class DebGetManager(SoftwareManager, SettingsController):
             return False
         except FAILURES as error:
             self._error(watcher, error)
-            if stop_on_denial and isinstance(error, backend.AuthorizationDenied):
-                raise
             return False
 
     def install(self, pkg, root_password, disk_loader, watcher):
@@ -330,15 +329,28 @@ class DebGetManager(SoftwareManager, SettingsController):
 
     def upgrade(self, requirements, root_password, watcher):
         success = True
-        for index, item in enumerate(requirements.to_upgrade):
+        items = requirements.to_upgrade
+        for index, item in enumerate(items):
             if watcher.should_stop():
-                return False
+                raise backend.UpgradeCancelled()
+            name = item.pkg.deb_name
+            watcher.change_substatus(name)
             try:
-                success = self._apply(item.pkg, 'upgrade-one', root_password, watcher, stop_on_denial=True) and success
+                self._native('upgrade-selected', watcher, None, item.pkg)
+                if name not in catalogue.registered():
+                    raise DebGetError(self.i18n['debget.state_unchanged'])
+            except client.Cancelled:
+                raise backend.UpgradeCancelled() from None
             except backend.AuthorizationDenied:
-                return False
-            watcher.change_progress(round((index + 1) * 100 / len(requirements.to_upgrade)))
+                raise
+            except FAILURES as error:
+                self._error(watcher, error)
+                success = False
+            watcher.change_progress(round((index + 1) * 100 / len(items)))
         return success
+
+    def system_upgrade_targets(self, requirements):
+        return {'deb-get': [req.pkg.deb_name for req in requirements.to_upgrade]}
 
     def purge(self, pkg, root_password, watcher):
         return self._apply(pkg, 'purge', root_password, watcher)
@@ -347,7 +359,24 @@ class DebGetManager(SoftwareManager, SettingsController):
         return self._apply(pkg, 'reinstall', root_password, watcher)
 
     def upgrade_one(self, pkg, root_password, watcher):
-        return self._apply(pkg, 'upgrade-one', root_password, watcher)
+        return self._confirm_upgrade([pkg], watcher)
+
+    def _confirm_upgrade(self, packages, watcher):
+        if not packages:
+            watcher.print(self.i18n['debget.no_pending_upgrades'])
+            return False
+        selected = '\n'.join(f'{pkg.deb_name} ({pkg.version} → {pkg.latest_version})'
+                             if pkg.latest_version else f'{pkg.deb_name} ({pkg.version})' for pkg in packages)
+        try:
+            self._ask(watcher, f"{selected}\n\n{self.i18n['action.update.debget_scope']}")
+            requirements = UpgradeRequirements([], [], [UpgradeRequirement(pkg) for pkg in packages], [])
+            with backend.upgrade_session(self.system_upgrade_targets(requirements)):
+                return self.upgrade(requirements, None, watcher)
+        except (client.Cancelled, backend.UpgradeCancelled):
+            return False
+        except FAILURES as error:
+            self._error(watcher, error)
+            return False
 
     def resolve(self, pkg, root_password, watcher):
         try:
@@ -373,8 +402,6 @@ class DebGetManager(SoftwareManager, SettingsController):
             sources = sorted({recipe.repo for options in recipes.values() for recipe in options})
             text = self.i18n['debget.trust_all'].format(', '.join(sorted(local)) or '—')
             text += '\n' + self.i18n['debget.catalogues'].format(', '.join(sources))
-            if command == 'upgrade':
-                text += '\n\n' + self.i18n['debget.bulk_notice']
             self._ask(watcher, text)
             lines = self._native(command, watcher, root_password)
             self.warning = None
@@ -410,7 +437,9 @@ class DebGetManager(SoftwareManager, SettingsController):
         return self._catalogue_action('update', root_password, watcher)
 
     def bulk_upgrade(self, root_password, watcher):
-        return self._catalogue_action('upgrade', root_password, watcher)
+        self._refresh(True)
+        return self._confirm_upgrade([pkg for pkg in self._read_apps(read_launch=False)
+                                      if pkg.can_be_updated() and not pkg.is_update_ignored()], watcher)
 
     def show_log(self, root_password, watcher):
         try:

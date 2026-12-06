@@ -27,6 +27,7 @@ PKG = re.compile(r'[a-z0-9][a-z0-9+.-]+\Z')
 METHODS = {'apt', 'ppa', 'direct', 'github', 'gitlab', 'website'}
 MARKER = 'DYLATHLEEN_DEBGET '
 LIMIT = 256 * 1024
+SELECTED_UPGRADE = 'upgrade-selected'
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C',
        'HOME': '/root', 'DISABLE_APT': 'y'}
 DPKG_ENV = {'PATH': ENV['PATH'], 'LC_ALL': 'C'}
@@ -230,7 +231,7 @@ def apt_plan(args, allowed, operation):
         prefix = 'Dir::Etc::sourcelist=sources.list.d/'
         if (len(args) != 7 or args[1::2] != ['-o', '-o', '-o'] or not args[2].startswith(prefix)
                 or args[4:] != ['Dir::Etc::sourceparts=-', '-o', 'APT::Get::List-Cleanup=0']
-                or operation not in {'install', 'reinstall', 'upgrade-one', 'upgrade'}):
+                or operation not in {'install', 'reinstall', 'upgrade-one', 'upgrade', SELECTED_UPGRADE}):
             raise DebGetError('A system-wide APT index refresh is forbidden.')
         name = args[2][len(prefix):]
         if not re.fullmatch(r'[a-zA-Z0-9_.+-]+\.list', name):
@@ -266,13 +267,37 @@ def apt_plan(args, allowed, operation):
     if cmd != 'install' and any(arg not in names for arg in parameters):
         raise DebGetError('Invalid removal target.')
     options = []
-    if operation == 'upgrade-one':
+    if operation in {'upgrade-one', SELECTED_UPGRADE}:
         options.append('--only-upgrade')
     elif operation == 'upgrade' and '--only-upgrade' in seen:
         options.append('--only-upgrade')
     elif operation == 'reinstall':
         options.extend(arg for arg in ('--reinstall', '--allow-downgrades') if arg in seen)
     return [cmd, *options, *parameters], names
+
+
+def selected_upgrade_plan(changes, targets):
+    """Approve only upgrades to selected recipes and installation of new dependencies."""
+    versions = {}
+    configured = set()
+    for line in changes:
+        install = re.fullmatch(r'Inst (\S+)(?: \[(\S+)\])? \((\S+)(?: .*?)?\)', line)
+        configure = re.fullmatch(r'Conf (\S+) \((\S+)(?: .*?)?\)', line)
+        if install:
+            name, old, new = install.groups()
+            name = package(name.split(':', 1)[0])
+            if name in versions or (name in targets and not old) or (
+                    old and (name not in targets or not version_is_newer(new, old))):
+                raise DebGetError(f'APT planned an unexpected change to {name}.')
+            versions[name] = (old or '-', new)
+        elif configure:
+            name, version = configure.groups()
+            configured.add((name.split(':', 1)[0], version))
+        else:
+            raise DebGetError('APT planned an unexpected package action.')
+    if any(name not in versions or versions[name][1] != version for name, version in configured):
+        raise DebGetError('APT would configure a package outside this upgrade.')
+    return versions
 
 
 def apt(args):
@@ -309,7 +334,11 @@ def apt(args):
                     '-o', f'DPkg::Tools::Options::{hook}::Version=2'])
     env['DG_REMOVABLE'] = json.dumps(sorted(removable))
     env['DG_HELPER'] = os.environ['DG_HELPER']
-    ask('transaction', plan='\n'.join(changes) or plan.stdout.strip())
+    if operation == SELECTED_UPGRADE:
+        env['DG_APPROVED_UPGRADE'] = json.dumps(selected_upgrade_plan(changes, targets))
+        print('\n'.join(changes) or plan.stdout.strip(), flush=True)
+    else:
+        ask('transaction', plan='\n'.join(changes) or plan.stdout.strip())
     emit('apt-running')
     try:
         code = subprocess.call([apt_get, '-y', *options, *command], env=env, stdin=subprocess.DEVNULL)
@@ -320,14 +349,22 @@ def apt(args):
         emit('apt-finished')
 
 
-def check_apt_hook(lines, removable):
+def check_apt_hook(lines, removable, approved_upgrade=None):
     if next(lines, '').strip() != 'VERSION 2':
         raise DebGetError('Unexpected APT hook protocol.')
     for line in lines:
         if not line.strip():
             break
     for line in lines:
-        parts = line.split(maxsplit=4)
+        parts = line.strip().split(maxsplit=4)
+        if approved_upgrade is not None:
+            if len(parts) != 5:
+                raise DebGetError('Unexpected APT package action.')
+            name, old, direction, new, action = parts
+            expected = approved_upgrade.get(name)
+            if (not expected or new != expected[1] or action == '**REMOVE**'
+                    or (action != '**CONFIGURE**' and (old != expected[0] or direction != '<'))):
+                raise DebGetError(f'APT changed its validated upgrade plan for {name}.')
         if len(parts) == 5 and parts[-1].strip() == '**REMOVE**' and parts[0] not in removable:
             raise DebGetError('APT changed its plan and would remove a package outside the authorized operation.')
 
@@ -403,10 +440,10 @@ def native_request(request):
     if action in {'update', 'catalogue', 'upgrade'}:
         if names:
             raise DebGetError('Unexpected deb-get package arguments.')
-    elif action in {'install', 'reinstall', 'upgrade-one', 'remove', 'purge', 'show'}:
+    elif action in {'install', 'reinstall', 'upgrade-one', SELECTED_UPGRADE, 'remove', 'purge', 'show'}:
         if len(names) != 1:
             raise DebGetError('Choose exactly one deb-get recipe.')
-        if action in {'reinstall', 'upgrade-one', 'remove', 'purge'} and names[0] not in state:
+        if action in {'reinstall', 'upgrade-one', SELECTED_UPGRADE, 'remove', 'purge'} and names[0] not in state:
             raise DebGetError('The package is absent from the deb-get registry.')
         if not has_recipe(names[0], include_disabled=action in {'remove', 'purge'}):
             raise DebGetError('The recipe no longer exists in the deb-get catalogue.')
@@ -416,12 +453,12 @@ def native_request(request):
     if (ROOT / 'installed').exists():
         secure(ROOT / 'installed')
     arguments = {'catalogue': ['update', '--repos-only'], 'upgrade': ['upgrade', '--dg-only'],
-                 'upgrade-one': ['reinstall']}.get(action, [action])
+                 'upgrade-one': ['reinstall'], SELECTED_UPGRADE: ['reinstall']}.get(action, [action])
     allowed = set(names) if names else set(state)
     token = request.get('token', '')
     if token and not re.fullmatch(r'[a-zA-Z0-9_-]{1,512}', token):
         raise DebGetError('Invalid DEBGET_TOKEN format.')
-    upgrading = action in {'upgrade', 'upgrade-one'}
+    upgrading = action in {'upgrade', 'upgrade-one', SELECTED_UPGRADE}
     if upgrading:
         before = {name: version for name, (version, status) in installed_versions(sorted(allowed)).items()
                   if status == 'installed'}
@@ -552,7 +589,8 @@ def main():
         if sys.argv[1] == 'wget':
             return wget(sys.argv[2:])
         if sys.argv[1] == 'apt-hook':
-            check_apt_hook(iter(sys.stdin), set(json.loads(os.environ['DG_REMOVABLE'])))
+            check_apt_hook(iter(sys.stdin), set(json.loads(os.environ['DG_REMOVABLE'])),
+                           json.loads(os.environ.get('DG_APPROVED_UPGRADE', 'null')))
             return 0
         raise DebGetError('This package manager command is forbidden.')
     line = sys.stdin.buffer.readline(6 * LIMIT)

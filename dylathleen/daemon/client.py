@@ -5,6 +5,8 @@ import os
 import shutil
 import socket
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from dylathleen.commons.polkit import tty_agent
 from dylathleen.daemon.inventory import load
@@ -15,12 +17,43 @@ class AuthorizationDenied(OSError):
     pass
 
 
+class UpgradeCancelled(Exception):
+    pass
+
+
+_upgrade_api = ContextVar('system_upgrade_api', default=None)
+
+
+@contextmanager
+def upgrade_session(targets):
+    if not any(targets.values()):
+        yield
+        return
+
+    import dbus
+
+    bus = dbus.SystemBus(private=True)
+    try:
+        api = interface(bus)
+        _authorized_call(api.BeginUpgrade, targets.get('deb-get', ()), targets.get('bin', ()),
+                         signature='asas', timeout=125)
+        token = _upgrade_api.set(api)
+        try:
+            yield
+        finally:
+            _upgrade_api.reset(token)
+    finally:
+        bus.close()
+
+
 def _authorized_call(method, *args, **kwargs):
     from dbus import DBusException
 
     try:
         return method(*args, **kwargs)
     except DBusException as error:
+        if error.get_dbus_name() == NAME + '.UpgradeUnavailable':
+            raise AuthorizationDenied(str(error)) from error
         if error.get_dbus_name() != NAME + '.Denied':
             raise
         hint = tty_agent.failure_hint()
@@ -28,9 +61,24 @@ def _authorized_call(method, *args, **kwargs):
         raise AuthorizationDenied(message) from error
 
 
-def interface():
+def _upgrade_call(method, *args, **kwargs):
+    from dbus import DBusException
+
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            return _authorized_call(method, *args, **kwargs)
+        except DBusException as error:
+            # The daemon returns Busy before starting or consuming a target.
+            if error.get_dbus_name() != NAME + '.Busy' or time.monotonic() >= deadline:
+                raise
+            time.sleep(.2)
+
+
+def interface(bus=None):
     import dbus
-    bus = dbus.SystemBus(private=True)
+    if bus is None:
+        bus = dbus.SystemBus(private=True)
     return dbus.Interface(bus.get_object(NAME, PATH, introspect=False), NAME)
 
 
@@ -64,11 +112,15 @@ def change_bin(request, artifact):
     def fields(data):
         return {k: ('true' if v else 'false') if isinstance(v, bool) else str(v) for k, v in (data or {}).items()}
 
-    api = interface()
+    is_update = bool(artifact and request.get('expected') and not request.get('replace_hash'))
+    scoped_api = _upgrade_api.get() if is_update else None
+    api = scoped_api if scoped_api is not None else interface()
     files = []
     entry = request.get('entry')
     if artifact:
-        action = 'update' if request['expected'] else 'install'
+        action = 'update' if is_update else 'install'
+        if scoped_api is not None:
+            action = 'upgrade-selected'
         if request.get('replace_hash'):
             action = 'replace'
         with artifact.open('rb') as source, os.fdopen(os.memfd_create('bin', os.MFD_ALLOW_SEALING), 'w+b') as staged:
@@ -83,18 +135,25 @@ def change_bin(request, artifact):
         action = 'remove'
     else:
         action = 'pin' if entry.get('pinned') else 'unpin'
-    job = _authorized_call(api.Bin, action, request.get('key', ''), fields(request.get('expected') or ({'hash': request['replace_hash']} if action == 'replace' else None)), fields(entry),
-                           request['directory'], files, signature='ssa{ss}a{ss}sah', timeout=125)
+    call = _authorized_call if scoped_api is None else _upgrade_call
+    job = call(api.Bin, action, request.get('key', ''), fields(request.get('expected') or ({'hash': request['replace_hash']} if action == 'replace' else None)),
+               fields(entry), request['directory'], files, signature='ssa{ss}a{ss}sah', timeout=125)
     wait(api, job)
     return {'bins': load().get('bins', {})}
 
 
 def debget(request, token, watcher, confirm):
     from dylathleen.gems.debget import client
-    api = interface()
+    if request.get('action') == 'upgrade-selected':
+        api = _upgrade_api.get()
+        if api is None:
+            raise AuthorizationDenied('No system upgrade authorization')
+        call = _upgrade_call
+    else:
+        api = interface()
+        call = _authorized_call
     if request['operation'] == 'native':
-        job, descriptor = _authorized_call(api.DebGet, request['action'], request['packages'],
-                                           signature='sas', timeout=125)
+        job, descriptor = call(api.DebGet, request['action'], request['packages'], signature='sas', timeout=125)
     else:
         job, descriptor = _authorized_call(api.Recipe, request['operation'], request['name'], request.get('expected') or '',
                                            request.get('revision', ''), request.get('source', ''),

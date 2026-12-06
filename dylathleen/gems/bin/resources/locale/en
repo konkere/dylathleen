@@ -20,6 +20,7 @@ bin.no_releases=This repository has no published releases.
 bin.release_changed=bin returned a different release from the one selected. Refresh and retry.
 bin.check_failed=Update check failed
 bin.fetching=Fetching releases and files…
+bin.update.completed=Updated {} from {} to {}.
 bin.update.select=Choose the file for {} {}. bin could not confirm the previous selection.
 bin.system.locked=The system bin registry requires authorization. Use “Read the system bin registry” in the actions menu.
 bin.directory.user=User directory

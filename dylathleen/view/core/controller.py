@@ -14,6 +14,7 @@ from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.html import bold
 from dylathleen.commons.regex import RE_URL
 from dylathleen.commons.util import sanitize_command_input
+from dylathleen.daemon.client import UpgradeCancelled, upgrade_session
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.settings import GenericSettingsManager
 from dylathleen.view.core.update import check_for_update
@@ -250,14 +251,20 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             return man.clean_cache_for(app)
 
     def upgrade(self, requirements: GenericUpgradeRequirements, root_password: Optional[str], handler: ProcessWatcher) -> bool:
-        for man, man_reqs in requirements.sub_requirements.items():
-            requirements.attempted_types.update(type(req.pkg) for req in man_reqs.to_upgrade or ())
-            res = man.upgrade(man_reqs, root_password, handler)
+        targets = self.system_upgrade_targets(requirements)
+        success = True
+        with upgrade_session(targets):
+            for man, man_reqs in requirements.sub_requirements.items():
+                if handler.should_stop():
+                    raise UpgradeCancelled()
+                requirements.attempted_types.update(type(req.pkg) for req in man_reqs.to_upgrade or ())
+                success = bool(man.upgrade(man_reqs, root_password, handler)) and success
+        return success
 
-            if not res:
-                return False
-
-        return True
+    def system_upgrade_targets(self, requirements: GenericUpgradeRequirements) -> dict:
+        return {backend: names
+                for man, man_reqs in requirements.sub_requirements.items()
+                for backend, names in man.system_upgrade_targets(man_reqs).items()}
 
     def _fill_post_transaction_status(self, pkg: SoftwarePackage, installed: bool):
         pkg.installed = installed

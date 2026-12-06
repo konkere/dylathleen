@@ -129,11 +129,12 @@ class RootDialog(QDialog):
 
     @staticmethod
     def ask_password(context: ApplicationContext, i18n: I18n, app_config: Optional[dict] = None,
-                     comp_manager: Optional[QtComponentsManager] = None, tries: int = 3) -> Tuple[bool, Optional[str]]:
+                     comp_manager: Optional[QtComponentsManager] = None, tries: int = 3,
+                     cache_password: bool = True) -> Tuple[bool, Optional[str]]:
 
         current_config = CoreConfigManager().get_config() if not app_config else app_config
 
-        store_password = bool(current_config['store_root_password'])
+        store_password = cache_password and bool(current_config['store_root_password'])
 
         if store_password and isinstance(context.root_password, str) and validate_password(context.root_password):
             return True, context.root_password
@@ -144,7 +145,9 @@ class RootDialog(QDialog):
 
         diag = RootDialog(i18n=i18n, max_tries=tries)
         diag.exec()
-        password = diag.password
+        password = diag.password if diag.valid else None
+        diag.password = diag.validate_password.password = None
+        diag.input_password.clear()
 
         if comp_manager:
             comp_manager.restore_state(ACTION_ASK_ROOT)
@@ -152,7 +155,7 @@ class RootDialog(QDialog):
         if isinstance(password, str) and store_password:
             context.root_password = password
 
-        return (True, password) if diag.valid else (False, None)
+        return diag.valid, password
 
 
 def is_root():

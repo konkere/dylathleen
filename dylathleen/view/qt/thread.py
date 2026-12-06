@@ -30,6 +30,7 @@ from dylathleen.commons.internet import InternetChecker
 from dylathleen.commons.regex import RE_URL
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
 from dylathleen.commons.view_utils import get_human_size_str
+from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt import commons
 from dylathleen.view.qt.commons import sort_packages, PackageFilters
@@ -250,9 +251,6 @@ class UpgradeSelected(AsyncAction):
 
         return True, None
 
-    def _ask_for_trim(self) -> bool:
-        return self.request_confirmation(title=self.i18n['confirmation'].capitalize(), body=self.i18n['action.trim_disk.ask'])
-
     def _trim_disk(self, root_password: Optional[str]):
         self.change_status('{}...'.format(self.i18n['action.disk_trim'].capitalize()))
         self.change_substatus('')
@@ -325,15 +323,21 @@ class UpgradeSelected(AsyncAction):
             traceback.print_exc()
 
     def run(self):
-        result = {'success': False, 'updated': 0, 'types': set(), 'id': None}
+        result = {'success': False, 'updated': 0, 'types': set(), 'id': None, 'cancelled': False}
         try:
             self._run_upgrade(result)
+        except AuthorizationDenied as error:
+            result['cancelled'] = True
+            self.print(str(error))
+        except UpgradeCancelled:
+            result['cancelled'] = True
         except Exception:
             self.manager.logger.exception('Package upgrade failed')
             self.print(self.i18n['operation.unexpected_error'])
         finally:
             self.pkgs = None
             self.explicit_package = False
+            self.root_password = None
             self.notify_finished(result)
 
     def _run_upgrade(self, result):
@@ -342,21 +346,10 @@ class UpgradeSelected(AsyncAction):
             return
 
         root_user = user.is_root()
-        to_update, upgrade_requires_root = [], False
+        to_update = [pkg for pkg in self.pkgs if pkg.model.can_be_updated()
+                     and not pkg.model.is_update_ignored() and (pkg.update_checked or self.explicit_package)]
 
-        for pkg in self.pkgs:
-            if pkg.model.can_be_updated() and not pkg.model.is_update_ignored() and (pkg.update_checked or self.explicit_package):
-                to_update.append(pkg)
-
-                if not root_user and not upgrade_requires_root and self.manager.requires_root(SoftwareAction.UPGRADE, pkg.model):
-                    upgrade_requires_root = True
-
-        if upgrade_requires_root:
-            valid_password, root_password = self._request_password()
-        else:
-            valid_password, root_password = True, None
-
-        if not valid_password:
+        if not to_update:
             return
 
         if len(to_update) > 1:
@@ -367,7 +360,7 @@ class UpgradeSelected(AsyncAction):
         models = [view.model for view in to_update]
 
         self.change_substatus(self.i18n['action.update.requirements.status'])
-        requirements = self.manager.get_upgrade_requirements(models, root_password, self)
+        requirements = self.manager.get_upgrade_requirements(models, None, self)
 
         if not requirements:
             return
@@ -396,31 +389,37 @@ class UpgradeSelected(AsyncAction):
         comps.insert(0, TextComponent(f'{disc_size_text} ({download_size_text})', size=14))
         comps.insert(1, TextComponent(''))
 
+        if self.manager.system_upgrade_targets(requirements).get('deb-get'):
+            comps.append(TextComponent(self.i18n['action.update.debget_scope']))
+
+        app_config = CoreConfigManager().get_config()
+        trim_setting = app_config['disk']['trim']['after_upgrade']
+        trim_choice = None
+        if trim_setting is None:
+            trim_choice = MultipleSelectComponent(None, [InputOption(self.i18n['action.trim_disk.ask'], True)])
+            comps.append(trim_choice)
+
         screen_width = get_current_screen_geometry(self._parent_widget).width()
         if not self.request_confirmation(title=self.i18n['action.update.summary'].capitalize(), body='', components=comps,
                                          confirmation_label=self.i18n['proceed'].capitalize(), deny_label=self.i18n['cancel'].capitalize(),
                                          confirmation_button=can_upgrade, min_width=int(0.45 * screen_width)):
+            raise UpgradeCancelled()
+
+        if not can_upgrade:
             return
 
         if not self.internet_checker.is_available():
             self.print(self.i18n['internet.required'])
             return
 
-        self.change_substatus('')
-
-        app_config = CoreConfigManager().get_config()
-
-        # trim dialog ( if enabled and accepted )
-        if app_config['disk']['trim']['after_upgrade'] is not False:
-            should_trim = app_config['disk']['trim']['after_upgrade'] or self._ask_for_trim()
-        else:
-            should_trim = False
-
-        if should_trim and not root_user and root_password is None:  # trim requires root and the password might have not being asked yet
+        should_trim = bool(trim_choice.get_selected_values()) if trim_choice else bool(trim_setting)
+        root_password = None
+        if not root_user and (should_trim or any(self.manager.requires_root(SoftwareAction.UPGRADE, req.pkg)
+                                                 for req in requirements.to_upgrade)):
             valid_password, root_password = self._request_password()
 
             if not valid_password:
-                return
+                raise UpgradeCancelled()
 
         self.change_substatus('')
 

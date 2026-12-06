@@ -161,6 +161,38 @@ class AptBoundaryTest(TestCase):
         with self.assertRaisesRegex(helper.DebGetError, 'protocol'):
             helper.check_apt_hook(iter(['VERSION 1\n']), {'fixture'})
 
+    def test_selected_upgrade_validates_plan_without_an_extra_confirmation(self):
+        plan = ('Inst fixture [1] (2 local [amd64])\nInst new-dep (3.4 local [all])\n'
+                'Conf new-dep (3.4 local [all])\nConf fixture (2 local [amd64])')
+        compare = subprocess.run
+        with (mock.patch.dict(os.environ, {'DG_ALLOWED': '["fixture"]', 'DG_ACTION': helper.SELECTED_UPGRADE,
+                                          'DG_APT_HOOK': '/usr/bin/true', 'DG_HELPER': str(helper.__file__)}),
+              mock.patch.object(subprocess, 'run', side_effect=lambda command, *args, **kwargs: (
+                  SimpleNamespace(returncode=0, stdout=plan) if command[0].endswith('apt-get')
+                  else compare(command, *args, **kwargs))),
+              mock.patch.object(helper, 'secure'), mock.patch.object(helper, 'ask') as prompt,
+              mock.patch.object(helper, 'print', create=True), mock.patch.object(helper, 'emit'),
+              mock.patch.object(subprocess, 'call', return_value=0) as commit):
+            self.assertEqual(0, helper.apt(['install', 'fixture']))
+            self.assertEqual(['install', '--only-upgrade', 'fixture'], commit.call_args.args[0][-3:])
+            versions = json.loads(commit.call_args.kwargs['env']['DG_APPROVED_UPGRADE'])
+            self.assertEqual({'fixture': ['1', '2'], 'new-dep': ['-', '3.4']}, versions)
+            prompt.assert_not_called()
+        header = ['VERSION 2\n', '\n']
+        helper.check_apt_hook(iter(header + ['fixture 1 < 2 /path/fixture.deb\n',
+                                             'fixture 1 < 2 **CONFIGURE**\n',
+                                             'new-dep - < 3.4 /path/new-dep.deb\n']), set(), versions)
+        for action in ('fixture 1 < 3 /path/fixture.deb\n', 'fixture 1 > - **REMOVE**\n',
+                       'new-dep 3 < 3.4 /path/new-dep.deb\n', 'system-tool 1 < 2 /path/tool.deb\n'):
+            with self.subTest(action=action), self.assertRaisesRegex(helper.DebGetError, 'changed'):
+                helper.check_apt_hook(iter(header + [action]), set(), versions)
+
+    def test_selected_upgrade_rejects_unrelated_installed_packages_and_unknown_plans(self):
+        for change in ('Inst unrelated [1] (2 local [amd64])', 'Inst fixture [2] (1 local [amd64])',
+                       'Conf unrelated (2 local [amd64])', 'Remv unrelated [1]', 'Inst malformed'):
+            with self.subTest(change=change), self.assertRaises(helper.DebGetError):
+                helper.selected_upgrade_plan([change], {'fixture'})
+
     def test_wget_uses_private_configuration_only_for_github_api(self):
         with (mock.patch.dict(os.environ, {'DG_WGET_CONFIG': '/run/private/wgetrc'}),
               mock.patch.object(subprocess, 'call', return_value=0) as command):

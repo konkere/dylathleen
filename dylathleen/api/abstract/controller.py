@@ -383,6 +383,9 @@ class SoftwareManager(ABC):
     def list_updates_from_snapshot(self, internet_available: bool, system_snapshot: dict) -> List[PackageUpdate]:
         return self.list_updates(internet_available)
 
+    def system_upgrade_targets(self, requirements: UpgradeRequirements) -> dict:
+        return {}
+
     def update_check_status(self) -> UpdateCheckStatus:
         return UpdateCheckStatus()
 

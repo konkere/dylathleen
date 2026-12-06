@@ -5,8 +5,11 @@ import os
 import socket
 import subprocess
 import sys
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 from dylathleen.daemon import client
 from dylathleen.gems.bin.client import BinRegistry
@@ -67,6 +70,82 @@ def bin_roundtrip():
         test.doCleanups()
 
 
+def upgrade_scoped(names):
+    from tests.gems.bin.test_integration import BinIntegrationTest
+    from dylathleen.gems.bin.client import BinCommand
+
+    def update(name):
+        return client.debget({'operation': 'native', 'action': 'upgrade-selected', 'packages': [name]},
+                             '', Watcher(), lambda plan: False)
+
+    def denied(name):
+        try:
+            update(name)
+        except client.AuthorizationDenied:
+            return
+        raise AssertionError(f'Unexpected authorization to upgrade {name}')
+
+    test = BinIntegrationTest()
+    test.setUp(live_backend=True)
+    try:
+        registry = BinRegistry(True)
+        targets = ['/usr/local/bin/dylath-test-one', '/usr/local/bin/dylath-test-two']
+        repo = test.repository('https://github.com/example/tool')
+        release = repo.release('v1.0.0')
+        for target in targets:
+            with BinCommand('bin') as command:
+                entry = command.install(release.url, 'tool-v1.0.0-linux.tar.gz', 'tool-v1.0.0/tool')
+                registry.save(target, None, entry, '/usr/local/bin', command.target)
+        rows = registry.read()['bins']
+        first, failed, second, excluded = names
+        denied(first)
+        with client.upgrade_session({'deb-get': names[:3], 'bin': targets}):
+            denied(excluded)
+            for name in (first, failed, second):
+                try:
+                    _, events = update(name)
+                except OSError:
+                    assert name == failed
+                else:
+                    assert name != failed and not any(event['event'] == 'transaction' for event in events), events
+            denied(first)
+            for target in targets:
+                with BinCommand('bin', rows[target]) as command:
+                    upgraded = command.update()
+                    registry.save(target, rows[target], upgraded, '/usr/local/bin', command.target)
+                assert subprocess.check_output([target], text=True).strip() == 'tool v2.0.0'
+        denied(second)
+    finally:
+        test.doCleanups()
+
+
+def test_scoped_upgrade(fixtures, directory):
+    names = ['dylath-test-selected-one', 'dylath-test-selected-failed',
+             'dylath-test-selected-two', 'dylath-test-selected-excluded']
+    first, failed, second, excluded = names
+    old = [fixtures.build(directory, name) for name in names]
+    for name in (first, second, excluded):
+        fixtures.build(directory, name, '2.0')
+    fixtures.command('dpkg', '-i', *map(str, old), stdout=subprocess.DEVNULL)
+    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(SimpleHTTPRequestHandler, directory=str(directory)))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with fixtures.STATE.open('a') as state:
+            for name in names:
+                state.write(f'{name} 1 direct\n')
+                recipe = fixtures.FIXTURE.replace('VERSION_PUBLISHED=1.0', 'VERSION_PUBLISHED=2.0').replace(
+                    'https://example.invalid/fixture.deb', f'http://127.0.0.1:{server.server_port}/{name}-2.0.deb')
+                (fixtures.RECIPES / name).write_text(recipe)
+        subprocess.run(['runuser', '-u', 'tester', '--', sys.executable, __file__, 'upgrade-scoped', *names], check=True)
+        assert [fixtures.version(name) for name in names] == ['2.0', '1.0', '2.0', '1.0']
+        print('Scoped deb-get and system bin upgrades, denial, partial failure and exclusions verified.')
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
 def concurrent_operations():
     import dbus
     api = client.interface()
@@ -110,6 +189,7 @@ def main():
             fixtures.test_removal(Path(folder))
             fixtures.test_direct_package(Path(folder))
             fixtures.test_supported_cache(user=True)
+            test_scoped_upgrade(fixtures, Path(folder))
         subprocess.run(['runuser', '-u', 'tester', '--', sys.executable, __file__, 'bin'], check=True)
     finally:
         policy.unlink()
@@ -120,5 +200,7 @@ if __name__ == '__main__':
         debget(*sys.argv[2:])
     elif sys.argv[1:2] == ['bin']:
         bin_roundtrip()
+    elif sys.argv[1:2] == ['upgrade-scoped']:
+        upgrade_scoped(sys.argv[2:])
     else:
         main()

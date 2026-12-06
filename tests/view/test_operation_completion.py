@@ -39,7 +39,7 @@ class OperationCompletionTest(TestCase):
         results = []
         worker.signal_finished.connect(results.append)
         worker.run()
-        self.assertEqual(results, [{'success': False, 'updated': 0, 'types': set(), 'id': None}])
+        self.assertEqual(results, [{'success': False, 'updated': 0, 'types': set(), 'id': None, 'cancelled': False}])
         self.assertIsNone(worker.pkgs)
 
     def test_tray_reaps_both_closed_windows_without_another_click(self):

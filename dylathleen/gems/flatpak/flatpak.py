@@ -149,9 +149,9 @@ def list_installed(version: Tuple[str, ...]) -> List[dict]:
     return apps
 
 
-def update(app_ref: str, installation: str, version: Tuple[str, ...], related: bool = False, deps: bool = False) \
+def update(app_refs: Iterable[str], installation: str, version: Tuple[str, ...], related: bool = False, deps: bool = False) \
         -> SimpleProcess:
-    cmd = ['flatpak', 'update', '-y', app_ref, f'--{installation}']
+    cmd = ['flatpak', 'update', '-y', f'--{installation}']
 
     if not related:
         cmd.append('--no-related')
@@ -159,7 +159,7 @@ def update(app_ref: str, installation: str, version: Tuple[str, ...], related: b
     if not deps:
         cmd.append('--no-deps')
 
-    return SimpleProcess(cmd=cmd, extra_paths={EXPORTS_PATH},
+    return SimpleProcess(cmd=[*cmd, '--', *app_refs], extra_paths={EXPORTS_PATH},
                          lang=DEFAULT_LANG if version < VERSION_1_12 else None)
 
 
@@ -315,7 +315,11 @@ def search(word: str, installation: str) -> List[dict]:
 
 
 def install(app_id: str, origin: str, installation: str, version: Tuple[str, ...]) -> SimpleProcess:
-    return SimpleProcess(cmd=('flatpak', 'install', origin, app_id, '-y', f'--{installation}'),
+    return install_refs((app_id,), origin, installation, version)
+
+
+def install_refs(app_refs: Iterable[str], origin: str, installation: str, version: Tuple[str, ...]) -> SimpleProcess:
+    return SimpleProcess(cmd=('flatpak', 'install', '-y', f'--{installation}', '--', origin, *app_refs),
                          extra_paths={EXPORTS_PATH},
                          lang=DEFAULT_LANG if version < VERSION_1_12 else None,
                          wrong_error_phrases={'Warning'} if version < VERSION_1_12 else None)

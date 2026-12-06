@@ -401,7 +401,7 @@ class BinManager(SoftwareManager, SettingsController):
         with self._command(pkg.entry) as command:
             update = command.check()
             if not update:
-                return
+                return None
             try:
                 entry = command.update()
                 if entry.get('version') != update.version:
@@ -427,27 +427,33 @@ class BinManager(SoftwareManager, SettingsController):
                     if entry.get('version') != update.version:
                         raise BinError(self.i18n['bin.release_changed'])
                     self._save(pkg.scope, pkg.key, pkg.entry, entry, watcher, selected.target, password)
-                return
+                return entry['version']
             self._save(pkg.scope, pkg.key, pkg.entry, entry, watcher, command.target, password)
+        return entry['version']
 
     def upgrade(self, requirements, root_password, watcher):
         success = True
         items = requirements.to_upgrade
         for index, requirement in enumerate(items):
             if watcher.should_stop():
-                return False
+                raise backend.UpgradeCancelled()
+            pkg = requirement.pkg
             try:
-                self._update(requirement.pkg, watcher, root_password)
+                version = self._update(pkg, watcher, root_password)
+                if version:
+                    watcher.print(self.i18n['bin.update.completed'].format(pkg.path, pkg.version, version))
             except Cancelled:
-                return False
-            except backend.AuthorizationDenied as error:
-                self._error(watcher, error)
-                return False
+                raise backend.UpgradeCancelled() from None
+            except backend.AuthorizationDenied:
+                raise
             except FAILURES as error:
-                self._error(watcher, error)
+                self._error(watcher, BinError(f'{pkg.path}: {error}'))
                 success = False
             watcher.change_progress(round(100 * (index + 1) / len(items)))
         return success
+
+    def system_upgrade_targets(self, requirements):
+        return {'bin': [req.pkg.key for req in requirements.to_upgrade if req.pkg.system]}
 
     def get_settings(self):
         fields = [TextInputComponent(self.i18n[f'bin.directory.{scope}'], value=value, id_=scope, min_width=320)
