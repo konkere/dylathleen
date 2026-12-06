@@ -6,11 +6,12 @@ import os
 import shutil
 import subprocess
 import tarfile
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
@@ -20,6 +21,8 @@ import requests
 from dylathleen.api.abstract.handler import ProcessWatcher
 from dylathleen.api.abstract.view import SingleSelectComponent, TextInputComponent
 from dylathleen.commons.app_launch import LaunchProfile, LaunchProfiles
+from dylathleen.daemon.client import UpgradeCancelled
+from dylathleen.gems.bin import client
 from dylathleen.gems.bin import registry, releases
 from dylathleen.gems.bin.client import BinCommand, BinError, ChoiceRequired
 from dylathleen.gems.bin.controller import BinManager
@@ -53,7 +56,15 @@ class ReleaseHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                for start in range(0, len(body), 16):
+                    if start:
+                        time.sleep(self.server.asset_interval)
+                    self.wfile.write(body[start:start + 16])
+                    self.wfile.flush()
+                    self.server.asset_started.set()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
             return
 
         def release(version, prerelease=False):
@@ -148,6 +159,8 @@ class BinIntegrationTest(unittest.TestCase):
         server.base = f'http://127.0.0.1:{server.server_port}'
         server.latest = 'v2.0.0'
         server.fail_checks = False
+        server.asset_interval = 0
+        server.asset_started = Event()
         self.server = server
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -190,6 +203,35 @@ class BinIntegrationTest(unittest.TestCase):
     def upgrade(self, package):
         requirements = self.manager.get_upgrade_requirements([package], None, self.watcher)
         self.assertTrue(self.manager.upgrade(requirements, None, self.watcher), self.watcher.errors)
+
+    def test_slow_download_can_install_and_update_with_native_bin(self):
+        self.server.asset_interval = .05
+        with patch.object(client, 'TRANSFER_IDLE_TIMEOUT', .4), patch.object(client, 'POLL_INTERVAL', .03):
+            started = time.monotonic()
+            self.assertTrue(self.manager.install_url(None, self.watcher), self.watcher.errors)
+            self.assertGreater(time.monotonic() - started, client.TRANSFER_IDLE_TIMEOUT)
+            package = self.installed()
+            started = time.monotonic()
+            self.upgrade(package)
+            self.assertGreater(time.monotonic() - started, client.TRANSFER_IDLE_TIMEOUT)
+        self.assertEqual(self.run_binary(), 'tool v2.0.0')
+
+    def test_stalled_or_cancelled_download_preserves_binary_and_pending_update(self):
+        self.assertTrue(self.manager.install_url(None, self.watcher), self.watcher.errors)
+        original = self.installed()
+        requirements = self.manager.get_upgrade_requirements([original], None, self.watcher)
+        self.server.asset_interval = 2
+        with patch.object(client, 'TRANSFER_IDLE_TIMEOUT', .4), patch.object(client, 'POLL_INTERVAL', .02):
+            self.assertFalse(self.manager.upgrade(requirements, None, self.watcher))
+            self.assertTrue(any('made no progress' in message for message in self.watcher.errors))
+            self.server.asset_started.clear()
+            with patch.object(self.watcher, 'should_stop', self.server.asset_started.is_set):
+                with self.assertRaises(UpgradeCancelled):
+                    self.manager.upgrade(requirements, None, self.watcher)
+        with patch.object(BinCommand, 'check', side_effect=AssertionError('unexpected network refresh')):
+            current, = self.manager.read_installed_after_transaction(None, True).installed
+        self.assertEqual((current.version, current.latest_version, current.update), ('v1.0.0', 'v2.0.0', True))
+        self.assertEqual(self.run_binary(), 'tool v1.0.0')
 
     def test_install_tag_detect_update_preserve_asset_and_archive_path(self):
         self.assertTrue(self.manager.install_url(None, self.watcher), self.watcher.errors)

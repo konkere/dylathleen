@@ -122,7 +122,7 @@ class AsyncAction(QThread, ProcessWatcher):
             self.signal_progress.emit(val)
 
     def should_stop(self):
-        return self.stop
+        return self.stop or self.isInterruptionRequested()
 
     def enable_progress_controll(self):
         self.signal_progress_control.emit(True)
@@ -341,6 +341,8 @@ class UpgradeSelected(AsyncAction):
             self.notify_finished(result)
 
     def _run_upgrade(self, result):
+        if self.should_stop():
+            raise UpgradeCancelled()
         if not self.internet_checker.is_available():
             self.print(self.i18n['internet.required'])
             return
@@ -362,6 +364,8 @@ class UpgradeSelected(AsyncAction):
         self.change_substatus(self.i18n['action.update.requirements.status'])
         requirements = self.manager.get_upgrade_requirements(models, None, self)
 
+        if self.should_stop():
+            raise UpgradeCancelled()
         if not requirements:
             return
 
@@ -405,6 +409,8 @@ class UpgradeSelected(AsyncAction):
                                          confirmation_button=can_upgrade, min_width=int(0.45 * screen_width)):
             raise UpgradeCancelled()
 
+        if self.should_stop():
+            raise UpgradeCancelled()
         if not can_upgrade:
             return
 
@@ -437,10 +443,10 @@ class UpgradeSelected(AsyncAction):
 
         if result['success']:
             result['updated'] = len(requirements.to_upgrade or ())
-            if should_trim:
+            if should_trim and not self.should_stop():
                 self._trim_disk(root_password)
 
-            if bool(app_config['updates']['ask_for_reboot']):
+            if app_config['updates']['ask_for_reboot'] and not self.should_stop():
                 msg = '<p>{}</p>{}</p><br/><p>{}</p>'.format(self.i18n['action.update.success.reboot.line1'],
                                                              self.i18n['action.update.success.reboot.line2'],
                                                              self.i18n['action.update.success.reboot.line3'])

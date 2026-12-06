@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 import requests
 from packaging.version import InvalidVersion, Version
 
+from dylathleen.gems.bin.client import Cancelled
 from dylathleen.gems.bin.registry import BinError
 
 REQUEST_TIMEOUT = (10, 30)
@@ -104,9 +105,11 @@ class Repository:
         response.raise_for_status()
         return response
 
-    def releases(self):
+    def releases(self, should_stop=None):
         result = []
         for page in range(1, 101):
+            if should_stop and should_stop():
+                raise Cancelled()
             pagination = 'limit' if self.host == 'codeberg.org' else 'per_page'
             response = self._get(self.api, params={pagination: 50, 'page': page})
             items = response.json()
@@ -116,6 +119,8 @@ class Repository:
                 break
         latest = next((release for release in result if not release.prerelease), None)
         if latest and self.host == 'github.com':
+            if should_stop and should_stop():
+                raise Cancelled()
             # GitHub can designate a stable release that is not first in the list.
             latest = self._release(self._get(f'{self.api}/latest').json())
             if all(release.version != latest.version for release in result):
@@ -126,7 +131,9 @@ class Repository:
         endpoint = '/' if self.host == 'gitlab.com' else '/tags/'
         return self._release(self._get(f'{self.api}{endpoint}{quote(version, safe="")}').json())
 
-    def archive_members(self, asset):
+    def archive_members(self, asset, should_stop=None):
+        if should_stop and should_stop():
+            raise Cancelled()
         # Do not forward the repository token to arbitrary release links.
         download = asset.url
         if self.host == 'github.com' and self.headers and urlsplit(asset.api_url).netloc == 'api.github.com':
@@ -139,24 +146,32 @@ class Repository:
         with self.session.get(download, headers=headers, timeout=REQUEST_TIMEOUT, stream=True) as response:
             response.raise_for_status()
             with TemporaryFile() as archive:
-                for block in response.iter_content(1024 * 1024):
+                for block in response.iter_content(16 * 1024):
+                    if should_stop and should_stop():
+                        raise Cancelled()
                     if archive.tell() + len(block) > ARCHIVE_LIMIT:
                         raise BinError('The archive exceeds the 512 MiB inspection limit.')
                     archive.write(block)
                 archive.seek(0)
-                return archive_members(archive)
+                return archive_members(archive, should_stop)
 
 
-def archive_members(stream):
+def archive_members(stream, should_stop=None):
+    def entries(archive):
+        for entry in archive:
+            if should_stop and should_stop():
+                raise Cancelled()
+            yield entry
+
     if zipfile.is_zipfile(stream):
         with zipfile.ZipFile(stream) as archive:
             members = [(entry.filename, entry.external_attr >> 16)
-                       for entry in archive.infolist() if not entry.is_dir()
+                       for entry in entries(archive.infolist()) if not entry.is_dir()
                        and (entry.external_attr >> 28) in (0, 8)]
     else:
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode='r|*') as archive:
-            members = [(entry.name, entry.mode) for entry in archive if entry.isfile()]
+            members = [(entry.name, entry.mode) for entry in entries(archive) if entry.isfile()]
     candidates = [(name, mode) for name, mode in members if name and not name.startswith('/')
                   and '..' not in PurePosixPath(name).parts and '\x00' not in name]
     executables = [name for name, mode in candidates if mode & 0o111]

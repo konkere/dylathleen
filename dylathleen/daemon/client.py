@@ -10,7 +10,7 @@ from contextvars import ContextVar
 
 from dylathleen.commons.polkit import tty_agent
 from dylathleen.daemon.inventory import load
-from dylathleen.daemon.protocol import NAME, PATH
+from dylathleen.daemon.protocol import NAME, PATH, UPGRADE_TIMEOUT
 
 
 class AuthorizationDenied(OSError):
@@ -21,7 +21,38 @@ class UpgradeCancelled(Exception):
     pass
 
 
-_upgrade_api = ContextVar('system_upgrade_api', default=None)
+_upgrade_session = ContextVar('system_upgrade_session', default=None)
+
+
+class UpgradeSession:
+    def __init__(self, bus, targets):
+        self.bus = bus
+        self.remaining = {kind: list(dict.fromkeys(names)) for kind, names in targets.items()}
+        self.authorize()
+
+    def authorize(self):
+        self.api = interface(self.bus)
+        _authorized_call(self.api.BeginUpgrade, self.remaining.get('deb-get', ())[:], self.remaining.get('bin', ())[:],
+                         signature='asas', timeout=125)
+        self.expires_at = time.monotonic() + UPGRADE_TIMEOUT
+
+    def start(self, kind, key, method, *args, **kwargs):
+        if key not in self.remaining.get(kind, ()):
+            raise AuthorizationDenied('Package is outside the remaining system upgrade selection')
+        # A long download can outlive the authorization without discarding its artifact.
+        if time.monotonic() >= self.expires_at:
+            self.authorize()
+        api = self.api
+        try:
+            job = _upgrade_call(getattr(api, method), *args, **kwargs)
+        except AuthorizationDenied:
+            if time.monotonic() < self.expires_at:
+                raise
+            self.authorize()
+            api = self.api
+            job = _upgrade_call(getattr(api, method), *args, **kwargs)
+        self.remaining[kind].remove(key)
+        return api, job
 
 
 @contextmanager
@@ -34,14 +65,11 @@ def upgrade_session(targets):
 
     bus = dbus.SystemBus(private=True)
     try:
-        api = interface(bus)
-        _authorized_call(api.BeginUpgrade, targets.get('deb-get', ()), targets.get('bin', ()),
-                         signature='asas', timeout=125)
-        token = _upgrade_api.set(api)
+        token = _upgrade_session.set(UpgradeSession(bus, targets))
         try:
             yield
         finally:
-            _upgrade_api.reset(token)
+            _upgrade_session.reset(token)
     finally:
         bus.close()
 
@@ -113,13 +141,12 @@ def change_bin(request, artifact):
         return {k: ('true' if v else 'false') if isinstance(v, bool) else str(v) for k, v in (data or {}).items()}
 
     is_update = bool(artifact and request.get('expected') and not request.get('replace_hash'))
-    scoped_api = _upgrade_api.get() if is_update else None
-    api = scoped_api if scoped_api is not None else interface()
+    session = _upgrade_session.get() if is_update else None
     files = []
     entry = request.get('entry')
     if artifact:
         action = 'update' if is_update else 'install'
-        if scoped_api is not None:
+        if session is not None:
             action = 'upgrade-selected'
         if request.get('replace_hash'):
             action = 'replace'
@@ -135,9 +162,14 @@ def change_bin(request, artifact):
         action = 'remove'
     else:
         action = 'pin' if entry.get('pinned') else 'unpin'
-    call = _authorized_call if scoped_api is None else _upgrade_call
-    job = call(api.Bin, action, request.get('key', ''), fields(request.get('expected') or ({'hash': request['replace_hash']} if action == 'replace' else None)),
-               fields(entry), request['directory'], files, signature='ssa{ss}a{ss}sah', timeout=125)
+    key = request.get('key', '')
+    expected = request.get('expected') or ({'hash': request['replace_hash']} if action == 'replace' else None)
+    args = (action, key, fields(expected), fields(entry), request['directory'], files)
+    if session is not None:
+        api, job = session.start('bin', key, 'Bin', *args, signature='ssa{ss}a{ss}sah', timeout=125)
+    else:
+        api = interface()
+        job = _authorized_call(api.Bin, *args, signature='ssa{ss}a{ss}sah', timeout=125)
     wait(api, job)
     return {'bins': load().get('bins', {})}
 
@@ -145,16 +177,18 @@ def change_bin(request, artifact):
 def debget(request, token, watcher, confirm):
     from dylathleen.gems.debget import client
     if request.get('action') == 'upgrade-selected':
-        api = _upgrade_api.get()
-        if api is None:
+        session = _upgrade_session.get()
+        if session is None:
             raise AuthorizationDenied('No system upgrade authorization')
-        call = _upgrade_call
+        packages = request['packages']
+        api, (job, descriptor) = session.start('deb-get', packages[0], 'DebGet', 'upgrade-selected',
+                                               packages, signature='sas', timeout=125)
+    elif request['operation'] == 'native':
+        api = interface()
+        job, descriptor = _authorized_call(api.DebGet, request['action'], request['packages'],
+                                           signature='sas', timeout=125)
     else:
         api = interface()
-        call = _authorized_call
-    if request['operation'] == 'native':
-        job, descriptor = call(api.DebGet, request['action'], request['packages'], signature='sas', timeout=125)
-    else:
         job, descriptor = _authorized_call(api.Recipe, request['operation'], request['name'], request.get('expected') or '',
                                            request.get('revision', ''), request.get('source', ''),
                                            signature='sssss', timeout=125)

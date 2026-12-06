@@ -21,7 +21,7 @@ from dylathleen.api.paths import CONFIG_DIR, CACHE_DIR
 from dylathleen.api.user import is_root
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
-from dylathleen.gems.bin.client import BinCommand, BinRegistry, ChoiceRequired
+from dylathleen.gems.bin.client import BinCommand, BinRegistry, Cancelled, ChoiceRequired
 from dylathleen.gems.bin.model import ICON, BinApplication
 from dylathleen.commons.update_schedule import version_cache_seconds
 from dylathleen.gems.bin.registry import BinError, absolute_path, expanded_path, unmanaged_digest, write_json
@@ -30,10 +30,6 @@ from dylathleen.gems.bin.releases import Repository, same_variant
 FAILURES = (BinError, OSError, ValueError, KeyError, EOFError, requests.RequestException, subprocess.SubprocessError,
             TarError, BadZipFile)
 DEFAULT_DIRECTORIES = {'user': '~/.local/bin', 'system': '/usr/local/bin'}
-
-
-class Cancelled(BinError):
-    pass
 
 
 class BinManager(SoftwareManager, SettingsController):
@@ -68,11 +64,11 @@ class BinManager(SoftwareManager, SettingsController):
         except FAILURES:
             return None
 
-    def _command(self, entry=None):
+    def _command(self, entry=None, watcher=None):
         executable = self._executable()
         if not executable:
             raise BinError(self.i18n['bin.unavailable'])
-        return BinCommand(executable, entry)
+        return BinCommand(executable, entry, should_stop=watcher.should_stop if watcher else None)
 
     def is_enabled(self):
         return self.enabled
@@ -199,6 +195,9 @@ class BinManager(SoftwareManager, SettingsController):
             apps = apps[:limit]
         return SearchResult(installed=apps, new=[], total=len(apps))
 
+    def read_installed_after_transaction(self, disk_loader, internet_available):
+        return self.read_installed(disk_loader, -1, False, None, False)
+
     def search(self, words, disk_loader, limit):
         term = words.strip().casefold()
         apps = [app for app in self._applications()
@@ -251,7 +250,7 @@ class BinManager(SoftwareManager, SettingsController):
     def gen_custom_actions(self):
         key = 'bin.action.install_url'
         yield CustomSoftwareAction(key, key, ICON, 'install_url', requires_root=False,
-                                   requires_confirmation=False, requires_internet=True)
+                                   requires_confirmation=False, requires_internet=True, cancellable=True)
 
     def _system_call(self, method, *args, watcher=None, password=None):
         return method(*args, password=password)
@@ -262,7 +261,7 @@ class BinManager(SoftwareManager, SettingsController):
         watcher.show_message(self.i18n['error'].capitalize(), escape(str(error)), MessageType.ERROR)
 
     def _ask(self, watcher, components, body=None):
-        if not watcher.request_confirmation(title=self.i18n['bin.title'], body=body,
+        if watcher.should_stop() or not watcher.request_confirmation(title=self.i18n['bin.title'], body=body,
                                             components=[FormComponent(components)],
                                             confirmation_label=self.i18n['proceed'].capitalize(),
                                             deny_label=self.i18n['cancel'].capitalize(), window_cancel=True):
@@ -293,7 +292,7 @@ class BinManager(SoftwareManager, SettingsController):
         try:
             return command.install(release.url, asset.name)
         except ChoiceRequired:
-            members = repo.archive_members(asset)
+            members = repo.archive_members(asset, should_stop=watcher.should_stop)
         member = self._choose(watcher, 'bin.info.member', members, str, escape(asset.name))
         return command.install(release.url, asset.name, member)
 
@@ -315,6 +314,8 @@ class BinManager(SoftwareManager, SettingsController):
                 key, expected, entry, self._directory(self._directories()[scope]), artifact, password, replace_hash=replace_hash)
 
         with self.lock:
+            if watcher.should_stop():
+                raise Cancelled()
             if scope == 'system':
                 self.system_entries = self._system_call(save, watcher=watcher, password=password)['bins']
             else:
@@ -327,7 +328,7 @@ class BinManager(SoftwareManager, SettingsController):
             self._ask(watcher, [source])
             watcher.change_substatus(self.i18n['bin.fetching'])
             repo = Repository(source.get_value())
-            releases, latest = repo.releases()
+            releases, latest = repo.releases(should_stop=watcher.should_stop)
             if not releases:
                 raise BinError(self.i18n['bin.no_releases'])
             directories = self._directories()
@@ -346,7 +347,7 @@ class BinManager(SoftwareManager, SettingsController):
                 raise BinError(self.i18n['bin.invalid_name'])
             directory = self._directory(directories[scope.get_selected()])
             key = str(absolute_path(str(directory / name)))
-            with self._command() as command:
+            with self._command(watcher=watcher) as command:
                 entry = self._install_release(command, repo, tag.get_selected(), watcher)
                 if entry.get('version') != tag.get_selected().version:
                     raise BinError(self.i18n['bin.release_changed'])
@@ -372,7 +373,7 @@ class BinManager(SoftwareManager, SettingsController):
 
     def _state(self, pkg, verb, root_password, watcher):
         try:
-            with self._command(pkg.entry) as command:
+            with self._command(pkg.entry, watcher) as command:
                 entry = command.set_state(verb)
             # State commands modify only the native registry entry.
             if entry:
@@ -398,7 +399,7 @@ class BinManager(SoftwareManager, SettingsController):
 
     def _update(self, pkg, watcher, password):
         watcher.change_substatus(f"{self.i18n['bin.fetching']} {pkg.name}")
-        with self._command(pkg.entry) as command:
+        with self._command(pkg.entry, watcher) as command:
             update = command.check()
             if not update:
                 return None
@@ -421,7 +422,7 @@ class BinManager(SoftwareManager, SettingsController):
                 release = repo.release(update.version)
                 if update.url and repo.host != 'gitlab.com':
                     release = replace(release, url=update.url)
-                with self._command() as selected:
+                with self._command(watcher=watcher) as selected:
                     entry = self._install_release(selected, repo, release, watcher,
                                                   self.i18n['bin.update.select'].format(escape(pkg.name), escape(update.version)))
                     if entry.get('version') != update.version:

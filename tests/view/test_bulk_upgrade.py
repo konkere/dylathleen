@@ -117,10 +117,10 @@ class BulkUpgradeTest(TestCase):
     def assert_debget_scope(self, verb, watcher, password, pkg):
         self.assertEqual('upgrade-selected', verb)
         self.assertIsNone(password)
-        self.assertIs(client._upgrade_api.get(), self.api)
+        self.assertIs(client._upgrade_session.get().api, self.api)
 
     def assert_bin_scope(self, pkg, watcher, password):
-        self.assertIs(client._upgrade_api.get(), self.api)
+        self.assertIs(client._upgrade_session.get().api, self.api)
 
     def run_upgrade(self, groups, *, approve=True, sudo=True, explicit=False):
         selected = [view for name in groups for view in self.packages[name]]
@@ -137,7 +137,7 @@ class BulkUpgradeTest(TestCase):
         worker.signal_finished.connect(results.append)
         worker.run()
         self.assertIsNone(worker.root_password)
-        self.assertIsNone(client._upgrade_api.get())
+        self.assertIsNone(client._upgrade_session.get())
         self.assertEqual(1, len(results))
         return results[0], dialogs, passwords
 

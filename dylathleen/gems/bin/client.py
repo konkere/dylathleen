@@ -2,17 +2,27 @@
 import json
 import os
 import re
+import selectors
 import signal
 import stat
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from dylathleen.gems.bin.registry import BinError, config_path, read_registry, transact
 
+QUERY_TIMEOUT = 60
+TRANSFER_IDLE_TIMEOUT = 180
+POLL_INTERVAL = 0.25
+
 
 class ChoiceRequired(BinError):
+    pass
+
+
+class Cancelled(BinError):
     pass
 
 
@@ -27,9 +37,10 @@ def literal_pattern(name):
 
 
 class BinCommand:
-    def __init__(self, executable, entry=None):
+    def __init__(self, executable, entry=None, should_stop=None):
         self.executable = executable
         self.entry = entry
+        self.should_stop = should_stop
 
     def __enter__(self):
         self.temp = TemporaryDirectory(prefix='dylathleen-bin-')
@@ -44,18 +55,85 @@ class BinCommand:
     def __exit__(self, *args):
         self.temp.cleanup()
 
-    def run(self, *args):
-        env = {**os.environ, 'BIN_CONFIG': str(self.registry), 'NO_COLOR': '1'}
+    def _check_cancelled(self):
+        if self.should_stop and self.should_stop():
+            raise Cancelled()
+
+    @staticmethod
+    def _io_activity(pid):
+        # A progress bar can redraw while a download is stalled. Count reads and
+        # storage writes, excluding writes to the output pipe.
+        pending = {pid}
+        seen = set()
+        activity = {}
+        while pending:
+            process = pending.pop()
+            seen.add(process)
+            path = Path(f'/proc/{process}')
+            try:
+                counts = dict(line.split(':', 1) for line in (path / 'io').read_text().splitlines())
+                activity[process] = (int(counts['rchar']), int(counts['write_bytes']))
+            except (OSError, ValueError, KeyError):
+                pass
+            try:
+                children_files = list((path / 'task').glob('*/children'))
+            except OSError:
+                continue
+            for children in children_files:
+                try:
+                    pending.update(int(child) for child in children.read_text().split())
+                except (OSError, ValueError):
+                    pass
+            pending.difference_update(seen)
+        return activity or None
+
+    def _read_output(self, proc, transfer):
+        output = bytearray()
+        last_activity = started = time.monotonic()
+        activity = self._io_activity(proc.pid) if transfer else None
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while selector.get_map() or proc.poll() is None:
+                self._check_cancelled()
+                for key, _ in selector.select(POLL_INTERVAL):
+                    block = os.read(key.fd, 65536)
+                    if block:
+                        output.extend(block)
+                        if activity is None:
+                            last_activity = time.monotonic()
+                    else:
+                        selector.unregister(key.fileobj)
+                if not selector.get_map() and proc.poll() is not None:
+                    break
+                now = time.monotonic()
+                if transfer:
+                    current_activity = self._io_activity(proc.pid)
+                    if current_activity is not None and current_activity != activity:
+                        activity = current_activity
+                        last_activity = now
+                    if now - last_activity >= TRANSFER_IDLE_TIMEOUT:
+                        raise BinError(f'bin made no progress for {TRANSFER_IDLE_TIMEOUT} seconds.')
+                elif now - started >= QUERY_TIMEOUT:
+                    raise BinError(f'bin did not finish its query within {QUERY_TIMEOUT} seconds.')
+        self._check_cancelled()
+        return output.decode(errors='replace').replace('\r\n', '\n').replace('\r', '\n')
+
+    def run(self, *args, transfer=False):
+        self._check_cancelled()
+        env = {**os.environ, 'BIN_CONFIG': str(self.registry), 'NO_COLOR': '1',
+               'TMPDIR': str(self.registry.parent)}
         env.pop('CI', None)
         with subprocess.Popen([self.executable, *args], env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              errors='replace', start_new_session=True) as proc:
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as proc:
             try:
-                output, _ = proc.communicate(timeout=180)
-            except subprocess.TimeoutExpired as error:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.communicate()
-                raise BinError('bin timed out.') from error
+                output = self._read_output(proc, transfer)
+            except BaseException:
+                if proc.returncode is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                raise
         return proc.returncode, output
 
     def check(self):
@@ -68,8 +146,8 @@ class BinCommand:
                 return Update(*match.groups())
         raise BinError(output.strip() or f'bin update --dry-run exited with status {code}')
 
-    def _execute(self, *args):
-        code, output = self.run(*args)
+    def _execute(self, *args, transfer=False):
+        code, output = self.run(*args, transfer=transfer)
         # Upstream may accept its default choice on EOF and exit successfully.
         if ('Select an option' in output or 'Could not find any compatible files' in output
                 or 'no files found in tar archive' in output.lower()
@@ -83,13 +161,13 @@ class BinCommand:
         pattern = literal_pattern(asset)
         if member:
             pattern += '/' + literal_pattern(member)
-        entry = self._execute('install', '--all', '--name', pattern, '--', url, str(self.target))
+        entry = self._execute('install', '--all', '--name', pattern, '--', url, str(self.target), transfer=True)
         if not entry or entry.get('selected_asset') != asset or (member and entry.get('package_path') != member):
             raise BinError('bin did not select the requested release file.')
         return entry
 
     def update(self):
-        entry = self._execute('update', '--yes')
+        entry = self._execute('update', '--yes', transfer=True)
         if not entry or not self.target.is_file():
             raise BinError('bin did not install an update. Refresh and retry.')
         return entry

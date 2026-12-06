@@ -12,7 +12,7 @@ from dbus.types import UnixFd
 from gi.repository import GLib
 
 from dylathleen.daemon import inventory, operations, checks, timer
-from dylathleen.daemon.protocol import ACTION, NAME, PATH
+from dylathleen.daemon.protocol import ACTION, NAME, PATH, UPGRADE_TIMEOUT
 from dylathleen.gems.debget.privileged import LIMIT, package
 from dylathleen.commons.update_schedule import valid_minutes
 
@@ -33,7 +33,6 @@ def method(interface, *, in_signature, out_signature, **options):
 
 
 mutation = dict(sender_keyword='sender', async_callbacks=('success', 'failure'))
-UPGRADE_TIMEOUT = 3600
 
 
 class Backend(dbus.service.Object):
@@ -73,6 +72,9 @@ class Backend(dbus.service.Object):
         targets = {'deb-get': {package(name) for name in debget}, 'bin': set(binaries)}
 
         def begin():
+            expiry, _ = self.upgrades.get(sender, (0, {}))
+            if expiry <= time.monotonic():
+                self.upgrades.pop(sender, None)
             if sender in self.upgrades or len(self.upgrades) >= 8 or not self.bus.name_has_owner(sender):
                 raise ValueError('System upgrade authorization unavailable')
             self.upgrades[sender] = (time.monotonic() + UPGRADE_TIMEOUT, targets)

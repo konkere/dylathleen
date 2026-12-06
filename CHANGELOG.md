@@ -1,5 +1,6 @@
 # Unreleased
 
+- Let bin downloads and installations continue while data is moving. Cancel a bin transfer from the operation window, and reload installed state after the update queue finishes or stops.
 - Confirm the selected updates for all package managers together. deb-get and system bin share one operation-scoped Polkit authorization, and a package failure leaves the remaining independent updates eligible to run.
 - Removed Timeshift integration from package operations and settings. The obsolete backup settings are discarded when Dylath-Leen loads its configuration and removed from the file when it saves. The system Timeshift installation and existing snapshots are left in place.
 

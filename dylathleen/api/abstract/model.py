@@ -18,7 +18,7 @@ class CustomSoftwareAction:
                  i18n_confirm_key: str = None,
                  requires_internet: bool = False,
                  requires_confirmation: bool = True,
-                 i18n_description_key: Optional[str] = None):
+                 i18n_description_key: Optional[str] = None, cancellable: bool = False):
         """
         :param i18n_label_key: the i18n key that will be used to display the action name
         :param i18n_status_key: the i18n key that will be used to display the action name being executed
@@ -31,6 +31,7 @@ class CustomSoftwareAction:
         :param requires_internet: if the action requires internet connection to be executed
         :param requires_confirmation: if a confirmation popup should be displayed to the user before calling the action
         :param i18n_description_key: the i18n key for the action description
+        :param cancellable: if the action supports cancellation
         """
         self.i18n_label_key = i18n_label_key
         self.i18n_status_key = i18n_status_key
@@ -43,6 +44,7 @@ class CustomSoftwareAction:
         self.requires_internet = requires_internet
         self.requires_confirmation = requires_confirmation
         self.i18n_description_key = i18n_description_key
+        self.cancellable = cancellable
 
     def __hash__(self) -> int:
         return sum(hash(val) for val in self.__dict__.values())

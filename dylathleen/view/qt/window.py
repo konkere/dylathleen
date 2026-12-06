@@ -432,6 +432,11 @@ class ManageWindow(QWidget):
 
         self.progress_bar.setTextVisible(False)
         self.container_progress.add_widget(self.progress_bar)
+        self.bt_cancel_action = QPushButton()
+        self.bt_cancel_action.clicked.connect(self._cancel_package_action)
+        self.bt_cancel_action.hide()
+        self.container_progress.add_widget(self.bt_cancel_action)
+        self._cancellable_action: Optional[AsyncAction] = None
         self.container_progress.add_space()
         self.layout.addWidget(self.container_progress)
 
@@ -1168,6 +1173,7 @@ class ManageWindow(QWidget):
         self.thread_update.pkgs = packages
         self.thread_update.explicit_package = explicit_package
         self.thread_update.start()
+        self._enable_cancel_action(self.thread_update)
 
     def _finish_upgrade_selected(self, res: dict):
         self._finish_action()
@@ -1226,6 +1232,18 @@ class ManageWindow(QWidget):
         if visible:
             self.comp_manager.set_component_visible(BT_CUSTOM_ACTIONS, bool(self.custom_actions))
 
+    def _enable_cancel_action(self, action: AsyncAction):
+        self._cancellable_action = action
+        self.bt_cancel_action.setText(self.i18n['cancel'].capitalize())
+        self.bt_cancel_action.setEnabled(True)
+        self.bt_cancel_action.show()
+
+    def _cancel_package_action(self):
+        if self._cancellable_action:
+            self._cancellable_action.requestInterruption()
+            self.bt_cancel_action.setText(self.i18n['operation.cancelling'])
+            self.bt_cancel_action.setEnabled(False)
+
     def _finish_action(self, action_id: int = None):
         self.thread_animate_progress.stop = True
         self.thread_animate_progress.wait(msecs=1000)
@@ -1233,6 +1251,8 @@ class ManageWindow(QWidget):
         self.progress_bar.setVisible(False)
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(False)
+        self._cancellable_action = None
+        self.bt_cancel_action.hide()
 
         if action_id is not None:
             self.comp_manager.restore_state(action_id)
@@ -1560,6 +1580,8 @@ class ManageWindow(QWidget):
         self.thread_custom_action.root_pwd = pwd
         self.thread_custom_action.custom_action = action
         self.thread_custom_action.start()
+        if action.cancellable:
+            self._enable_cancel_action(self.thread_custom_action)
 
     def _finish_execute_custom_action(self, res: dict):
         self._finish_action()
@@ -1717,6 +1739,10 @@ class ManageWindow(QWidget):
         self.begin_refresh_packages()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._cancellable_action:
+            self._cancel_package_action()
+            event.ignore()
+            return
         # needs to be stopped to avoid a Qt exception/crash
         self.table_apps.stop_file_downloader(wait=True)
 

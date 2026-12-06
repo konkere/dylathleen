@@ -98,6 +98,7 @@ bt.app_not_upgrade=Не обновлять
 bt.app_upgrade=Обновить
 bt.not_now=Не сейчас
 cancel=Отмена
+operation.cancelling=Отмена операции…
 change=Изменить
 clean=Очистка
 close=Закрыть

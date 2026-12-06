@@ -72,10 +72,27 @@ class AuthorizationTest(TestCase):
         api = Mock()
         with patch.object(dbus, 'SystemBus') as bus, patch.object(client, 'interface', return_value=api):
             with client.upgrade_session({'deb-get': ['first', 'second'], 'bin': ['/usr/local/bin/tool']}):
-                self.assertIs(client._upgrade_api.get(), api)
-            self.assertIsNone(client._upgrade_api.get())
+                self.assertIs(client._upgrade_session.get().api, api)
+            self.assertIsNone(client._upgrade_session.get())
         api.BeginUpgrade.assert_called_once_with(['first', 'second'], ['/usr/local/bin/tool'], signature='asas', timeout=125)
         bus.return_value.close.assert_called_once_with()
+
+    def test_expired_upgrade_authorizes_only_the_remaining_selection(self):
+        first, renewed = Mock(), Mock()
+        key = '/usr/local/bin/tool'
+        with patch.object(dbus, 'SystemBus'), patch.object(client, 'interface', side_effect=(first, renewed)), \
+                patch.object(client.time, 'monotonic', return_value=100) as now:
+            with client.upgrade_session({'deb-get': ['first'], 'bin': [key]}):
+                session = client._upgrade_session.get()
+                session.start('deb-get', 'first', 'DebGet')
+                now.return_value = session.expires_at + 1
+                session.start('bin', key, 'Bin')
+                with self.assertRaises(client.AuthorizationDenied):
+                    session.start('deb-get', 'first', 'DebGet')
+        first.BeginUpgrade.assert_called_once_with(['first'], [key], signature='asas', timeout=125)
+        renewed.BeginUpgrade.assert_called_once_with([], [key], signature='asas', timeout=125)
+        first.DebGet.assert_called_once_with()
+        renewed.Bin.assert_called_once_with()
 
     def test_server_limits_each_authorized_connection_to_selected_targets_once(self):
         backend = Backend.__new__(Backend)

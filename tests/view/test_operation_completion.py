@@ -2,6 +2,8 @@ import os
 import subprocess
 import sys
 import time
+from threading import Event
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -9,15 +11,45 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt5.QtCore import QSize
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QPushButton
 
 from dylathleen.api.abstract.model import CustomSoftwareAction
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.systray import TrayIcon
-from dylathleen.view.qt.thread import CustomAction, UpgradeSelected
+from dylathleen.view.qt.thread import AsyncAction, CustomAction, UpgradeSelected
+from dylathleen.view.qt.window import ManageWindow
 
 
 class OperationCompletionTest(TestCase):
+    def test_cancel_control_interrupts_the_current_worker(self):
+        app = QApplication.instance() or QApplication([])
+        started = Event()
+        stopped = Event()
+
+        class Worker(AsyncAction):
+            def run(self):
+                started.set()
+                deadline = time.monotonic() + 2
+                while not self.should_stop() and time.monotonic() < deadline:
+                    self.msleep(10)
+                if self.should_stop():
+                    stopped.set()
+
+        worker = Worker({})
+        window = SimpleNamespace(bt_cancel_action=QPushButton(), i18n={'cancel': 'Cancel',
+                                                                     'operation.cancelling': 'Cancelling'})
+        worker.start()
+        try:
+            self.assertTrue(started.wait(1))
+            ManageWindow._enable_cancel_action(window, worker)
+            ManageWindow._cancel_package_action(window)
+            self.assertTrue(stopped.wait(1))
+            self.assertFalse(window.bt_cancel_action.isEnabled())
+        finally:
+            self.assertTrue(worker.wait(2500))
+            window.bt_cancel_action.close()
+            app.processEvents()
+
     def test_custom_action_always_notifies_and_releases_password(self):
         manager = Mock()
         manager.execute_custom_action.side_effect = RuntimeError('action failed')
