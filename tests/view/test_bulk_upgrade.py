@@ -9,6 +9,7 @@ import dbus
 from PyQt5.QtWidgets import QApplication, QWidget
 
 from dylathleen.daemon import client
+from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.gems.appimage.controller import AppImageManager
 from dylathleen.gems.bin.controller import BinManager
 from dylathleen.gems.debget.client import Cancelled
@@ -210,6 +211,14 @@ class BulkUpgradeTest(TestCase):
         self.assertEqual({type(self.packages['debget'][0].model)}, result['types'])
         self.debget._native.assert_called_once()
         self.bin._update.assert_not_called()
+
+    def test_unknown_snap_outcome_is_reported_without_stopping_other_managers(self):
+        self.snap._refresh.side_effect = OperationOutcomeUnknown()
+        result, _, _ = self.run_upgrade(self.packages)
+        self.assertTrue(result['unknown'])
+        self.assertFalse(result['success'])
+        self.assertFalse(result['cancelled'])
+        self.assertEqual(2, self.appimage._replace_version.call_count)
 
     def test_debget_custom_bulk_action_lists_the_recipes_and_authorizes_once(self):
         self.debget._refresh = Mock()

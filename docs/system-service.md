@@ -24,7 +24,7 @@ Choose **Settings → General → Update check interval**. The default is 60 min
 
 The `dylathleen-refresh.timer` unit checks system bin and deb-get even when the GUI and tray are closed. The default hourly calendar timer catches up after downtime. The tray checks user bin, AppImage, Flatpak and Snap and reads the service snapshot for system bin and deb-get. The bin, GitHub release and Snap update caches use the configured interval. The tray and main window share Snap candidates from snapd. A changed installation revision or tracking channel clears the associated cache match. The AppImageHub catalogue keeps its separate 60-minute lifetime. Manual operations, including successive deb-get checks, remain available.
 
-Dylath-Leen applies selected Snap updates on the snaps' existing tracking channels and reads operation progress and the resulting revisions from local snapd. Snap's automatic refresh schedule remains under snapd control.
+Dylath-Leen applies selected Snap updates on the snaps' existing tracking channels and follows each change ID until snapd reports a result. It reconnects when snapd becomes unavailable and checks for overlapping changes before submitting another refresh. **Cancel** stops observation. The Snap change can continue, and **Observe pending Snap changes** reconnects to its saved ID. Snap's automatic refresh schedule remains under snapd control.
 
 The same interval can be set via D-Bus. The reply contains the operation number.
 ```sh

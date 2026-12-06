@@ -24,7 +24,7 @@ from dylathleen.api.abstract.handler import ProcessWatcher
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage, CustomSoftwareAction
 from dylathleen.api.abstract.view import MessageType, MultipleSelectComponent, InputOption, TextComponent, \
     FormComponent, ViewComponent
-from dylathleen.api.exception import NoInternetException
+from dylathleen.api.exception import NoInternetException, OperationOutcomeUnknown
 from dylathleen.api.paths import LOGS_DIR
 from dylathleen.commons.internet import InternetChecker
 from dylathleen.commons.regex import RE_URL
@@ -439,6 +439,8 @@ class UpgradeSelected(AsyncAction):
             result['success'] = bool(self.manager.upgrade(requirements, root_password, self))
         finally:
             result['types'] = requirements.attempted_types
+            if requirements.outcome_unknown:
+                result['unknown'] = True
             self.change_substatus('')
 
         if result['success']:
@@ -846,6 +848,11 @@ class CustomAction(AsyncAction):
                                                                 pkg=self.pkg.model if self.pkg else None,
                                                                 root_password=self.root_pwd,
                                                                 watcher=self)
+        except UpgradeCancelled:
+            res['cancelled'] = True
+        except OperationOutcomeUnknown:
+            res['error'] = 'operation.outcome_unknown'
+            res['error_type'] = MessageType.WARNING
         except (requests.exceptions.ConnectionError, NoInternetException):
             res['success'] = False
             res['error'] = 'internet.required'

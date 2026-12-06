@@ -1199,7 +1199,7 @@ class ManageWindow(QWidget):
             if not res['types']:
                 self._show_console_errors()
 
-            if not res.get('cancelled') and self._can_notify_user():
+            if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
                 util.notify_user(self.i18n['notification.update_selected.failed'])
 
         self.update_custom_actions()

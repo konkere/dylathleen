@@ -99,6 +99,7 @@ bt.app_upgrade=Обновить
 bt.not_now=Не сейчас
 cancel=Отмена
 operation.cancelling=Отмена операции…
+operation.outcome_unknown=Результат операции неизвестен. Подробности в журнале операции.
 change=Изменить
 clean=Очистка
 close=Закрыть

@@ -99,6 +99,7 @@ bt.app_upgrade=Upgrade
 bt.not_now=Not now
 cancel=cancel
 operation.cancelling=Cancelling…
+operation.outcome_unknown=The operation result is unknown. See the operation output for details.
 change=change
 clean=clean
 close=close

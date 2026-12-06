@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -8,10 +9,13 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from dylathleen.api.abstract.view import MessageType
+from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.cli.controller import CLIManager
+from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.snap import ROOT_DIR
 from dylathleen.gems.snap.controller import SnapManager
 from dylathleen.gems.snap.snap import start_refresh
+from dylathleen.gems.snap.snapd import ChangeNotFound
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.qt.commons import new_pkgs_info, update_info
@@ -30,6 +34,7 @@ class SnapUpdatesTest(TestCase):
         self.context = Mock(i18n=self.i18n, is_internet_available=lambda: True)
         self.config = CoreConfigManager().get_default_config()
         self.snapd = Mock()
+        self.snapd.active_changes.return_value = []
         self.snapd.list_only_apps.return_value = []
         self.chromium = {'name': 'chromium', 'id': 'browser', 'version': '157.0.8103.38', 'revision': '3600',
                          'type': 'app', 'status': 'active', 'tracking-channel': 'latest/stable'}
@@ -109,7 +114,7 @@ class SnapUpdatesTest(TestCase):
         manager = self.manager()
         pkg = manager._map_to_app({**self.gnome, 'channel': 'latest/stable'}, installed=True)
         self.snapd.find_by_name.return_value = [{'name': pkg.name, 'channels': {'latest/stable': {}, 'latest/beta': {}}}]
-        watcher = Mock()
+        watcher = Mock(should_stop=lambda: False)
         self.assertEqual(manager._request_channel_installation(pkg, None, self.snapd, watcher, exclude_current=True),
                          'latest/stable')
         select, = watcher.request_confirmation.call_args.kwargs['components']
@@ -127,7 +132,7 @@ class SnapUpdatesTest(TestCase):
         self.assertTrue(other_browser.is_update_ignored())
         requirements = manager.get_upgrade_requirements(models, None, Mock())
         with patch.object(manager, '_refresh', return_value=True) as refresh:
-            watcher = Mock()
+            watcher = Mock(should_stop=lambda: False)
             self.assertTrue(manager.upgrade(requirements, None, watcher))
             refresh.assert_called_once_with((runtime.name,), None, watcher)
         other_reader.revert_ignored_update(other_browser)
@@ -142,7 +147,7 @@ class SnapUpdatesTest(TestCase):
             {'ready': True, 'status': 'Done'},
         ]
         reqs = manager.get_upgrade_requirements(models[:1], None, Mock())
-        watcher = Mock()
+        watcher = Mock(should_stop=lambda: False)
         with patch('dylathleen.gems.snap.controller.snap.start_refresh') as start, \
                 patch('dylathleen.gems.snap.controller.ProcessHandler') as handler, \
                 patch('dylathleen.gems.snap.controller.time.sleep'):
@@ -161,37 +166,156 @@ class SnapUpdatesTest(TestCase):
         self.snapd.available_updates.assert_called_once_with()
         self.assertEqual([row.name for row in manager.list_updates(True)], [runtime.name])
 
-    def test_refresh_reports_daemon_failure_and_lost_status(self):
-        manager = self.manager()
-        for replies, message in (([{'ready': True, 'status': 'Error', 'err': 'store failed'}], 'store failed'),
-                                 ([None, None], 'Could not confirm the result of Snap change 72. See snap tasks.')):
-            with self.subTest(replies=replies):
-                self.snapd.change.side_effect = replies
-                watcher = Mock()
-                with patch('dylathleen.gems.snap.controller.snap.start_refresh'), \
-                        patch('dylathleen.gems.snap.controller.ProcessHandler') as handler, \
-                        patch('dylathleen.gems.snap.controller.time.sleep'), \
-                        patch('dylathleen.gems.snap.controller.DAEMON_RESTART_GRACE', 0):
-                    handler.return_value.handle_simple.return_value = (True, '72\n')
-                    self.assertFalse(manager._refresh(('chromium',), None, watcher))
-                watcher.print.assert_called_with(message)
-                watcher.change_progress.assert_called_once_with(0)
+    def _submit_fixture(self):
+        started = self.enterContext(patch('dylathleen.gems.snap.controller.snap.start_refresh'))
+        handler = self.enterContext(patch('dylathleen.gems.snap.controller.ProcessHandler'))
+        handler.return_value.handle_simple.return_value = (True, '72\n')
+        self.enterContext(patch('dylathleen.gems.snap.controller.time.sleep'))
+        return started, handler.return_value.handle_simple
 
-    def test_refresh_reconnects_after_temporary_snapd_restart(self):
+    def enterContext(self, context):
+        result = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        return result
+
+    def test_refresh_reports_a_daemon_error(self):
         manager = self.manager()
-        self.snapd.change.side_effect = [None] * 4 + [{'ready': True, 'status': 'Done'}]
-        watcher = Mock()
-        with patch('dylathleen.gems.snap.controller.snap.start_refresh'), \
-                patch('dylathleen.gems.snap.controller.ProcessHandler') as handler, \
-                patch('dylathleen.gems.snap.controller.time.sleep'):
-            handler.return_value.handle_simple.return_value = (True, '72\n')
-            self.assertTrue(manager._refresh(('snapd',), None, watcher))
+        start, _ = self._submit_fixture()
+        self.snapd.change.return_value = {'ready': True, 'status': 'Error', 'err': 'store failed'}
+        watcher = Mock(should_stop=lambda: False)
+        self.assertFalse(manager._refresh(('chromium',), None, watcher))
+        watcher.print.assert_called_with('store failed')
+        start.assert_called_once()
+
+    def test_missing_change_reports_an_unknown_result_and_does_not_retry_submission(self):
+        manager = self.manager()
+        start, _ = self._submit_fixture()
+        self.snapd.change.side_effect = ChangeNotFound()
+        watcher = Mock(should_stop=lambda: False)
+        with self.assertRaises(OperationOutcomeUnknown):
+            manager._refresh(('chromium',), None, watcher)
+        start.assert_called_once()
+        watcher.print.assert_called_once_with('The result of Snap change 72 is unknown. See snap tasks.')
+
+    def test_refresh_observes_past_the_previous_deadline_including_a_waiting_change(self):
+        manager = self.manager()
+        start, _ = self._submit_fixture()
+        now = 0
+
+        def observe(_):
+            nonlocal now
+            now += 1801
+            if now < 3602:
+                return {'ready': False, 'status': 'Doing'}
+            if now < 5403:
+                return {'ready': False, 'status': 'Wait'}
+            return {'ready': True, 'status': 'Done'}
+
+        self.snapd.change.side_effect = observe
+        watcher = Mock(should_stop=lambda: False)
+        with patch('dylathleen.gems.snap.controller.time.monotonic', side_effect=lambda: now):
+            self.assertTrue(manager._refresh(('chromium',), None, watcher))
+        watcher.print.assert_any_call('Snap change 72 is waiting for a system action. See snap tasks.')
         watcher.change_progress.assert_called_with(100)
+        self.assertEqual(self.snapd.change.call_count, 3)
+        start.assert_called_once()
+
+    def test_refresh_reconnects_to_the_same_change_after_prolonged_loss(self):
+        manager = self.manager()
+        start, _ = self._submit_fixture()
+        self.snapd.change.side_effect = [None] * 12 + [{'ready': True, 'status': 'Done'}]
+        watcher = Mock(should_stop=lambda: False)
+        self.assertTrue(manager._refresh(('snapd',), None, watcher))
+        self.assertEqual([('72',)] * 13, [entry.args for entry in self.snapd.change.call_args_list])
+        watcher.print.assert_any_call('Observing Snap change 72.')
+        watcher.change_progress.assert_called_with(100)
+        start.assert_called_once()
+
+    def test_cancel_observation_persists_id_for_resume_without_resubmitting(self):
+        manager = self.manager()
+        start, _ = self._submit_fixture()
+        stopped = False
+
+        def observe(_):
+            nonlocal stopped
+            stopped = True
+            return {'ready': False, 'status': 'Doing'}
+
+        self.snapd.change.side_effect = observe
+        watcher = Mock(should_stop=lambda: stopped)
+        with self.assertRaises(UpgradeCancelled):
+            manager._refresh(('chromium',), None, watcher)
+        watcher.print.assert_called_once_with('Stopped observing Snap change 72. snapd may still be running it.')
+        new_manager = self.manager()
+        action, = list(new_manager.gen_custom_actions())
+        self.assertEqual('observe_refreshes', action.manager_method)
+
+        self.snapd.change.side_effect = None
+        self.snapd.change.return_value = {'ready': True, 'status': 'Done'}
+        self.assertTrue(new_manager.observe_refreshes(None, Mock(should_stop=lambda: False)))
+        self.assertEqual([], list(manager.gen_custom_actions()))
+        self.assertEqual([('72',), ('72',)], [entry.args for entry in self.snapd.change.call_args_list])
+        start.assert_called_once()
+
+    def test_snapd_cancellation_is_distinct_from_error(self):
+        manager = self.manager()
+        self._submit_fixture()
+        self.snapd.change.return_value = {'ready': True, 'status': 'Undone'}
+        watcher = Mock(should_stop=lambda: False)
+        with self.assertRaises(UpgradeCancelled):
+            manager._refresh(('chromium',), None, watcher)
+        watcher.print.assert_called_once_with('Snap change 72 was cancelled in snapd.')
+        self.assertEqual([], list(manager.gen_custom_actions()))
+
+    def test_overlapping_saved_change_is_observed_without_claiming_the_new_selection_completed(self):
+        manager = self.manager()
+        start, _ = self._submit_fixture()
+        stopped = False
+
+        def detach(_):
+            nonlocal stopped
+            stopped = True
+            return {'ready': False, 'status': 'Doing'}
+
+        self.snapd.change.side_effect = detach
+        with self.assertRaises(UpgradeCancelled):
+            manager._refresh(('chromium',), None, Mock(should_stop=lambda: stopped))
+        self.snapd.change.side_effect = None
+        self.snapd.change.return_value = {'ready': True, 'status': 'Done'}
+        watcher = Mock(should_stop=lambda: False)
+        with self.assertRaises(OperationOutcomeUnknown):
+            self.manager()._refresh(('chromium', 'snapd'), None, watcher)
+        watcher.print.assert_any_call('Snap update completed for chromium.')
+        watcher.print.assert_called_with('Observed the previous Snap change 72. The new selection was not submitted.')
+        start.assert_called_once()
+
+    def test_preflight_does_not_submit_overlapping_packages_or_submit_when_unreachable(self):
+        manager = self.manager()
+        start, _ = self._submit_fixture()
+        for active in ([{'id': '10'}], None):
+            with self.subTest(active=active):
+                self.snapd.active_changes.side_effect = [[], active]
+                with self.assertRaises(OperationOutcomeUnknown):
+                    manager._refresh(('snapd', 'chromium'), None, Mock(should_stop=lambda: False))
+        start.assert_not_called()
+        self.snapd.change.assert_not_called()
+
+    def test_submission_timeout_is_unknown_and_later_click_does_not_duplicate_active_change(self):
+        manager = self.manager()
+        start, run = self._submit_fixture()
+        run.side_effect = subprocess.TimeoutExpired('snap refresh', 45)
+        watcher = Mock(should_stop=lambda: False)
+        with self.assertRaises(OperationOutcomeUnknown):
+            manager._refresh(('chromium',), None, watcher)
+        self.snapd.active_changes.return_value = [{'id': '7'}]
+        with self.assertRaises(OperationOutcomeUnknown):
+            manager._refresh(('chromium',), None, watcher)
+        start.assert_called_once()
 
     def test_change_channel_distinguishes_store_failure_empty_and_cancellation(self):
         manager = self.manager()
         pkg = manager._map_to_app(self.chromium, installed=True)
-        watcher = Mock()
+        watcher = Mock(should_stop=lambda: False)
         self.snapd.find_by_name.return_value = None
         self.assertFalse(manager.change_channel(pkg, None, watcher))
         self.assertEqual(watcher.show_message.call_args.kwargs['type_'], MessageType.WARNING)

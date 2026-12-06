@@ -9,7 +9,7 @@ from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, CustomSoftwareAction
 from dylathleen.api.abstract.view import TabGroupComponent
-from dylathleen.api.exception import NoInternetException
+from dylathleen.api.exception import NoInternetException, OperationOutcomeUnknown
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.html import bold
 from dylathleen.commons.regex import RE_URL
@@ -32,6 +32,7 @@ class GenericUpgradeRequirements(UpgradeRequirements):
                                                          to_remove=to_remove, cannot_upgrade=cannot_upgrade)
         self.sub_requirements = sub_requirements
         self.attempted_types = set()
+        self.outcome_unknown = False
 
 
 class GenericSoftwareManager(SoftwareManager, SettingsController):
@@ -258,8 +259,11 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                 if handler.should_stop():
                     raise UpgradeCancelled()
                 requirements.attempted_types.update(type(req.pkg) for req in man_reqs.to_upgrade or ())
-                success = bool(man.upgrade(man_reqs, root_password, handler)) and success
-        return success
+                try:
+                    success = bool(man.upgrade(man_reqs, root_password, handler)) and success
+                except OperationOutcomeUnknown:
+                    requirements.outcome_unknown = True
+        return success and not requirements.outcome_unknown
 
     def system_upgrade_targets(self, requirements: GenericUpgradeRequirements) -> dict:
         return {backend: names

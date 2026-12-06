@@ -16,7 +16,8 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
                                                  icon_path=resource.get_path('img/refresh.svg', ROOT_DIR),
                                                  manager_method='change_channel',
                                                  requires_root=True,
-                                                 requires_confirmation=False)
+                                                 requires_confirmation=False,
+                                                 cancellable=True)
 
     def __init__(self, id: str = None, name: str = None, version: str = None, latest_version: str = None,
                  description: str = None, publisher: str = None, rev: str = None, notes: str = None,

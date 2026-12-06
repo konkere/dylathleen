@@ -14,6 +14,10 @@ LOCAL_TIMEOUT = (3, 5)
 STORE_TIMEOUT = (3, 30)
 
 
+class ChangeNotFound(Exception):
+    pass
+
+
 class SnapdConnection(HTTPConnection):
     def __init__(self):
         super().__init__('localhost')
@@ -61,10 +65,13 @@ class SnapdClient:
         self.session.trust_env = False
         self.session.mount('http://snapd/', SnapdAdapter())
 
-    def _get(self, path, result_type, params=None, timeout=LOCAL_TIMEOUT, allow_missing=False):
+    def _get(self, path, result_type, params=None, timeout=LOCAL_TIMEOUT, allow_missing=False,
+             change_lookup=False):
         try:
             with self.session.get(f'{URL_BASE}/{path}', params=params, timeout=timeout) as response:
                 payload = response.json()
+                if change_lookup and response.status_code == 404:
+                    raise ChangeNotFound(path)
                 if allow_missing and response.status_code == 404:
                     result = payload.get('result') if isinstance(payload, dict) else None
                     if isinstance(result, dict) and result.get('kind') == 'snap-not-found':
@@ -100,7 +107,10 @@ class SnapdClient:
         return [row for row in self._get('apps', list, {'names': name}) or [] if row.get('snap') == name]
 
     def change(self, change_id: str) -> Optional[dict]:
-        return self._get(f'changes/{change_id}', dict)
+        return self._get(f'changes/{change_id}', dict, change_lookup=True)
+
+    def active_changes(self, name: str) -> Optional[List[dict]]:
+        return self._get('changes', list, {'select': 'in-progress', 'for': name})
 
 
 def is_running() -> bool:
