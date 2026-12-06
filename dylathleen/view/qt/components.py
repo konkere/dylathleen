@@ -1121,7 +1121,11 @@ def to_widget(comp: ViewComponent, i18n: I18n, parent: QWidget = None) -> QWidge
         if comp.size is not None:
             label.setStyleSheet("QLabel { font-size: " + str(comp.size) + "px }")
 
-        label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+        if comp.word_wrap:
+            label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+            label.setWordWrap(True)
+        else:
+            label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         return label
     elif isinstance(comp, SpacerComponent):
         return new_spacer()

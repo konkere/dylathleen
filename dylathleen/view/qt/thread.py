@@ -390,11 +390,11 @@ class UpgradeSelected(AsyncAction):
         disc_size_text = f"{self.i18n['action.update.total_storage_size']}: {self._storage_label(downloads)}"
         download_size_text = f"{self.i18n['action.update.download_size']}: {self._download_label(downloads)}"
 
-        comps.insert(0, TextComponent(f'{disc_size_text} ({download_size_text})', size=14))
+        comps.insert(0, TextComponent(f'{disc_size_text} ({download_size_text})', size=14, word_wrap=True))
         comps.insert(1, TextComponent(''))
 
         if self.manager.system_upgrade_targets(requirements).get('deb-get'):
-            comps.append(TextComponent(self.i18n['action.update.debget_scope']))
+            comps.append(TextComponent(self.i18n['action.update.debget_scope'], word_wrap=True))
 
         app_config = CoreConfigManager().get_config()
         trim_setting = app_config['disk']['trim']['after_upgrade']

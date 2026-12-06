@@ -71,7 +71,7 @@ class ConfirmationDialog(QDialog):
                 scroll.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
                 scroll.setFrameShape(QFrame.NoFrame)
                 scroll.setWidgetResizable(True)
-                self.layout().addWidget(scroll)
+                self.layout().addWidget(scroll, 1)
             else:
                 self.layout().addWidget(container_body, 1)
         else:

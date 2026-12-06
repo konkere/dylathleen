@@ -1,3 +1,4 @@
+from bisect import bisect_left
 from typing import Optional, Union
 
 from PyQt5.QtCore import Qt, QRect, QPoint, QSize
@@ -65,20 +66,31 @@ def fit_dialog(dialog, scroll=None):
     content = scroll.widget()
     body_layout = content.layout()
     body_layout.activate()
-    body_size = body_layout.totalSizeHint().expandedTo(body_layout.totalMinimumSize())
-    chrome = layout.sizeHint() - scroll.sizeHint() + QSize(2 * scroll.frameWidth(), 2 * scroll.frameWidth())
-    width = max(preferred.width(), body_size.width() + chrome.width())
-    width = min(width, available.width())
+    body_min = body_layout.totalMinimumSize().expandedTo(content.minimumSize())
+    body_size = body_layout.totalSizeHint().expandedTo(body_min)
+    margins = layout.contentsMargins()
+    frame = 2 * scroll.frameWidth()
+    horizontal_chrome = margins.left() + margins.right() + frame
+    vertical_chrome = layout.sizeHint().height() - scroll.sizeHint().height() + frame
+    width = min(max(preferred.width(), body_size.width() + horizontal_chrome), available.width())
 
-    def height_at(width):
-        wrap_height = body_layout.totalHeightForWidth(max(0, width - chrome.width()))
-        return max(body_layout.totalMinimumSize().height(),
-                   wrap_height if wrap_height >= 0 else body_size.height()) + chrome.height()
+    def height_at(width, vertical_scrollbar=0):
+        viewport_width = width - horizontal_chrome - vertical_scrollbar
+        body_width = max(viewport_width, body_min.width())
+        wrap_height = body_layout.totalHeightForWidth(body_width)
+        height = max(body_min.height(), wrap_height if wrap_height >= 0 else body_size.height()) + vertical_chrome
+        if body_width > viewport_width:
+            height += scroll.horizontalScrollBar().sizeHint().height()
+        return height
 
     height = height_at(width)
     if height > available.height():
-        width = min(width + scroll.verticalScrollBar().sizeHint().width(), available.width())
-        height = height_at(width - scroll.verticalScrollBar().sizeHint().width())
-    if body_layout.totalMinimumSize().width() + chrome.width() > width:
-        height += scroll.horizontalScrollBar().sizeHint().height()
+        if width < available.width() and height_at(available.width()) <= available.height():
+            # Widen just enough to fit the wrapped content before adding a scrollbar.
+            width += bisect_left(range(width, available.width()), -available.height(), key=lambda w: -height_at(w))
+            height = height_at(width)
+        else:
+            scrollbar = scroll.verticalScrollBar().sizeHint().width()
+            width = min(width + scrollbar, available.width())
+            height = height_at(width, scrollbar)
     dialog.resize(width, min(max(preferred.height(), height), available.height()))

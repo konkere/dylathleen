@@ -1,12 +1,19 @@
+from logging import getLogger
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from PyQt5.QtWidgets import QApplication, QScrollArea, QWidget
+from PyQt5.QtCore import QPoint, QSize
+from PyQt5.QtWidgets import QApplication, QLabel, QScrollArea, QWidget
 
+from dylathleen.api.abstract.controller import UpgradeRequirement, UpgradeRequirements
 from dylathleen.api.abstract.view import FormComponent, InputOption, SelectViewType, SingleSelectComponent, TextInputComponent
+from dylathleen.context import set_theme
+from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.components import to_widget
 from dylathleen.view.qt.dialog import ConfirmationDialog
-from dylathleen.view.qt.thread import DowngradePackage
+from dylathleen.view.qt.thread import DowngradePackage, UpgradeSelected
+from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
 
 
@@ -46,6 +53,54 @@ class ConfirmationDialogTest(TestCase):
         widget.setMinimumHeight(self.qt.primaryScreen().availableGeometry().height() * 2)
         scroll = self._show([widget])
         self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+
+    def test_six_package_upgrade_summary_wraps_without_unnecessary_scrollbars(self):
+        i18n = I18n(*get_locale_keys('ru'), *get_locale_keys('en'))
+        self.addCleanup(self.qt.setStyleSheet, self.qt.styleSheet())
+        set_theme('light', self.qt, getLogger(__name__))
+        packages = [
+            FlatpakApplication(name=name, id=name, latest_version=version, installed=True, update=True)
+            for name, version in (
+                ('Firefox', '161.0.1-1'), ('LocalSend', '1.19.0'), ('Fresh', 'v0.5.10'),
+                ('Micro', 'v2.0.15'), ('Sunflower', '0.7.65'), ('TurboJedi', '0.21~ubuntu22.04'))
+        ]
+        parent = QWidget()
+        for rows, work_area, needs_scroll in (
+                (packages, QSize(1100, 680), False),
+                (packages, QSize(1100, 300), True),
+                (packages * 6, QSize(1100, 680), True)):
+            with self.subTest(rows=len(rows), work_area=work_area):
+                requirements = UpgradeRequirements([], [], [UpgradeRequirement(pkg) for pkg in rows], [])
+                manager = Mock(get_upgrade_requirements=Mock(return_value=requirements),
+                               system_upgrade_targets=Mock(return_value={'deb-get': ['sunflower', 'turbojedi']}))
+                worker = UpgradeSelected(manager, Mock(is_available=lambda: True), i18n, parent,
+                                         [PackageView(pkg, i18n) for pkg in rows])
+                requests = []
+                worker.signal_confirmation.connect(lambda request: (requests.append(request), worker.confirm(False)))
+                with patch.object(CoreConfigManager, 'get_config', CoreConfigManager.get_default_config):
+                    worker.run()
+                request, = requests
+                widgets = [to_widget(component, i18n) for component in request['components']]
+                with patch('dylathleen.view.qt.qt_utils.dialog_work_area', return_value=work_area):
+                    dialog = ConfirmationDialog(request['title'], request['body'], i18n, widgets=widgets,
+                                                min_width=request['min_width'])
+                self.addCleanup(dialog.close)
+                dialog.show()
+                self.qt.processEvents()
+                scroll = dialog.findChild(QScrollArea)
+                note = next(widget for widget in widgets
+                            if isinstance(widget, QLabel) and widget.text() == i18n['action.update.debget_scope'])
+                self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+                self.assertEqual(scroll.verticalScrollBar().maximum() > 0, needs_scroll)
+                self.assertTrue(note.wordWrap())
+                self.assertGreater(note.heightForWidth(note.width()), note.fontMetrics().height())
+                self.assertGreaterEqual(note.height(), note.heightForWidth(note.width()))
+                if needs_scroll:
+                    scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+                extent = note.mapTo(scroll.viewport(), QPoint(0, note.height())).y()
+                self.assertLessEqual(extent, scroll.viewport().height())
+                self.assertLessEqual(dialog.height(), work_area.height())
+                dialog.close()
 
     def test_declined_rollback_is_distinct_from_a_failed_retry(self):
         manager = Mock()
