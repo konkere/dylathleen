@@ -213,9 +213,6 @@ class AppImage(SoftwarePackage):
                                                        requires_internet=True))
             return actions
 
-    def supports_backup(self) -> bool:
-        return False
-
     def supports_ignored_updates(self) -> bool:
         return self.installed and (self.update_source is not None or not self.imported)
 

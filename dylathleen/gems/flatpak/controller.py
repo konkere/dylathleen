@@ -590,7 +590,6 @@ class FlatpakManager(SoftwareManager, SettingsController):
             self._action_full_update = CustomSoftwareAction(i18n_label_key='flatpak.action.full_update',
                                                             i18n_description_key='flatpak.action.full_update.description',
                                                             i18n_status_key='flatpak.action.full_update.status',
-                                                            backup=True,
                                                             manager=self,
                                                             requires_internet=True,
                                                             icon_path=get_icon_path(),

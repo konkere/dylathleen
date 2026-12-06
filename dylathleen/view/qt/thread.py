@@ -26,13 +26,11 @@ from dylathleen.api.abstract.view import MessageType, MultipleSelectComponent, I
     FormComponent, ViewComponent
 from dylathleen.api.exception import NoInternetException
 from dylathleen.api.paths import LOGS_DIR
-from dylathleen.commons.html import bold
 from dylathleen.commons.internet import InternetChecker
 from dylathleen.commons.regex import RE_URL
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
 from dylathleen.commons.view_utils import get_human_size_str
-from dylathleen.view.core import timeshift
-from dylathleen.view.core.config import CoreConfigManager, BACKUP_REMOVE_METHODS, BACKUP_DEFAULT_REMOVE_METHOD
+from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt import commons
 from dylathleen.view.qt.commons import sort_packages, PackageFilters
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
@@ -140,99 +138,6 @@ class AsyncAction(QThread, ProcessWatcher):
             return True
 
         return False
-
-    def _generate_backup(self, app_config: dict, root_password: Optional[str]) -> bool:
-        if app_config['backup']['mode'] not in ('only_one', 'incremental'):
-            self.show_message(title=self.i18n['error'].capitalize(),
-                              body='{}: {}'.format(self.i18n['action.backup.invalid_mode'], bold(app_config['backup']['mode'])),
-                              type_=MessageType.ERROR)
-            self.change_substatus('')
-            return False
-
-        handler = ProcessHandler(self)
-        if app_config['backup']['mode'] == 'only_one':
-            remove_method = app_config['backup']['remove_method']
-
-            if remove_method not in BACKUP_REMOVE_METHODS:
-                remove_method = BACKUP_DEFAULT_REMOVE_METHOD
-
-            delete_failed = False
-
-            if remove_method == 'self':
-                previous_snapshots = tuple(timeshift.read_created_snapshots(root_password))
-
-                if previous_snapshots:
-                    substatus = f"[{self.i18n['core.config.tab.backup'].lower()}] {self.i18n['action.backup.substatus.delete']}"
-                    self.change_substatus(substatus)
-
-                    for snapshot in reversed(previous_snapshots):
-                        deleted, _ = handler.handle_simple(timeshift.delete(snapshot, root_password))
-
-                        if not deleted:
-                            delete_failed = True
-            else:
-                deleted, _ = handler.handle_simple(timeshift.delete_all_snapshots(root_password))
-                delete_failed = not deleted
-
-            if delete_failed and not self.request_confirmation(title=self.i18n['core.config.tab.backup'],
-                                                               body=f"{self.i18n['action.backup.error.delete']}. "
-                                                                    f"{self.i18n['action.backup.error.proceed']}",
-                                                               confirmation_label=self.i18n['yes'].capitalize(),
-                                                               deny_label=self.i18n['no'].capitalize()):
-                self.change_substatus('')
-                return False
-
-        self.change_substatus('[{}] {}'.format(self.i18n['core.config.tab.backup'].lower(), self.i18n['action.backup.substatus.create']))
-        created, _ = handler.handle_simple(timeshift.create_snapshot(root_password, app_config['backup']['type']))
-
-        if not created and not self.request_confirmation(title=self.i18n['core.config.tab.backup'],
-                                                         body='{}. {}'.format(self.i18n['action.backup.error.create'],
-                                                                              self.i18n['action.backup.error.proceed']),
-                                                         confirmation_label=self.i18n['yes'].capitalize(),
-                                                         deny_label=self.i18n['no'].capitalize()):
-            self.change_substatus('')
-            return False
-
-        self.change_substatus('')
-        return True
-
-    def _check_backup_requirements(self, app_config: dict, pkg: Optional[PackageView], action_key: Optional[str]) -> bool:
-        if pkg and not pkg.model.supports_backup():
-            return False
-
-        if action_key and app_config['backup'][action_key] is False:
-            return False
-
-        return bool(app_config['backup']['enabled']) and timeshift.is_available()
-
-    def _should_backup(self, action_key: str, app_config: dict) -> bool:
-        # backup -> true: do not ask, only execute | false: do not ask or execute | None: ask
-        backup = app_config['backup'][action_key] if action_key else None
-
-        if backup is None:
-            return self.request_confirmation(title=self.i18n['core.config.tab.backup'],
-                                             body=self.i18n['action.backup.msg'],
-                                             confirmation_label=self.i18n['yes'].capitalize(),
-                                             deny_label=self.i18n['no'].capitalize())
-        else:
-            return backup
-
-    def request_backup(self, action_key: Optional[str], pkg: Optional[PackageView], app_config: dict, root_password: Optional[str], backup_only: bool = False) -> Tuple[bool, Optional[str]]:
-        if not backup_only:
-            if not self._check_backup_requirements(app_config=app_config, pkg=pkg, action_key=action_key):
-                return True, root_password
-
-            if not self._should_backup(action_key=action_key, app_config=app_config):
-                return True, root_password
-
-        pwd = root_password
-        if not user.is_root() and pwd is None:
-            valid_password, pwd = self.request_root_password()
-
-            if not valid_password:
-                return False, None
-
-        return self._generate_backup(app_config=app_config, root_password=pwd), pwd
 
 
 class UpgradeSelected(AsyncAction):
@@ -437,14 +342,11 @@ class UpgradeSelected(AsyncAction):
             return
 
         root_user = user.is_root()
-        to_update, upgrade_requires_root, bkp_supported = [], False, False
+        to_update, upgrade_requires_root = [], False
 
         for pkg in self.pkgs:
             if pkg.model.can_be_updated() and not pkg.model.is_update_ignored() and (pkg.update_checked or self.explicit_package):
                 to_update.append(pkg)
-
-                if not bkp_supported and pkg.model.supports_backup():
-                    bkp_supported = True
 
                 if not root_user and not upgrade_requires_root and self.manager.requires_root(SoftwareAction.UPGRADE, pkg.model):
                     upgrade_requires_root = True
@@ -508,11 +410,6 @@ class UpgradeSelected(AsyncAction):
 
         app_config = CoreConfigManager().get_config()
 
-        # backup dialog ( if enabled, supported and accepted )
-        should_backup = bkp_supported
-        should_backup = should_backup and self._check_backup_requirements(app_config=app_config, pkg=None, action_key='upgrade')
-        should_backup = should_backup and self._should_backup(action_key='upgrade', app_config=app_config)
-
         # trim dialog ( if enabled and accepted )
         if app_config['disk']['trim']['after_upgrade'] is not False:
             should_trim = app_config['disk']['trim']['after_upgrade'] or self._ask_for_trim()
@@ -523,16 +420,6 @@ class UpgradeSelected(AsyncAction):
             valid_password, root_password = self._request_password()
 
             if not valid_password:
-                return
-
-        # performing backup
-        if should_backup:
-            proceed, root_password = self.request_backup(action_key='upgrade',
-                                                         app_config=app_config,
-                                                         root_password=root_password,
-                                                         pkg=None,
-                                                         backup_only=True)
-            if not proceed:
                 return
 
         self.change_substatus('')
@@ -603,16 +490,6 @@ class UninstallPackage(AsyncAction):
 
     def run(self):
         if self.pkg:
-            proceed, _ = self.request_backup(action_key='uninstall',
-                                             pkg=self.pkg,
-                                             root_password=self.root_pwd,
-                                             app_config=CoreConfigManager().get_config())
-            if not proceed:
-                self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg})
-                self.pkg = None
-                self.root_pwd = None
-                return
-
             try:
                 res = self.manager.uninstall(self.pkg.model, self.root_pwd, self, None)
 
@@ -643,18 +520,6 @@ class DowngradePackage(AsyncAction):
     def run(self):
         if self.pkg:
             success = False
-
-            proceed, _ = self.request_backup(action_key='downgrade',
-                                             pkg=self.pkg,
-                                             root_password=self.root_pwd,
-                                             app_config=CoreConfigManager().get_config())
-
-            if not proceed:
-                self.notify_finished({'app': self.pkg, 'success': success})
-                self.pkg = None
-                self.root_pwd = None
-                return
-
             self.confirmation_res = None
             try:
                 success = self.manager.downgrade(self.pkg.model, self.root_pwd, self)
@@ -738,17 +603,6 @@ class InstallPackage(AsyncAction):
     def run(self):
         if self.pkg:
             res = {'success': False, 'installed': None, 'removed': None, 'pkg': self.pkg}
-
-            proceed, _ = self.request_backup(action_key='install',
-                                             pkg=self.pkg,
-                                             root_password=self.root_pwd,
-                                             app_config=CoreConfigManager().get_config())
-
-            if not proceed:
-                self.signal_finished.emit(res)
-                self.pkg = None
-                self.root_pwd = None
-                return
 
             try:
                 transaction_res = self.manager.install(self.pkg.model, self.root_pwd, None, self)
@@ -983,12 +837,6 @@ class CustomAction(AsyncAction):
     def run(self):
         res = {'success': False, 'pkg': self.pkg, 'action': self.custom_action, 'error': None, 'error_type': MessageType.ERROR}
         try:
-            if self.custom_action.backup:
-                proceed, _ = self.request_backup(app_config=CoreConfigManager().get_config(),
-                                                 action_key=None, root_password=self.root_pwd, pkg=self.pkg)
-                if not proceed:
-                    return
-
             res['success'] = self.manager.execute_custom_action(action=self.custom_action,
                                                                 pkg=self.pkg.model if self.pkg else None,
                                                                 root_password=self.root_pwd,

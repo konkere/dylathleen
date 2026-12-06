@@ -302,24 +302,6 @@ def new_subprocess(cmd: Iterable[str], cwd: str = '.', shell: bool = False, stdi
     return subprocess.Popen(cmd, **args)
 
 
-def new_root_subprocess(cmd: Iterable[str], root_password: Optional[str], cwd: str = '.',
-                        global_interpreter: bool = USE_GLOBAL_INTERPRETER, lang: str = DEFAULT_LANG,
-                        extra_paths: Set[str] = None, shell: bool = False) -> subprocess.Popen:
-    final_cmd = []
-
-    if isinstance(root_password, str):
-        final_cmd.extend(['sudo', '-S'])
-
-    final_cmd.extend(cmd)
-
-    if shell:
-        final_cmd = ' '.join(final_cmd)
-
-    with password_input(root_password) as pwdin:
-        return subprocess.Popen(final_cmd, stdin=pwdin, stdout=PIPE, stderr=PIPE, cwd=cwd,
-                            env=gen_env(global_interpreter, lang, extra_paths), shell=shell)
-
-
 def notify_user(msg: str, app_name: str, icon_path: str):
     try:
         subprocess.Popen(['notify-send', '-a', app_name, *(['-i', icon_path] if icon_path else []), '--', msg])

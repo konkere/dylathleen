@@ -1,3 +1,7 @@
+# Unreleased
+
+- Removed Timeshift integration from package operations and settings. The obsolete backup settings are discarded when Dylath-Leen loads its configuration and removed from the file when it saves. The system Timeshift installation and existing snapshots are left in place.
+
 # Dylath-Leen 0.7.1 — 2026-12-02
 
 - Apply individual, selected and bulk Snap updates through the standard update controls. Updates follow each installed snap's tracking channel and respect saved exclusions. The main window and tray share candidates from snapd and show revision changes even when the version label stays the same.

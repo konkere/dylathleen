@@ -6,14 +6,18 @@ from dylathleen.commons.update_schedule import DEFAULT_MINUTES, valid_minutes
 
 FILE_PATH = f'{CONFIG_DIR}/config.yml'
 
-BACKUP_DEFAULT_REMOVE_METHOD = 'self'
-BACKUP_REMOVE_METHODS = {BACKUP_DEFAULT_REMOVE_METHOD, 'all'}
-
 
 class CoreConfigManager(YAMLConfigManager):
 
     def __init__(self):
         super(CoreConfigManager, self).__init__(config_file_path=FILE_PATH)
+
+    @staticmethod
+    def merge_config(base_config: dict, current_config: dict):
+        # The retired backup section must not be carried into saved settings.
+        current_config = current_config.copy()
+        current_config.pop('backup', None)
+        YAMLConfigManager.merge_config(base_config, current_config)
 
     def save_config(self, config_obj):
         save_yaml_atomically(Path(self.file_path), config_obj)
@@ -65,16 +69,6 @@ class CoreConfigManager(YAMLConfigManager):
                 'trim': {
                     'after_upgrade': False
                 }
-            },
-            'backup': {
-                'enabled': True,
-                'install': None,
-                'uninstall': None,
-                'downgrade': None,
-                'upgrade': None,
-                'mode': 'incremental',
-                'type': 'rsync',
-                'remove_method': 'self'
             },
             'boot': {
                 'load_apps': True

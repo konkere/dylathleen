@@ -18,8 +18,7 @@ from dylathleen.api.abstract.view import TabComponent, InputOption, TextComponen
 from dylathleen.commons.update_schedule import system_minutes, valid_minutes
 from dylathleen.daemon.client import configure_timer
 from dylathleen.commons.view_utils import new_select
-from dylathleen.view.core import timeshift
-from dylathleen.view.core.config import CoreConfigManager, BACKUP_REMOVE_METHODS, BACKUP_DEFAULT_REMOVE_METHOD
+from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.downloader import AdaptableFileDownloader
 from dylathleen.view.util import translation
 
@@ -94,11 +93,6 @@ class GenericSettingsManager(SettingsController):
         tabs.append(self._gen_interface_settings(core_config))
         tabs.append(self._gen_tray_settings(core_config))
         tabs.append(self._gen_adv_settings(core_config))
-
-        bkp_settings = self._gen_backup_settings(core_config)
-
-        if bkp_settings:
-            tabs.append(bkp_settings)
 
         for tab in gem_tabs:
             tabs.append(tab)
@@ -343,7 +337,6 @@ class GenericSettingsManager(SettingsController):
 
     def _save_settings(self, general: PanelComponent,
                        advanced: PanelComponent,
-                       backup: PanelComponent,
                        ui: PanelComponent,
                        tray: PanelComponent,
                        gems_panel: PanelComponent) -> Tuple[bool, Optional[List[str]]]:
@@ -414,25 +407,6 @@ class GenericSettingsManager(SettingsController):
 
         trim_after_upgrade = adv_form.get_component('trim_after_upgrade', SingleSelectComponent).get_selected()
         core_config['disk']['trim']['after_upgrade'] = trim_after_upgrade
-
-        # backup
-        if backup:
-            bkp_form = backup.get_component_by_idx(0, FormComponent)
-
-            core_config['backup']['enabled'] = bkp_form.get_component('enabled', SingleSelectComponent).get_selected()
-            core_config['backup']['mode'] = bkp_form.get_component('mode', SingleSelectComponent).get_selected()
-            core_config['backup']['type'] = bkp_form.get_component('type', SingleSelectComponent).get_selected()
-            core_config['backup']['install'] = bkp_form.get_component('install', SingleSelectComponent).get_selected()
-            core_config['backup']['upgrade'] = bkp_form.get_component('upgrade', SingleSelectComponent).get_selected()
-
-            bkp_remove_method = bkp_form.get_component('remove_method', SingleSelectComponent).get_selected()
-            core_config['backup']['remove_method'] = bkp_remove_method
-
-            bkp_uninstall = bkp_form.get_component('uninstall', SingleSelectComponent).get_selected()
-            core_config['backup']['uninstall'] = bkp_uninstall
-
-            bkp_downgrade = bkp_form.get_component('downgrade', SingleSelectComponent).get_selected()
-            core_config['backup']['downgrade'] = bkp_downgrade
 
         # tray
         tray_form = tray.get_component_by_idx(0, FormComponent)
@@ -521,11 +495,9 @@ class GenericSettingsManager(SettingsController):
         success = False
 
         try:
-            bkp = tabs.get_tab('core.bkp')
             success, errors = self._save_settings(general=tabs.get_tab('core.gen').get_content(PanelComponent),
                                                   advanced=tabs.get_tab('core.adv').get_content(PanelComponent),
                                                   tray=tabs.get_tab('core.tray').get_content(PanelComponent),
-                                                  backup=bkp.get_content(PanelComponent) if bkp else None,
                                                   ui=tabs.get_tab('core.ui').get_content(PanelComponent),
                                                   gems_panel=tabs.get_tab('core.types').get_content(PanelComponent))
             if errors:
@@ -559,78 +531,3 @@ class GenericSettingsManager(SettingsController):
         tf = time.time()
         self.logger.info(f"Saving all settings took {tf - ti:.8f} seconds")
         return success, warnings
-
-    def _gen_backup_settings(self, core_config: dict) -> Optional[TabComponent]:
-        if timeshift.is_available():
-            enabled_opt = self._gen_bool_component(label=self.i18n['core.config.backup'],
-                                                   tooltip=None,
-                                                   value=bool(core_config['backup']['enabled']),
-                                                   id_='enabled')
-
-            ops_opts = [(self.i18n['yes'].capitalize(), True, None),
-                        (self.i18n['no'].capitalize(), False, None),
-                        (self.i18n['ask'].capitalize(), None, None)]
-
-            install_mode = new_select(label=self.i18n['core.config.backup.install'],
-                                      tip=None,
-                                      value=core_config['backup']['install'],
-                                      opts=ops_opts,
-                                      id_='install')
-
-            uninstall_mode = new_select(label=self.i18n['core.config.backup.uninstall'],
-                                        tip=None,
-                                        value=core_config['backup']['uninstall'],
-                                        opts=ops_opts,
-                                        id_='uninstall')
-
-            upgrade_mode = new_select(label=self.i18n['core.config.backup.upgrade'],
-                                      tip=None,
-                                      value=core_config['backup']['upgrade'],
-                                      opts=ops_opts,
-                                      id_='upgrade')
-
-            downgrade_mode = new_select(label=self.i18n['core.config.backup.downgrade'],
-                                        tip=None,
-                                        value=core_config['backup']['downgrade'],
-                                        opts=ops_opts,
-                                        id_='downgrade')
-
-            mode = new_select(
-                label=self.i18n['core.config.backup.mode'],
-                tip=None,
-                value=core_config['backup']['mode'],
-                opts=[
-                    (self.i18n['core.config.backup.mode.incremental'], 'incremental',
-                        self.i18n['core.config.backup.mode.incremental.tip']),
-                    (self.i18n['core.config.backup.mode.only_one'], 'only_one',
-                        self.i18n['core.config.backup.mode.only_one.tip'])
-                ],
-                id_='mode')
-            type_ = new_select(label=self.i18n['type'].capitalize(),
-                               tip=None,
-                               value=core_config['backup']['type'],
-                               opts=[('rsync', 'rsync', None), ('btrfs', 'btrfs', None)],
-                               id_='type')
-
-            remove_method = core_config['backup']['remove_method']
-
-            if not remove_method or remove_method not in BACKUP_REMOVE_METHODS:
-                remove_method = BACKUP_DEFAULT_REMOVE_METHOD
-
-            remove_i18n = 'core.config.backup.remove_method'
-            remove_opts = ((self.i18n[f'{remove_i18n}.{m}'], m, self.i18n[f'{remove_i18n}.{m}.tip'])
-                           for m in sorted(BACKUP_REMOVE_METHODS))
-
-            remove_label = f'{self.i18n[remove_i18n]} ({self.i18n["core.config.backup.mode"]} ' \
-                           f'"{self.i18n["core.config.backup.mode.only_one"].capitalize()}")'
-
-            sel_remove = new_select(label=remove_label,
-                                    tip=None,
-                                    value=remove_method,
-                                    opts=remove_opts,
-                                    capitalize_label=False,
-                                    id_='remove_method')
-
-            inputs = [enabled_opt, type_, mode, sel_remove, install_mode, uninstall_mode, upgrade_mode, downgrade_mode]
-            panel = PanelComponent([FormComponent(inputs, spaces=False)], id_='backup')
-            return TabComponent(self.i18n['core.config.tab.backup'].capitalize(), panel, None, 'core.bkp')

@@ -66,9 +66,6 @@ class BinApplication(LaunchablePackage, SoftwarePackage):
     def fill_cached_data(self, data):
         pass
 
-    def supports_backup(self):
-        return False
-
     def get_publisher(self):
         return repository_publisher((self.source,), self.entry.get('provider'))
 

@@ -1,16 +1,14 @@
-import shutil
 import time
 import traceback
-from subprocess import Popen, STDOUT
 from threading import Thread
-from typing import List, Set, Type, Tuple, Dict, Optional, Generator, Callable
+from typing import List, Set, Type, Tuple, Dict, Optional, Generator
 
 from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, ApplicationContext, UpgradeRequirements, \
     UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, CustomSoftwareAction
-from dylathleen.api.abstract.view import TabGroupComponent, MessageType
+from dylathleen.api.abstract.view import TabGroupComponent
 from dylathleen.api.exception import NoInternetException
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.html import bold
@@ -54,23 +52,6 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         self.http_client = context.http_client
         self.configman = CoreConfigManager()
         self._action_reset: Optional[CustomSoftwareAction] = None
-        self._dynamic_extra_actions: Optional[Dict[CustomSoftwareAction, Callable[[dict], bool]]] = None
-
-    @property
-    def dynamic_extra_actions(self) -> Dict[CustomSoftwareAction, Callable[[dict], bool]]:
-        if self._dynamic_extra_actions is None:
-            self._dynamic_extra_actions = {
-                CustomSoftwareAction(i18n_label_key='action.backups',
-                                     i18n_status_key='action.backups.status',
-                                     i18n_description_key='action.backups.desc',
-                                     manager_method='launch_timeshift',
-                                     manager=self,
-                                     icon_path='timeshift',
-                                     requires_root=False,
-                                     refresh=False): self.is_backups_action_available
-            }
-
-        return self._dynamic_extra_actions
 
     @property
     def action_reset(self) -> CustomSoftwareAction:
@@ -86,33 +67,10 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
 
         return self._action_reset
 
-    def _is_timeshift_launcher_available(self) -> bool:
-        return bool(shutil.which('timeshift-launcher'))
-
-    def is_backups_action_available(self, app_config: dict) -> bool:
-        return bool(app_config['backup']['enabled']) and self._is_timeshift_launcher_available()
-
     def reset_cache(self):
         if self._available_cache is not None:
             self._available_cache = {}
             self.working_managers.clear()
-
-    def launch_timeshift(self, root_password: Optional[str], watcher: ProcessWatcher):
-        if self._is_timeshift_launcher_available():
-            try:
-                Popen(['timeshift-launcher'], stderr=STDOUT)
-                return True
-            except Exception:
-                traceback.print_exc()
-                watcher.show_message(title=self.i18n["error"].capitalize(),
-                                     body=self.i18n['action.backups.tool_error'].format(bold('Timeshift')),
-                                     type_=MessageType.ERROR)
-                return False
-        else:
-            watcher.show_message(title=self.i18n["error"].capitalize(),
-                                 body=self.i18n['action.backups.tool_error'].format(bold('Timeshift')),
-                                 type_=MessageType.ERROR)
-            return False
 
     def _can_work(self, man: SoftwareManager):
         if self._available_cache is not None:
@@ -614,12 +572,6 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                     for action in man.gen_custom_actions():
                         action.manager = man
                         yield action
-
-        app_config = self.configman.get_config()
-
-        for action, available in self.dynamic_extra_actions.items():
-            if available(app_config):
-                yield action
 
         yield self.action_reset
 

@@ -70,9 +70,6 @@ class DebGetApplication(LaunchablePackage, SoftwarePackage):
             return repository_publisher(sources, fallback)
         return fallback
 
-    def supports_backup(self):
-        return False
-
     def get_custom_actions(self):
         if self.installed:
             yield self.configure_launch_action()

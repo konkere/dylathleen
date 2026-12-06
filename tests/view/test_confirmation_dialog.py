@@ -1,5 +1,5 @@
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from PyQt5.QtWidgets import QApplication, QScrollArea, QWidget
 
@@ -55,13 +55,11 @@ class ConfirmationDialogTest(TestCase):
         action.signal_confirmation.connect(lambda _: action.confirm(False))
         manager.downgrade.side_effect = lambda pkg, password, watcher: watcher.request_confirmation('Rollback', None)
 
-        with patch.object(action, 'request_backup', return_value=(True, None)), \
-                patch('dylathleen.view.qt.thread.CoreConfigManager'):
-            action.run()
-            action.pkg = Mock()
-            manager.downgrade.side_effect = None
-            manager.downgrade.return_value = False
-            action.run()
+        action.run()
+        action.pkg = Mock()
+        manager.downgrade.side_effect = None
+        manager.downgrade.return_value = False
+        action.run()
 
         self.assertEqual([(False, True), (False, False)],
                          [(res['success'], res['cancelled']) for res in results])

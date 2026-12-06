@@ -2,10 +2,8 @@ import os
 import subprocess
 import sys
 from unittest import TestCase
-from unittest.mock import patch
 
 from dylathleen.commons.system import ProcessHandler, SimpleProcess, SUDO_PROMPT
-from dylathleen.view.core.timeshift import read_created_snapshots
 
 
 class SimpleProcessTest(TestCase):
@@ -47,11 +45,3 @@ class SimpleProcessTest(TestCase):
         self.assertTrue(process.instance.stdout.closed)
         with self.assertRaises(ChildProcessError):
             os.waitpid(process.instance.pid, os.WNOHANG)
-
-    def test_timeshift_drains_both_pipes_before_waiting(self):
-        source = ('import sys; sys.stderr.write("warning " * 16384); '
-                  'print("x" * 131072); print("1 > 2026-12-02_12-00-00   O   <dylathleen>")')
-        with subprocess.Popen((sys.executable, '-c', source), stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child, \
-                patch('dylathleen.view.core.timeshift.new_root_subprocess', return_value=child) as start:
-            self.assertEqual(list(read_created_snapshots('fixture')), ['2026-12-02_12-00-00'])
-        start.assert_called_once_with(cmd=('timeshift', '--list'), root_password='fixture')

@@ -113,9 +113,6 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
                 return (self.configure_launch_action(), self.change_channel_action)
             return (self.change_channel_action,)
 
-    def supports_backup(self) -> bool:
-        return True
-
     def has_screenshots(self) -> bool:
         return not self.installed and self.screenshots
 
