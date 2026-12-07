@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -32,6 +33,15 @@ def command_name(value):
     if not COMMAND.fullmatch(value) or value in SHELL_WORDS:
         raise LauncherError('invalid_name')
     return value
+
+
+def launcher_script(command, ssh_command=None):
+    lines = ['#!/bin/sh']
+    if ssh_command:
+        lines.extend(('if [ -n "${SSH_CONNECTION:-}" ] && [ -n "${DISPLAY:-}" ]; then',
+                      f'    exec {shlex.join(ssh_command)} "$@"', 'fi'))
+    lines.extend((f'exec {shlex.join(command)} "$@"', ''))
+    return '\n'.join(lines)
 
 
 def collision(name, directories, exception=None):

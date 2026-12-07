@@ -15,4 +15,9 @@ def read() -> Namespace:
 
     updates_parser.add_argument('--system-snapshot', action='store_true', help='Read the system update snapshot without refreshing it')
 
+    launch_parser = sub_parsers.add_parser('run-appimage', help='Launch a managed AppImage by its installation ID')
+    launch_parser.add_argument('owner', type=int)
+    launch_parser.add_argument('install_id')
+    launch_parser.add_argument('arguments', nargs=argparse.REMAINDER)
+
     return parser.parse_args()

@@ -30,7 +30,11 @@ class AppImage(SoftwarePackage):
                                                 CustomSoftwareAction('appimage.source.configure', 'appimage.source.configure',
                                                                      resource.get_path('img/refresh.svg', ROOT_DIR),
                                                                      'configure_source', requires_root=False,
-                                                                     requires_confirmation=False))
+                                                                     requires_confirmation=False),
+                                                CustomSoftwareAction('launcher.title', 'launcher.title',
+                                                                     resource.get_path('img/appimage.svg', ROOT_DIR),
+                                                                     'configure_launch', requires_root=False,
+                                                                     requires_confirmation=False, refresh=False))
 
         return cls.__actions_local_installation
 

@@ -1,10 +1,9 @@
 """Build a short command for a particular Flatpak deployment."""
 import re
-import shlex
 import subprocess
 from dataclasses import dataclass
 
-from dylathleen.commons.command_launcher import LauncherError
+from dylathleen.commons.command_launcher import LauncherError, launcher_script
 from dylathleen.gems.flatpak.flatpak import launch_args
 
 FLATPAK = '/usr/bin/flatpak'
@@ -16,6 +15,8 @@ SSH_OPTIONS = ('--socket=x11', '--share=network', '--nosocket=wayland',
 
 @dataclass(frozen=True)
 class FlatpakTarget:
+    backend = 'flatpak'
+    bus_method = 'FlatpakLauncher'
     installation: str
     id: str
     arch: str
@@ -46,16 +47,19 @@ class FlatpakTarget:
     def ref(self):
         return f'{self.id}/{self.arch}/{self.branch}'
 
-    def script(self, ssh=False):
+    @property
+    def command_hint(self):
+        return self.id.rsplit('.', 1)[-1]
+
+    @property
+    def shared(self):
+        return self.installation == 'system'
+
+    def script(self, ssh=False, creator=None):
         args = launch_args(self)
-        normal = shlex.join((FLATPAK, *args[1:]))
-        lines = ['#!/bin/sh']
-        if ssh:
-            forwarded = shlex.join((FLATPAK, args[1], *SSH_OPTIONS, *args[2:]))
-            lines.extend(('if [ -n "${SSH_CONNECTION:-}" ] && [ -n "${DISPLAY:-}" ]; then',
-                          f'    exec {forwarded} "$@"', 'fi'))
-        lines.extend((f'exec {normal} "$@"', ''))
-        return '\n'.join(lines)
+        normal = (FLATPAK, *args[1:])
+        forwarded = (FLATPAK, args[1], *SSH_OPTIONS, *args[2:]) if ssh else None
+        return launcher_script(normal, forwarded)
 
     def system_installed(self):
         refs = subprocess.check_output((FLATPAK, 'list', '--system', '--all', '--app', '--columns=ref'),

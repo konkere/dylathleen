@@ -1,5 +1,6 @@
 import os
 import re
+from contextlib import nullcontext
 from html import escape
 from pathlib import Path
 
@@ -9,7 +10,6 @@ from dylathleen.api.abstract.view import (FormComponent, InputOption, MessageTyp
 from dylathleen.commons.command_launcher import (LauncherError, LauncherStore, SHELL_WORDS, SYSTEM_PATH,
                                                 collision, command_name)
 from dylathleen.daemon import client
-from dylathleen.gems.flatpak.launchers import FlatpakTarget
 
 RUNNER_PROCESSES = ('xfce4-appfinder', 'krunner', 'gnome-shell', 'cinnamon', 'mate-panel', 'lxqt-runner',
                     'xfce4-session', 'plasmashell', 'lxqt-session')
@@ -45,9 +45,10 @@ def desktop_path():
     return next((found[name] for name in RUNNER_PROCESSES if name in found), None)
 
 
-def suggested_name(app_id, directories):
-    base = re.sub(r'[^a-z0-9._-]', '-', app_id.rsplit('.', 1)[-1].lower()).strip('._-')[:48] or 'app'
-    for name in (base, base + '-flatpak', *(f'{base}-flatpak-{n}' for n in range(2, 100))):
+def suggested_name(hint, backend, directories):
+    base = re.sub(r'[^a-z0-9._-]', '-', hint.lower()).strip('._-')[:48] or backend
+    alternate = f'{base}-{backend}'
+    for name in (base, alternate, *(f'{alternate}-{n}' for n in range(2, 100))):
         if name not in SHELL_WORDS and not collision(name, directories):
             return name
     return base
@@ -56,12 +57,12 @@ def suggested_name(app_id, directories):
 class LauncherSettings:
     def __init__(self, i18n):
         self.i18n = i18n
-        self.title = i18n['flatpak.launcher.title']
+        self.title = i18n['launcher.title']
         self.creator = os.geteuid()
         self.stores = {'user': LauncherStore.user(), 'system': LauncherStore.system()}
 
     def label(self, key):
-        return self.i18n['flatpak.launcher.' + key]
+        return self.i18n['launcher.' + key]
 
     def confirm(self, watcher, action, components, body='', confirmation_button=True):
         return watcher.request_confirmation(self.title, body, components=components, window_cancel=True,
@@ -75,21 +76,22 @@ class LauncherSettings:
         else:
             code = str(error)
             key = code if code in ('invalid_name', 'invalid_target', 'unsafe_directory', 'changed',
-                                   'modified', 'collision') else default
+                                   'modified', 'collision', 'appimage_foreign_user') else default
         message = self.label(key)
+        if default == 'cleanup_failed' and key != default:
+            message = self.label(default) + ' ' + message
         if key in ('failed', 'denied', 'cleanup_failed') and str(error):
             message += '\n' + str(error)
         watcher.show_message(self.title, escape(message).replace('\n', '<br>'), level)
 
-    def configure(self, package, watcher):
+    def configure(self, target, watcher, save_guard=nullcontext):
         try:
-            target = FlatpakTarget.for_package(package)
-            return self._configure(target, watcher)
+            return self._configure(target, watcher, save_guard)
         except Exception as error:
             self.error(watcher, error)
             return False
 
-    def _configure(self, target, watcher):
+    def _configure(self, target, watcher, save_guard):
         options = [InputOption(self.label('new'), ('new', None, None))]
         for scope, store in self.stores.items():
             try:
@@ -123,27 +125,28 @@ class LauncherSettings:
                 if scope == 'user':
                     self.stores[scope].remove(record.name, record.revision, target.key, self.creator)
                 else:
-                    client.change_flatpak_launcher('remove', target, record.name, revision=record.revision)
+                    client.change_launcher('remove', target, record.name, revision=record.revision)
                 return True
-        return self.edit(watcher, target, scope, record)
+        return self.edit(watcher, target, scope, record, save_guard)
 
     def preview(self, path, contents):
         return [TextInputComponent(self.label('path'), str(path), read_only=True, id_='launcher_path'),
                 TextInputComponent(self.label('script'), contents, read_only=True, min_height=120, max_height=140,
                                    type_=TextInputType.MULTIPLE_LINES, id_='launcher_script', capitalize_label=False)]
 
-    def edit(self, watcher, target, scope, record):
+    def edit(self, watcher, target, scope, record, save_guard):
         inherited = path_directories(os.environ.get('PATH', os.defpath), Path.cwd())
         graphical = desktop_path()
         protected = tuple(dict.fromkeys((*SYSTEM_PATH, *(s.path for s in self.stores.values()),
                                          *inherited, *(graphical or ()))))
         previous = record.name if record else ''
-        name = TextInputComponent(self.label('name'), previous or suggested_name(target.id, protected),
+        name = TextInputComponent(self.label('name'),
+                                  previous or suggested_name(target.command_hint, target.backend, protected),
                                   min_width=175, id_='launcher_name')
         ssh_option = InputOption(self.label('ssh'), True)
         ssh = MultipleSelectComponent(None, [ssh_option], {ssh_option} if record and record.ssh else None,
                                       spaces=False, id_='launcher_ssh')
-        body = self.label('warning')
+        body = self.label('warning.' + target.backend)
         scope_field = None
         fields = [name]
         if not record:
@@ -169,16 +172,17 @@ class LauncherSettings:
                 continue
 
             forwarding = bool(ssh.values)
-            contents = target.script(forwarding)
+            contents = target.script(forwarding, self.creator)
             status = self.path_status(path, inherited, graphical)
             preview = self.preview(path, contents) + [TextComponent(status, word_wrap=True)]
             if self.confirm(watcher, 'save', preview):
                 revision = record.revision if record else ''
-                if location == 'user':
-                    self.stores[location].save(new_name, target.key, self.creator, forwarding, contents,
-                                               previous, revision, protected=protected)
-                else:
-                    client.change_flatpak_launcher('save', target, new_name, previous, revision, forwarding)
+                with save_guard():
+                    if location == 'user':
+                        self.stores[location].save(new_name, target.key, self.creator, forwarding, contents,
+                                                   previous, revision, protected=protected)
+                    else:
+                        client.change_launcher('save', target, new_name, previous, revision, forwarding)
                 return True
 
     def path_status(self, path, inherited, graphical):
@@ -189,11 +193,7 @@ class LauncherSettings:
         return '<br>'.join((self.label('terminal_path').format(terminal), self.label('desktop_path').format(desktop),
                             self.label('path_help').format(escape(path.name))))
 
-    def cleanup(self, package, watcher):
-        try:
-            target = FlatpakTarget.for_package(package)
-        except LauncherError:
-            return
+    def cleanup(self, target, watcher):
         try:
             store = self.stores['user']
             if any(record.intact for record in store.list(target.key, self.creator)):
@@ -201,8 +201,8 @@ class LauncherSettings:
         except OSError as error:
             self.error(watcher, error, 'cleanup_failed', MessageType.WARNING)
         try:
-            owner = self.creator if target.installation == 'user' else None
+            owner = None if target.shared else self.creator
             if any(record.intact for record in self.stores['system'].list(target.key, owner)):
-                client.change_flatpak_launcher('prune', target)
+                client.change_launcher('prune', target)
         except Exception as error:
             self.error(watcher, error, 'cleanup_failed', MessageType.WARNING)

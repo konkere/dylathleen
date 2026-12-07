@@ -7,6 +7,7 @@ from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.daemon import client
 from dylathleen.daemon.protocol import NAME
 from dylathleen.daemon.service import Backend
+from dylathleen.gems.appimage.launchers import AppImageTarget
 from dylathleen.gems.flatpak.launchers import FlatpakTarget
 
 
@@ -49,7 +50,7 @@ class SystemFlatpakLauncherTest(TestCase):
         api = Mock()
         api.FlatpakLauncher.side_effect = DBusException('denied', name=NAME + '.Denied')
         with patch.object(client, 'interface', return_value=api), self.assertRaises(client.AuthorizationDenied):
-            client.change_flatpak_launcher('save', self.target, 'gedit-test')
+            client.change_launcher('save', self.target, 'gedit-test')
         api.FlatpakLauncher.assert_called_once_with('save', self.target.key, 'gedit-test', '', '', False,
                                                     signature='sssssb', timeout=125)
         api.GetOperation.assert_not_called()
@@ -90,3 +91,16 @@ class SystemFlatpakLauncherTest(TestCase):
               self.assertRaisesRegex(LauncherError, 'invalid_target')):
             self.invoke('save', 'gedit-test')
         self.store.save.assert_not_called()
+
+    def test_appimage_system_wrapper_binds_caller_and_enables_only_ssh_environment(self):
+        self.authorize()
+        target = AppImageTarget('a' * 32)
+        self.backend.AppImageLauncher('save', target.key, 'demo-short', '', '', True, ':1.30',
+                                     self.success, self.failure, message=self.message)
+        contents = target.script(True, 701)
+        self.assertIn('GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb', contents)
+        self.assertNotIn('--socket', contents)
+        self.store.save.assert_called_once_with('demo-short', target.key, 701, True, contents, '', '')
+        self.backend.AppImageLauncher('prune', target.key, '', '', '', False, ':1.30',
+                                     self.success, self.failure, message=self.message)
+        self.store.prune.assert_called_once_with(target.key, 701)

@@ -14,6 +14,7 @@ from gi.repository import GLib
 from dylathleen.daemon import inventory, operations, checks, timer
 from dylathleen.daemon.protocol import ACTION, NAME, PATH, UPGRADE_TIMEOUT
 from dylathleen.commons.command_launcher import LauncherError, LauncherStore, TOKEN, command_name
+from dylathleen.gems.appimage.launchers import AppImageTarget
 from dylathleen.gems.debget.privileged import LIMIT, package
 from dylathleen.gems.flatpak.launchers import FlatpakTarget
 from dylathleen.commons.update_schedule import valid_minutes
@@ -187,9 +188,19 @@ class Backend(dbus.service.Object):
 
     @method(NAME, in_signature='sssssb', out_signature='u', **mutation)
     def FlatpakLauncher(self, action, key, name, previous, revision, ssh, sender, success, failure, message=None):
-        if len(key) > 550 or action not in ('save', 'remove', 'prune'):
+        if len(key) > 550:
+            raise ValueError('Invalid Flatpak launcher target')
+        self.change_launcher(FlatpakTarget.from_key(key), action, name, previous, revision, ssh, sender, success, failure)
+
+    @method(NAME, in_signature='sssssb', out_signature='u', **mutation)
+    def AppImageLauncher(self, action, key, name, previous, revision, ssh, sender, success, failure, message=None):
+        if len(key) != 41:
+            raise ValueError('Invalid AppImage launcher target')
+        self.change_launcher(AppImageTarget.from_key(key), action, name, previous, revision, ssh, sender, success, failure)
+
+    def change_launcher(self, target, action, name, previous, revision, ssh, sender, success, failure):
+        if action not in ('save', 'remove', 'prune'):
             raise ValueError('Invalid launcher request')
-        target = FlatpakTarget.from_key(key)
         if action == 'prune':
             if name or previous or revision or ssh:
                 raise ValueError('Unexpected launcher fields')
@@ -204,16 +215,18 @@ class Backend(dbus.service.Object):
 
         def begin():
             creator = int(self.bus.get_unix_user(sender))
+            if target.backend == 'appimage' and creator <= 0:
+                raise LauncherError('appimage_foreign_user')
             store = LauncherStore.system()
 
             def run():
                 if action == 'save':
-                    if target.installation == 'system' and not target.system_installed():
+                    if target.shared and not target.system_installed():
                         raise LauncherError('invalid_target')
-                    store.save(name, target.key, creator, bool(ssh), target.script(bool(ssh)), previous, revision)
+                    store.save(name, target.key, creator, bool(ssh), target.script(bool(ssh), creator), previous, revision)
                 elif action == 'remove':
                     store.remove(name, revision, target.key, creator)
-                elif target.installation == 'user':
+                elif not target.shared:
                     store.prune(target.key, creator)
                 elif not target.system_installed():
                     store.prune(target.key, None)

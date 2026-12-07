@@ -171,30 +171,32 @@ def concurrent_operations():
 
 def launcher_roundtrip(expect_denied):
     from dylathleen.commons.command_launcher import LauncherStore
+    from dylathleen.gems.appimage.launchers import AppImageTarget
     from dylathleen.gems.flatpak.launchers import FlatpakTarget
 
     store = LauncherStore.system()
-    target = FlatpakTarget('user', 'org.example.DylathLeenFixture', 'x86_64', 'stable')
-    name = 'dylath-test-flatpak-command'
-    try:
-        client.change_flatpak_launcher('save', target, name, ssh=True)
-    except client.AuthorizationDenied:
-        assert expect_denied and not (store.path / name).exists()
-        return
-    assert not expect_denied
-    launcher, = store.list(target.key, os.geteuid())
-    assert launcher.intact and launcher.ssh and launcher.contents == target.script(True)
-    assert (store.path / name).stat().st_uid == 0
-    renamed = name + '-renamed'
-    client.change_flatpak_launcher('save', target, renamed, name, launcher.revision)
-    assert not (store.path / name).exists()
-    launcher, = store.list(target.key, os.geteuid())
-    client.change_flatpak_launcher('remove', target, renamed, revision=launcher.revision)
-    assert not (store.path / renamed).exists()
-    client.change_flatpak_launcher('save', target, name)
-    client.change_flatpak_launcher('prune', target)
-    assert not store.list(target.key, os.geteuid())
-    print('Flatpak launcher D-Bus ownership, rename, delete and scoped cleanup verified.')
+    targets = (FlatpakTarget('user', 'org.example.DylathLeenFixture', 'x86_64', 'stable'), AppImageTarget('b' * 32))
+    for target in targets:
+        name = f'dylath-test-{target.backend}-command'
+        try:
+            client.change_launcher('save', target, name, ssh=True)
+        except client.AuthorizationDenied:
+            assert expect_denied and not (store.path / name).exists()
+            continue
+        assert not expect_denied
+        launcher, = store.list(target.key, os.geteuid())
+        assert launcher.intact and launcher.ssh and launcher.contents == target.script(True, os.geteuid())
+        assert (store.path / name).stat().st_uid == 0
+        renamed = name + '-renamed'
+        client.change_launcher('save', target, renamed, name, launcher.revision)
+        assert not (store.path / name).exists()
+        launcher, = store.list(target.key, os.geteuid())
+        client.change_launcher('remove', target, renamed, revision=launcher.revision)
+        assert not (store.path / renamed).exists()
+        client.change_launcher('save', target, name)
+        client.change_launcher('prune', target)
+        assert not store.list(target.key, os.geteuid())
+        print(f'{target.backend} launcher D-Bus ownership, rename, delete and scoped cleanup verified.')
 
 
 def main():

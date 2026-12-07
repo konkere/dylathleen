@@ -9,8 +9,9 @@ from PyQt5.QtWidgets import QApplication, QCheckBox, QComboBox, QLineEdit, QPlai
 
 from dylathleen.commons.command_launcher import LauncherStore
 from dylathleen.daemon.client import AuthorizationDenied
-from dylathleen.gems.flatpak import ROOT_DIR, controller
-from dylathleen.gems.flatpak.launcher_settings import LauncherSettings
+from dylathleen.gems.appimage.launchers import AppImageTarget
+from dylathleen.gems.flatpak import controller
+from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.gems.flatpak.launchers import FlatpakTarget
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.qt.components import to_widget
@@ -34,8 +35,7 @@ class FlatpakLauncherDialogTest(TestCase):
         self.settings = self.new_settings(self.english)
 
     def translations(self, locale):
-        directory = ROOT_DIR + '/resources/locale'
-        return I18n(*get_locale_keys(locale, directory), *get_locale_keys('en', directory))
+        return I18n(*get_locale_keys(locale), *get_locale_keys('en'))
 
     def new_settings(self, i18n):
         settings = LauncherSettings(i18n)
@@ -81,7 +81,7 @@ class FlatpakLauncherDialogTest(TestCase):
                             box = dialog.findChild(QCheckBox)
                             self.assertEqual(box.text(), settings.label('ssh'))
                             self.assertFalse(box.isChecked())
-                            self.assertEqual(body, settings.label('warning'))
+                            self.assertEqual(body, settings.label('warning.flatpak'))
                             field = dialog.findChild(QLineEdit, 'launcher_name')
                             self.assertTrue(field.text())
                             field.setText(name)
@@ -96,8 +96,8 @@ class FlatpakLauncherDialogTest(TestCase):
                         return True
 
                     watcher = Mock(request_confirmation=interact)
-                    with patch('dylathleen.gems.flatpak.launcher_settings.desktop_path', return_value=(user_bin,)):
-                        self.assertTrue(settings.configure(self.package, watcher), watcher.show_message.call_args)
+                    with patch('dylathleen.commons.launcher_settings.desktop_path', return_value=(user_bin,)):
+                        self.assertTrue(settings.configure(self.target, watcher), watcher.show_message.call_args)
                     self.assertEqual(len(seen), 2)
                     self.assertEqual((user_bin / name).read_text(), self.target.script(True))
                     watcher.show_message.assert_not_called()
@@ -117,11 +117,34 @@ class FlatpakLauncherDialogTest(TestCase):
                 self.assertEqual(components[0].value, str(self.path / 'system/gedit-test'))
             return True
         watcher = Mock(request_confirmation=interact)
-        with patch('dylathleen.daemon.client.change_flatpak_launcher', side_effect=AuthorizationDenied('denied')) as api:
-            self.assertFalse(self.settings.configure(self.package, watcher))
+        with patch('dylathleen.daemon.client.change_launcher', side_effect=AuthorizationDenied('denied')) as api:
+            self.assertFalse(self.settings.configure(self.target, watcher))
         api.assert_called_once_with('save', self.target, 'gedit-test', '', '', False)
         self.assertIn(self.settings.label('denied'), watcher.show_message.call_args.args[1])
         self.assertFalse((self.path / 'system').exists())
+
+    def test_appimage_ssh_checkbox_defaults_off_and_preview_uses_only_environment(self):
+        target = AppImageTarget('d' * 32, 'Demo Image')
+        settings = self.new_settings(self.translations('ru'))
+
+        def interact(title, body, components, **kwargs):
+            dialog = self.dialog(title, body, components, settings.i18n, QSize(640, 480), **kwargs)
+            box = dialog.findChild(QCheckBox)
+            if box:
+                self.assertFalse(box.isChecked())
+                self.assertEqual(body, settings.label('warning.appimage'))
+                box.setChecked(True)
+            else:
+                script = dialog.findChild(QPlainTextEdit).toPlainText()
+                self.assertIn('GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb', script)
+                self.assertNotIn('--socket', script)
+            dialog.close()
+            return True
+
+        watcher = Mock(request_confirmation=interact)
+        self.assertTrue(settings.configure(target, watcher), watcher.show_message.call_args)
+        saved, = settings.stores['user'].list(target.key, os.geteuid())
+        self.assertTrue(saved.ssh)
 
     def test_edit_then_delete_through_existing_command_selector(self):
         store = self.settings.stores['user']
@@ -140,11 +163,11 @@ class FlatpakLauncherDialogTest(TestCase):
                 self.assertEqual(components[1].value, self.target.script(True))
             return True
         watcher = Mock(request_confirmation=interact)
-        self.assertTrue(self.settings.configure(self.package, watcher))
+        self.assertTrue(self.settings.configure(self.target, watcher))
         self.assertFalse((store.path / 'gedit-test').exists())
         self.assertTrue((store.path / 'gedit-renamed').is_file())
         delete = True
-        self.assertTrue(self.settings.configure(self.package, watcher))
+        self.assertTrue(self.settings.configure(self.target, watcher))
         self.assertEqual(store.list(self.target.key, os.geteuid()), [])
 
     def test_existing_actions_fit_a_small_scaled_screen_with_a_long_name(self):
@@ -174,7 +197,7 @@ class FlatpakLauncherDialogTest(TestCase):
                         dialog.close()
                         return combo is not None
                     watcher = Mock(request_confirmation=interact)
-                    self.assertFalse(settings.configure(self.package, watcher))
+                    self.assertFalse(settings.configure(self.target, watcher))
                     watcher.show_message.assert_not_called()
                     self.assertEqual((store.path / name).read_text(), self.target.script(True))
         finally:

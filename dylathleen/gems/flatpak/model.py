@@ -47,7 +47,7 @@ class FlatpakApplication(SoftwarePackage):
         if action:
             return [action]
         if self.can_be_run() and self.arch and self.branch:
-            return [CustomSoftwareAction('flatpak.launcher.title', 'flatpak.launcher.title',
+            return [CustomSoftwareAction('launcher.title', 'launcher.title',
                                          self.get_type_icon_path(), 'configure_launch', requires_root=False,
                                          requires_confirmation=False, refresh=False)]
         return []

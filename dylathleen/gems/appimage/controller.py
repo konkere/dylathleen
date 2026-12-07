@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
 from html import escape
-from uuid import uuid4, uuid5, NAMESPACE_URL
+from uuid import uuid4
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Set, Type, List, Tuple, Optional, Iterable, Generator
@@ -26,6 +26,8 @@ from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, Packa
 from dylathleen.api.abstract.view import MessageType, FormComponent, TextInputComponent, PanelComponent, \
     FileChooserComponent, ViewObserver, InputOption, SingleSelectComponent, SelectViewType
 from dylathleen.api.paths import DESKTOP_ENTRIES_DIR
+from dylathleen.commons.command_launcher import LauncherError
+from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.commons.installed_files import InstalledFiles
 from dylathleen.commons.html import bold
 from dylathleen.commons.update_schedule import version_cache_seconds
@@ -38,6 +40,7 @@ from dylathleen.gems.appimage.sources import GithubReleases, HttpsSource, Source
     asset_mask, checksum, github_tag, matching_assets, write_json
 from dylathleen.gems.appimage.transport import SourceError, https_url
 from dylathleen.gems.appimage.config import AppImageConfigManager
+from dylathleen.gems.appimage.launchers import AppImageTarget
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.appimage.util import replace_desktop_entry_exec_command
 from dylathleen.gems.appimage.worker import CatalogueUpdater, SymlinksVerifier
@@ -94,13 +97,8 @@ class AppImageManager(SoftwareManager, SettingsController):
     def _root(self):
         return self.configman.installation_root(INSTALLATION_DIR)
 
-    @contextmanager
     def _installation_lock(self):
-        with installation.configuration_lock(self.configman.file_path) as journal:
-            root = self._root()
-            with replacement.installation_lock(root, DESKTOP_ENTRIES_DIR):
-                installation.recover(journal, root)
-                yield root
+        return installation.locked_root(self.configman, INSTALLATION_DIR, DESKTOP_ENTRIES_DIR)
 
     def _current_installation(self, pkg, root):
         live = Path(pkg.get_disk_cache_path())
@@ -109,7 +107,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             data_path = moved / 'data.json'
             if (live.name.startswith('.') or moved.is_symlink() or data_path.is_symlink()
                     or json.loads(data_path.read_text()).get('install_id') !=
-                    self._installation_id(live / 'data.json', pkg.install_id)):
+                    installation.installation_id(live / 'data.json', pkg.install_id)):
                 raise ValueError(f'AppImage installation changed: {live}')
             pkg.install_dir = str(moved)
             if pkg.icon_path and Path(pkg.icon_path).is_relative_to(live):
@@ -515,7 +513,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                         continue
                     pkg = AppImage(installed=True, i18n=self.i18n, **data)
                     pkg.install_dir = str(path.parent)
-                    pkg.install_id = pkg.id = self._installation_id(path, pkg.install_id)
+                    pkg.install_id = pkg.id = installation.installation_id(path, pkg.install_id)
                     pkg.icon_url = pkg.icon_path
                     pkg.updates_ignored = pkg.name in ignored or f'id:{pkg.install_id}' in ignored
                     installed.append((pkg, path, data))
@@ -608,7 +606,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                 candidate.symlink = previous.get('symlink')
                 if candidate.symlink and not os.path.lexists(candidate.symlink):
                     candidate.symlink = None
-                image = self._installed_image(live, candidate.symlink)
+                image = installation.installed_image(live, candidate.symlink)
                 with replacement.staging(root, DESKTOP_ENTRIES_DIR) as work:
                     self._prepare_image(candidate, work, image, watcher)
                     contents = self._stage_integration(work, image, desktop, candidate)
@@ -665,31 +663,6 @@ class AppImageManager(SoftwareManager, SettingsController):
             extracted, output = ProcessHandler(watcher).handle_simple(process)
         if not extracted or 'Error: Failed to register AppImage in AppImageLauncherFS' in output:
             raise SourceError(self.i18n['appimage.source.extraction_failed'])
-
-    @staticmethod
-    def _is_appimage(path):
-        try:
-            if path.is_file() and not path.is_symlink():
-                with path.open('rb') as stream:
-                    artifact.check_header(stream.read(64))
-                return True
-        except (OSError, SourceError):
-            pass
-        return False
-
-    def _installed_image(self, live, symlink):
-        if symlink:
-            link = Path(symlink)
-            target = link.resolve(strict=True)
-            if (not link.is_symlink() or target.parent != live.resolve() or not target.is_file()
-                    or (target.suffix.lower() != '.appimage' and not self._is_appimage(target))):
-                raise ValueError(f'Unexpected AppImage symlink: {link}')
-            return live / target.name
-        images = [p for p in live.iterdir() if p.suffix.lower() == '.appimage'
-                  and p.is_file() and not p.is_symlink()]
-        if len(images) != 1:
-            raise ValueError(f'Cannot identify the installed AppImage in {live}')
-        return images[0]
 
     def _stage_integration(self, work, image, desktop, candidate):
         extracted = work / 'squashfs-root'
@@ -755,6 +728,11 @@ class AppImageManager(SoftwareManager, SettingsController):
                 self._set_update_ignored(pkg, False)
             if owned_link:
                 link.unlink()
+            identifier = installation.installation_id(live / 'data.json', pkg.install_id)
+            try:
+                LauncherSettings(self.i18n).cleanup(AppImageTarget(identifier), watcher)
+            except LauncherError:
+                pass
             return TransactionResult(success=True, installed=None, removed=[pkg])
         except (OSError, SourceError, RuntimeError) as error:
             self._report_source_error(watcher, error)
@@ -934,7 +912,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         if directory and os.path.isdir(directory):
             if pkg.symlink:
                 try:
-                    return str(self._installed_image(Path(directory), pkg.symlink))
+                    return str(installation.installed_image(Path(directory), pkg.symlink))
                 except (OSError, RuntimeError, ValueError):
                     pass  # Older installations can have a stale command symlink.
             return util.find_appimage_file(directory)
@@ -951,6 +929,25 @@ class AppImageManager(SoftwareManager, SettingsController):
             self.logger.error('Could not find the installed AppImage for %s', pkg.name)
         except (OSError, ValueError) as error:
             self.logger.error('Could not launch %s: %s', pkg.name, error)
+
+    def configure_launch(self, pkg, root_password, watcher):
+        if not pkg.can_be_run():
+            return False
+        settings = LauncherSettings(self.i18n)
+        try:
+            target = AppImageTarget(installation.installation_id(Path(pkg.get_disk_data_path()), pkg.install_id),
+                                    pkg.name or 'appimage')
+        except LauncherError as error:
+            settings.error(watcher, error)
+            return False
+
+        @contextmanager
+        def verify_installed():
+            with self._installation_lock() as root:
+                target.executable(root)
+                yield
+
+        return settings.configure(target, watcher, save_guard=verify_installed)
 
     def cache_to_disk(self, pkg: SoftwarePackage, icon_bytes: Optional[bytes], only_icon: bool):
         # Installation and version replacement own the manifest and extracted icon.
@@ -984,7 +981,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             if link and (not link.is_absolute() or link.parent.resolve() != Path(SYMLINKS_DIR).resolve()):
                 raise ValueError(f'Unexpected AppImage command link: {link}')
             link_target = installation.integration_value(link, True) if link else None
-            image = self._installed_image(live, link if link_target is not None else None)
+            image = installation.installed_image(live, link if link_target is not None else None)
             desktop = Path(self._gen_desktop_entry_path(pkg))
             if os.path.lexists(desktop):
                 before = installation.integration_value(desktop, False)
@@ -1005,7 +1002,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             icon = Path(pkg.icon_path) if pkg.icon_path else None
             if icon and icon.is_relative_to(live):
                 data['icon_path'] = str(final / icon.relative_to(live))
-            data.update(install_id=self._installation_id(metadata, pkg.install_id), install_dir=str(final))
+            data.update(install_id=installation.installation_id(metadata, pkg.install_id), install_dir=str(final))
             entries.append({'name': live.name, 'metadata': data})
         return entries, changes
 
@@ -1123,15 +1120,11 @@ class AppImageManager(SoftwareManager, SettingsController):
     def _set_update_ignored(self, pkg, ignore):
         current_ignored = self._read_ignored_updates()
         specific = self._resolve_legacy_ignore(pkg.name, current_ignored)
-        key = 'id:' + self._installation_id(Path(pkg.get_disk_data_path()), pkg.install_id)
+        key = 'id:' + installation.installation_id(Path(pkg.get_disk_data_path()), pkg.install_id)
         updated = specific | {key} if ignore else specific - {key}
         if updated != current_ignored:
             self._write_ignored_updates(updated)
         pkg.updates_ignored = ignore
-
-    @staticmethod
-    def _installation_id(path, installation_id):
-        return installation_id or uuid5(NAMESPACE_URL, path.absolute().as_uri()).hex
 
     def _resolve_legacy_ignore(self, name, ignored):
         if name not in ignored:
@@ -1143,7 +1136,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             try:
                 data = json.loads(path.read_text())
                 if data.get('name') == name:
-                    specific.add('id:' + self._installation_id(path, data.get('install_id')))
+                    specific.add('id:' + installation.installation_id(path, data.get('install_id')))
             except (OSError, ValueError, TypeError, AttributeError):
                 self.logger.warning('Could not read AppImage metadata at %s', path)
         return specific

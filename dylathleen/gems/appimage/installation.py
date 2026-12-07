@@ -11,9 +11,11 @@ from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from dylathleen.gems.appimage import artifact, replacement
 from dylathleen.gems.appimage.sources import write_json
+from dylathleen.gems.appimage.transport import SourceError
 from dylathleen.gems.appimage.util import desktop_exec, desktop_string
 
 
@@ -50,6 +52,45 @@ def configuration_lock(config_path):
             raise OSError('Unsafe AppImage configuration lock')
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield path.with_suffix('.move.json')
+
+
+@contextmanager
+def locked_root(config, default_root, desktop_dir):
+    with configuration_lock(config.file_path) as journal:
+        root = config.installation_root(default_root)
+        with replacement.installation_lock(root, desktop_dir):
+            recover(journal, root)
+            yield root
+
+
+def installation_id(path, saved_id):
+    return saved_id or uuid5(NAMESPACE_URL, path.absolute().as_uri()).hex
+
+
+def _is_appimage(path):
+    try:
+        if path.is_file() and not path.is_symlink():
+            with path.open('rb') as stream:
+                artifact.check_header(stream.read(64))
+            return True
+    except (OSError, SourceError):
+        pass
+    return False
+
+
+def installed_image(live, symlink):
+    if symlink:
+        link = Path(symlink)
+        target = link.resolve(strict=True)
+        if (not link.is_symlink() or target.parent != live.resolve() or not target.is_file()
+                or (target.suffix.lower() != '.appimage' and not _is_appimage(target))):
+            raise ValueError(f'Unexpected AppImage symlink: {link}')
+        return live / target.name
+    images = [p for p in live.iterdir() if p.suffix.lower() == '.appimage'
+              and p.is_file() and not p.is_symlink()]
+    if len(images) != 1:
+        raise ValueError(f'Cannot identify the installed AppImage in {live}')
+    return images[0]
 
 
 def tree_state(root):

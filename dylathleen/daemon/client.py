@@ -125,9 +125,9 @@ def configure_timer(minutes):
     wait(api, _authorized_call(api.ConfigureTimer, minutes, signature='u', timeout=125))
 
 
-def change_flatpak_launcher(action, target, name='', previous='', revision='', ssh=False):
+def change_launcher(action, target, name='', previous='', revision='', ssh=False):
     api = interface()
-    wait(api, _authorized_call(api.FlatpakLauncher, action, target.key, name, previous, revision, ssh,
+    wait(api, _authorized_call(getattr(api, target.bus_method), action, target.key, name, previous, revision, ssh,
                                signature='sssssb', timeout=125))
 
 

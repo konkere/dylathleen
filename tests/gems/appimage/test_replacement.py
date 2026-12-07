@@ -10,7 +10,10 @@ from unittest.mock import MagicMock, Mock, patch
 from datetime import datetime, timezone
 
 from dylathleen.api.abstract.controller import UpgradeRequirement, UpgradeRequirements
+from dylathleen.commons.command_launcher import LauncherStore
 from dylathleen.gems.appimage import controller
+from dylathleen.gems.appimage import launchers
+from dylathleen.gems.appimage.launchers import AppImageTarget
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.appimage.catalogue import CatalogueEntry, CatalogueIndex, CatalogueSnapshot
 from dylathleen.gems.appimage.sources import Artifact, Release, ReleaseResult, UpdateSource
@@ -178,6 +181,71 @@ class ReplacementTest(TestCase):
         self.assertEqual(content, self.desktop.read_text())
         self.assertEqual(self.live.parent, self.manager._root())
         self.assertEqual([], list(other_target.iterdir()))
+
+    def test_short_launcher_follows_committed_move_and_only_owned_files_are_pruned(self):
+        view = self._move_settings()
+        old, = self.manager.read_installed(None).installed
+        target = AppImageTarget(old.install_id, old.name)
+        root = self.live.parent.parent
+        user = LauncherStore(root / 'short-commands', os.geteuid(), root)
+        system = LauncherStore(root / 'system-commands', os.geteuid(), root)
+        self.stack.enter_context(patch.object(LauncherStore, 'user', return_value=user))
+        self.stack.enter_context(patch.object(LauncherStore, 'system', return_value=system))
+        script = target.script(True, os.geteuid())
+        for name in ('demo-short', 'demo-modified'):
+            user.save(name, target.key, os.geteuid(), True, script, protected=())
+        owned = user.path / 'demo-short'
+        edited = user.path / 'demo-modified'
+        edited.write_text(script + '# user edit\n')
+        foreign = user.path / 'foreign'
+        foreign.write_text(script)
+        previous_inode = owned.stat().st_ino
+        self.assertEqual((True, None), view.save(self.watcher))
+        new, = self.manager.read_installed(None).installed
+        current = self.target / self.live.name / self.image.name
+        self.assertEqual(new.install_id, target.install_id)
+        self.assertEqual(target.executable(self.manager._root()), current)
+        self.assertEqual(owned.stat().st_ino, previous_inode)
+        self.assertEqual(owned.read_text(), script)
+        self.assertEqual(edited.read_text(), script + '# user edit\n')
+
+        caller = Mock(wraps=os, X_OK=os.X_OK, getuid=Mock(return_value=701), geteuid=Mock(return_value=701),
+                      execv=Mock())
+        with (patch.object(launchers, 'AppImageConfigManager', return_value=self.manager.configman),
+              patch.object(launchers, 'INSTALLATION_DIR', self.live.parent),
+              patch.object(launchers, 'DESKTOP_ENTRIES_DIR', self.desktop.parent),
+              patch.object(launchers, 'os', caller)):
+            launchers.run_appimage(701, target.install_id, ['--', 'two words'])
+        caller.execv.assert_called_once_with(current, [str(current), '--', 'two words'])
+        self.assertTrue(self.manager.uninstall(new, None, self.watcher).success)
+        self.assertFalse(owned.exists())
+        self.assertEqual(edited.read_text(), script + '# user edit\n')
+        self.assertEqual(foreign.read_text(), script)
+        with self.assertRaises(OSError):
+            target.executable(self.manager._root())
+
+    def test_short_launcher_keeps_previous_path_after_failed_move(self):
+        view = self._move_settings()
+        app, = self.manager.read_installed(None).installed
+        target = AppImageTarget(app.install_id)
+        with patch.object(self.manager.configman, 'save_config', side_effect=OSError('disk full')):
+            self.assertFalse(view.save(self.watcher)[0])
+        self.assertEqual(target.executable(self.manager._root()), self.image)
+        self.assertEqual(self.image.read_bytes(), self.original[self.image])
+
+    def test_short_launcher_resolves_updates_and_rollbacks_from_committed_image(self):
+        installed, = self.manager.read_installed(None).installed
+        target = AppImageTarget(installed.install_id)
+        self.assertFalse(self.upgrade())
+        self.assertEqual(target.executable(self.manager._root()).read_bytes(), self.original[self.image])
+        self.prepare_candidate()
+        self.assertTrue(self.upgrade())
+        self.assert_updated('2')
+        updated = target.executable(self.manager._root()).read_bytes()
+        self.assertNotEqual(updated, self.original[self.image])
+        self.assertTrue(self.downgrade())
+        self.assert_updated('1')
+        self.assertEqual(target.executable(self.manager._root()), self.image)
 
     def test_corrupt_upgrade_preserves_installation(self):
         self.assertFalse(self.upgrade())

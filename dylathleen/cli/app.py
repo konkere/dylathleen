@@ -1,4 +1,5 @@
 import os
+import sys
 
 import urllib3
 
@@ -9,6 +10,7 @@ from dylathleen.api.http import HttpClient
 from dylathleen.cli import __app_name__, cli_args
 from dylathleen.cli.controller import CLIManager
 from dylathleen.commons.internet import InternetChecker
+from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.context import generate_i18n, DEFAULT_I18N_KEY
 from dylathleen.view.core import gems
 from dylathleen.view.core.config import CoreConfigManager
@@ -17,6 +19,7 @@ from dylathleen.view.core.downloader import AdaptableFileDownloader
 from dylathleen.view.util import logs, util, resource
 from dylathleen.view.util.cache import DefaultMemoryCacheFactory
 from dylathleen.view.util.disk import DefaultDiskCacheLoaderFactory
+from dylathleen.view.util.translation import I18n, get_locale_keys
 
 
 def main():
@@ -26,6 +29,19 @@ def main():
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     args = cli_args.read()
+    if args.command == 'run-appimage':
+        from dylathleen.gems.appimage.launchers import run_appimage
+
+        try:
+            run_appimage(args.owner, args.install_id, args.arguments)
+        except LauncherError as error:
+            i18n = I18n(*get_locale_keys(), *get_locale_keys('en'))
+            print(i18n['launcher.' + error.code], file=sys.stderr)
+            sys.exit(1)
+        except (OSError, ValueError, RuntimeError) as error:
+            print(error, file=sys.stderr)
+            sys.exit(1)
+        return
     logger = logs.new_logger(__app_name__, False)
 
     app_config = CoreConfigManager().get_config()
