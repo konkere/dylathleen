@@ -326,8 +326,6 @@ class Backend(dbus.service.Object):
 
 
 def main():
-    os.environ.clear()
-    os.environ.update(HOME='/root', PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C.UTF-8')
     DBusGMainLoop(set_as_default=True)
     loop = GLib.MainLoop()
     Backend(dbus.SystemBus(), loop)

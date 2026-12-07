@@ -16,7 +16,10 @@ for command in dylathleen dylathleen-tray dylathleen-cli dylathleend; do
     case "$command" in
         dylathleen) entry='from dylathleen.app import main' ;;
         dylathleen-tray) entry='from dylathleen.app import tray as main' ;;
-        dylathleend) entry='from dylathleen.daemon.service import main' ;;
+        dylathleend) entry='import os
+os.environ.clear()
+os.environ.update(HOME="/root", PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C.UTF-8")
+from dylathleen.daemon.service import main' ;;
         dylathleen-cli) entry='from dylathleen.cli.app import main' ;;
     esac
     cat > "$stage/usr/bin/$command" <<LAUNCH
