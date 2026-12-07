@@ -169,6 +169,34 @@ def concurrent_operations():
     client.wait(api, queued)
 
 
+def launcher_roundtrip(expect_denied):
+    from dylathleen.commons.command_launcher import LauncherStore
+    from dylathleen.gems.flatpak.launchers import FlatpakTarget
+
+    store = LauncherStore.system()
+    target = FlatpakTarget('user', 'org.example.DylathLeenFixture', 'x86_64', 'stable')
+    name = 'dylath-test-flatpak-command'
+    try:
+        client.change_flatpak_launcher('save', target, name, ssh=True)
+    except client.AuthorizationDenied:
+        assert expect_denied and not (store.path / name).exists()
+        return
+    assert not expect_denied
+    launcher, = store.list(target.key, os.geteuid())
+    assert launcher.intact and launcher.ssh and launcher.contents == target.script(True)
+    assert (store.path / name).stat().st_uid == 0
+    renamed = name + '-renamed'
+    client.change_flatpak_launcher('save', target, renamed, name, launcher.revision)
+    assert not (store.path / name).exists()
+    launcher, = store.list(target.key, os.geteuid())
+    client.change_flatpak_launcher('remove', target, renamed, revision=launcher.revision)
+    assert not (store.path / renamed).exists()
+    client.change_flatpak_launcher('save', target, name)
+    client.change_flatpak_launcher('prune', target)
+    assert not store.list(target.key, os.geteuid())
+    print('Flatpak launcher D-Bus ownership, rename, delete and scoped cleanup verified.')
+
+
 def main():
     assert os.geteuid() == 0 and os.environ['DYLATHLEEN_TEST_CONTAINER'] == '1'
     base = Path(__file__).with_name('check-debget.py')
@@ -178,12 +206,14 @@ def main():
     result = subprocess.run(['runuser', '-u', 'tester', '--', sys.executable, __file__, 'debget', 'install',
                              'fixture', 'yes'], capture_output=True, text=True)
     assert result.returncode and 'Denied' in result.stderr, result.stderr
+    subprocess.run(['runuser', '-u', 'tester', '--', sys.executable, __file__, 'launcher-denied'], check=True)
     policy = Path('/etc/polkit-1/localauthority/50-local.d/dylath-test.pkla')
     policy.parent.mkdir(parents=True, exist_ok=True)
     policy.write_text('[fixture]\nIdentity=unix-user:tester\nAction=ru.konkere.dylathleen.manage\n'
                       'ResultAny=yes\nResultInactive=yes\nResultActive=yes\n')
     try:
         concurrent_operations()
+        subprocess.run(['runuser', '-u', 'tester', '--', sys.executable, __file__, 'launcher'], check=True)
         fixtures.invoke = invoke
         with TemporaryDirectory() as folder:
             fixtures.test_removal(Path(folder))
@@ -202,5 +232,7 @@ if __name__ == '__main__':
         bin_roundtrip()
     elif sys.argv[1:2] == ['upgrade-scoped']:
         upgrade_scoped(sys.argv[2:])
+    elif sys.argv[1:2] in (['launcher'], ['launcher-denied']):
+        launcher_roundtrip(sys.argv[1] == 'launcher-denied')
     else:
         main()

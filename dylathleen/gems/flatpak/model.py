@@ -44,7 +44,13 @@ class FlatpakApplication(SoftwarePackage):
 
     def get_custom_actions(self):
         action = self.pin_action()
-        return [action] if action else []
+        if action:
+            return [action]
+        if self.can_be_run() and self.arch and self.branch:
+            return [CustomSoftwareAction('flatpak.launcher.title', 'flatpak.launcher.title',
+                                         self.get_type_icon_path(), 'configure_launch', requires_root=False,
+                                         requires_confirmation=False, refresh=False)]
+        return []
 
     def is_incomplete(self):
         return self.description is None and self.icon_url

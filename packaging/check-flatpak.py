@@ -84,7 +84,20 @@ with TemporaryDirectory() as temp:
 
     publish(root, 'Gimp', '3.3.0', 3, 'beta')
     flatpak('install', '--user', '-y', 'fixture', f'app/{gimp.id}/{arch}/beta')
+    from dylathleen.commons.command_launcher import LauncherStore
+    from dylathleen.gems.flatpak.launchers import FlatpakTarget
+
+    store = LauncherStore.user()
+    stable_target, beta_target = FlatpakTarget.for_package(downgraded), FlatpakTarget('user', gimp.id, arch, 'beta')
+    for name, target in (('dylathleen-fixture-stable', stable_target), ('dylathleen-fixture-beta', beta_target),
+                         ('dylathleen-fixture-modified', stable_target)):
+        store.save(name, target.key, os.geteuid(), False, target.script())
+    with (store.path / 'dylathleen-fixture-modified').open('a') as wrapper:
+        wrapper.write('# local edit\n')
     assert manager.uninstall(downgraded, None, watcher, None).success
+    assert not (store.path / 'dylathleen-fixture-stable').exists()
+    assert (store.path / 'dylathleen-fixture-beta').is_file()
+    assert (store.path / 'dylathleen-fixture-modified').read_text().endswith('# local edit\n')
     results = manager.search(gimp.id, None)
     assert [app.branch for app in results.installed] == ['beta'], results.installed
     stable, = [app for app in results.new if app.branch == 'stable']
@@ -97,4 +110,4 @@ with TemporaryDirectory() as temp:
     deployed = result.installed[0]
     assert deployed.installed and deployed.ref == downgraded.ref and deployed.version == '3.2.8'
     assert {app.branch for app in manager.search(gimp.id, None).installed} == {'stable', 'beta'}
-    print('Installed beta remained visible while removed stable became installable in a repeated search.', flush=True)
+    print('Installed beta remained visible. Only the intact launcher for the removed stable ref was pruned.', flush=True)

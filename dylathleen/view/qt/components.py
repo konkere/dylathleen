@@ -548,6 +548,9 @@ class TextInputQt(QGroupBox):
         if model.min_height >= 0:
             self.text_input.setMinimumHeight(int(model.min_height))
 
+        if model.max_height >= 0:
+            self.text_input.setMaximumHeight(int(model.max_height))
+
         if model.tooltip:
             self.text_input.setToolTip(model.tooltip)
 
@@ -893,6 +896,9 @@ class FormQt(QGroupBox):
 
         if c.min_height >= 0:
             field.setMinimumHeight(int(c.min_height))
+
+        if c.max_height >= 0:
+            field.setMaximumHeight(int(c.max_height))
 
         if c.only_int:
             view.setValidator(QIntValidator())

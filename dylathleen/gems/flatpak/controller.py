@@ -27,6 +27,7 @@ from dylathleen.gems.flatpak.config import FlatpakConfigManager
 from dylathleen.gems.flatpak.constants import FLATHUB_API_URL
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.flatpak.inventory import application_files, deployments, inventory
+from dylathleen.gems.flatpak.launcher_settings import LauncherSettings
 from dylathleen.gems.flatpak.worker import FlatpakAsyncDataLoader
 
 DATE_FORMAT = '%Y-%m-%dT%H:%M:%S.000Z'
@@ -204,6 +205,8 @@ class FlatpakManager(SoftwareManager, SettingsController):
                                                                                  flatpak_version))
 
         if uninstalled:
+            if pkg.can_be_run():
+                LauncherSettings(self.i18n).cleanup(pkg, watcher)
             self.revert_ignored_update(pkg)
             return TransactionResult(success=True, installed=None, removed=[pkg])
 
@@ -410,6 +413,9 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
     def launch(self, pkg: FlatpakApplication):
         flatpak.run(pkg)
+
+    def configure_launch(self, pkg, root_password, watcher):
+        return pkg.can_be_run() and LauncherSettings(self.i18n).configure(pkg, watcher)
 
     def get_screenshots(self, pkg: FlatpakApplication) -> Generator[str, None, None]:
         if pkg.origin != 'flathub':
