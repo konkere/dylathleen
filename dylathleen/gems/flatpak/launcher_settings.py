@@ -90,7 +90,7 @@ class LauncherSettings:
             return False
 
     def _configure(self, target, watcher):
-        options = [InputOption(self.label('new'), (None, None, False))]
+        options = [InputOption(self.label('new'), ('new', None, None))]
         for scope, store in self.stores.items():
             try:
                 records = store.list(target.key, self.creator)
@@ -98,26 +98,26 @@ class LauncherSettings:
                 # The other scope can still be managed. Saving in this one reports its error.
                 continue
             for record in records:
-                label_scope = self.label(scope)
-                options.append(InputOption(self.label('existing').format(record.name, label_scope),
-                                           (scope, record, False)))
-                if record.intact:
-                    options.append(InputOption(self.label('remove_option').format(record.name, label_scope),
-                                               (scope, record, True)))
+                label = record.name if len(record.name) <= 23 else f'{record.name[:14]}…{record.name[-8:]}'
+                path = str(store.path / record.name)
+                for action in ('view', 'edit', 'remove') if record.intact else ('view',):
+                    options.append(InputOption(self.label(action) + ' · ' + label + ' · ' + self.label(scope),
+                                               (action, scope, record), tooltip=path))
 
-        scope, record, remove = options[0].value
+        action, scope, record = options[0].value
         if len(options) > 1:
-            selection = SingleSelectComponent(SelectViewType.COMBO, self.label('title'), options, options[0],
+            selection = SingleSelectComponent(SelectViewType.COMBO, '', options, options[0],
                                               max_width=430)
             if not self.confirm(watcher, 'continue', [FormComponent([selection], spaces=False)]):
                 return False
-            scope, record, remove = selection.get_selected()
+            action, scope, record = selection.get_selected()
         if record:
             path = self.stores[scope].path / record.name
-            if not record.intact:
-                self.confirm(watcher, 'close', self.preview(path, record.contents), self.label('modified'), False)
+            if action == 'view':
+                notice = '' if record.intact else self.label('modified')
+                self.confirm(watcher, 'close', self.preview(path, record.contents), notice, False)
                 return False
-            if remove:
+            if action == 'remove':
                 if not self.confirm(watcher, 'remove', self.preview(path, record.contents), self.label('remove_prompt')):
                     return False
                 if scope == 'user':
@@ -151,11 +151,9 @@ class LauncherSettings:
             scope_field = SingleSelectComponent(SelectViewType.COMBO, self.label('scope'), areas, areas[0])
             fields.append(scope_field)
         if record:
-            body += '<br>' + escape(str(self.stores[scope].path / previous))
+            body += '<br>' + self.label('scope') + ' · ' + ('~/.local/bin' if scope == 'user' else '/usr/local/bin')
         while True:
             form = [FormComponent(fields, spaces=False), ssh]
-            if record:
-                form += self.preview(self.stores[scope].path / previous, record.contents)[1:]
             continued = self.confirm(watcher, 'preview', form, body)
             name.observers.clear()
             if not continued:

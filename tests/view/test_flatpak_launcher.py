@@ -132,11 +132,10 @@ class FlatpakLauncherDialogTest(TestCase):
             action = kwargs['confirmation_label']
             if action == self.settings.label('continue'):
                 selection = components[0].components[0]
-                selection.value = selection.options[2 if delete else 1]
+                selection.value = selection.options[3 if delete else 2]
             elif action == self.settings.label('preview'):
                 components[0].components[0].set_value('gedit-renamed')
                 self.assertTrue(components[1].values)
-                self.assertEqual(components[2].value, self.target.script(True))
             elif action == self.settings.label('remove'):
                 self.assertEqual(components[1].value, self.target.script(True))
             return True
@@ -147,6 +146,39 @@ class FlatpakLauncherDialogTest(TestCase):
         delete = True
         self.assertTrue(self.settings.configure(self.package, watcher))
         self.assertEqual(store.list(self.target.key, os.geteuid()), [])
+
+    def test_existing_actions_fit_a_small_scaled_screen_with_a_long_name(self):
+        settings = self.new_settings(self.translations('ru'))
+        store = settings.stores['user']
+        name = 'a' * 64
+        store.save(name, self.target.key, os.geteuid(), True, self.target.script(True), protected=())
+        original_font = self.qt.font()
+        font = self.qt.font()
+        font.setPointSize(12)
+        self.qt.setFont(font)
+        try:
+            for index in (1, 2, 3):
+                with self.subTest(action=index):
+                    def interact(title, body, components, **kwargs):
+                        dialog = self.dialog(title, body, components, settings.i18n, QSize(640, 480), **kwargs)
+                        combo = dialog.findChild(QComboBox)
+                        if combo:
+                            combo.setCurrentIndex(index)
+                            self.assertEqual(combo.currentData()[2].name, name)
+                        elif index in (1, 3):
+                            self.assertEqual(dialog.findChild(QLineEdit).text(), str(store.path / name))
+                            self.assertEqual(dialog.findChild(QPlainTextEdit).toPlainText(), self.target.script(True))
+                        else:
+                            self.assertEqual(dialog.findChild(QLineEdit, 'launcher_name').text(), name)
+                            self.assertTrue(dialog.findChild(QCheckBox).isChecked())
+                        dialog.close()
+                        return combo is not None
+                    watcher = Mock(request_confirmation=interact)
+                    self.assertFalse(settings.configure(self.package, watcher))
+                    watcher.show_message.assert_not_called()
+                    self.assertEqual((store.path / name).read_text(), self.target.script(True))
+        finally:
+            self.qt.setFont(original_font)
 
     def test_availability_in_distinct_paths_and_unknown_session(self):
         directory = self.settings.stores['user'].path
