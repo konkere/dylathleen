@@ -1,3 +1,9 @@
+# Dylath-Leen 0.7.3 — 2026-12-07
+
+- Manage short launch commands for installed Flatpak and AppImage applications from their settings. Edit the suggested command name, choose `~/.local/bin` or `/usr/local/bin`, preview the script and check PATH. The commands forward arguments and work with Dylath-Leen closed.
+- Preserve the exact Flatpak installation, architecture and branch. Keep managed AppImage commands working across updates and storage moves. On uninstall, remove managed commands whose files are unchanged.
+- Optionally support SSH X11 forwarding when both `SSH_CONNECTION` and `DISPLAY` are set. Flatpak uses X11 and shares the network for that invocation. AppImage sets only the X11 toolkit environment. The option starts disabled.
+
 # Dylath-Leen 0.7.2 — 2026-12-07
 
 - Remove Timeshift integration from package operations and settings. Dylath-Leen drops obsolete backup settings when saving its configuration. System Timeshift and its snapshots remain available.

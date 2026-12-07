@@ -6,7 +6,7 @@ Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinif
 
 ## Install and run
 
-Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.2-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
+Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.3-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
 
 Refresh to list installed software, search by name, or filter the list by package manager. Select updates and review them in one summary across package managers. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
 
@@ -41,6 +41,12 @@ The normal update view uses `bin update --dry-run`. Selecting an older release l
 ## deb-get
 
 Install deb-get separately. Open **Actions → Browse the deb-get catalogue**, or enter `deb-get` in the main search box. The manager supports installation, selective and bulk upgrades, reinstall, remove and purge for deb-get applications. Use **Refresh deb-get catalogue** on a fresh installation. APT/PPA candidates are labelled as local index data. The update summary covers the selected recipes and new dependencies. For installation, reinstallation, removal and purge, review the individual APT plan. Use **Manage local deb-get recipes** or **Generate a deb-get recipe from releases** to work with local Bash recipes. [Details and manual checks](docs/deb-get.md)
+
+## Short launch commands for Flatpak and AppImage
+
+Open **Short launch commands** in the settings of an installed Flatpak or AppImage. You can edit the suggested command name, choose `~/.local/bin` or `/usr/local/bin`, preview the path and script, and check PATH for terminal and Alt+F2 use. System-wide changes require authorization. Commands forward arguments and launch as the calling user even when Dylath-Leen is closed. A system-wide AppImage command is usable by the owner of the managed installation.
+
+SSH X11 forwarding starts disabled. When enabled, it applies only when both `SSH_CONNECTION` and `DISPLAY` are set. Flatpak shares the network for that launch, which weakens its network isolation. Its permanent permissions stay unchanged. AppImage sets `GDK_BACKEND=x11` and `QT_QPA_PLATFORM=xcb`.
 
 ## Launch bin, deb-get and Snap applications
 
