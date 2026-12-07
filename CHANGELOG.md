@@ -1,9 +1,10 @@
-# Unreleased
+# Dylath-Leen 0.7.2 — 2026-12-07
 
-- Follow active Snap changes without an overall timeout, reconnect by change ID, and check for overlapping changes before submitting a refresh.
-- Let bin downloads and installations continue while data is moving. Cancel a bin transfer from the operation window, and reload installed state after the update queue finishes or stops.
-- Confirm the selected updates for all package managers together. deb-get and system bin share one operation-scoped Polkit authorization, and a package failure leaves the remaining independent updates eligible to run.
-- Removed Timeshift integration from package operations and settings. The obsolete backup settings are discarded when Dylath-Leen loads its configuration and removed from the file when it saves. The system Timeshift installation and existing snapshots are left in place.
+- Remove Timeshift integration from package operations and settings. Dylath-Leen drops obsolete backup settings when saving its configuration. System Timeshift and its snapshots remain available.
+- Confirm selected updates across package managers in one summary. deb-get and system bin share one Polkit authorization for the selected targets. Independent updates can continue after an individual package fails.
+- Allow bin downloads and installations to continue while they make progress. Stop stalled transfers after 180 seconds without I/O. Cancel a transfer from the operation window and refresh installed state when the update queue finishes or stops.
+- Follow active Snap updates until snapd reports the outcome and reconnect by change ID if snapd becomes unavailable. Use **Observe pending Snap changes** to resume observation. Dylath-Leen checks for overlapping changes before submitting a refresh.
+- Fit the update summary to wrapped text and the available screen area. Keep long explanations readable and provide scrolling when the list or screen size requires it.
 
 # Dylath-Leen 0.7.1 — 2026-12-02
 

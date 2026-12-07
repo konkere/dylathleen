@@ -6,9 +6,9 @@ Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinif
 
 ## Install and run
 
-Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.1-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
+Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.2-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
 
-Refresh to list installed software, search by name, or filter the list by package manager. Select updates and review the confirmation before applying them. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
+Refresh to list installed software, search by name, or filter the list by package manager. Select updates and review them in one summary across package managers. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
 
 ## AppImage
 
@@ -24,7 +24,7 @@ In **Settings → AppImage**, change the directory for managed installations. Dy
 
 ## System service
 
-The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. Set the interval for periodic package checks in **Settings → General**. The default is 60 minutes and zero turns periodic checks off. The tray checks user managers and reads the system snapshot. The service checks system bin and deb-get on its own timer. System changes require Polkit authorization, and deb-get package transactions show the APT plan for confirmation. [Timer, credentials, system directories and security review](docs/system-service.md)
+The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. Set the interval for periodic package checks in **Settings → General**. The default is 60 minutes and zero turns periodic checks off. The tray checks user managers and reads the system snapshot. The service checks system bin and deb-get on its own timer. Selected deb-get and system bin updates share one Polkit authorization. [Timer, credentials, system directories and security review](docs/system-service.md)
 
 For SSH with X11 forwarding, connect with `ssh -X -t host` and run `dylathleen` in the foreground. If no graphical Polkit agent is available, look for the password prompt in the SSH terminal. [SSH authorization](docs/system-service.md#authorization-over-ssh)
 
@@ -40,7 +40,7 @@ The normal update view uses `bin update --dry-run`. Selecting an older release l
 
 ## deb-get
 
-Install deb-get separately. Open **Actions → Browse the deb-get catalogue**, or enter `deb-get` in the main search box. The manager supports installation, selective and bulk upgrades, reinstall, remove and purge for deb-get applications. Use **Refresh deb-get catalogue** on a fresh installation. APT/PPA candidates are labelled as local index data, and package transactions present a plan for confirmation. Use **Manage local deb-get recipes** or **Generate a deb-get recipe from releases** to work with local Bash recipes. [Details and manual checks](docs/deb-get.md)
+Install deb-get separately. Open **Actions → Browse the deb-get catalogue**, or enter `deb-get` in the main search box. The manager supports installation, selective and bulk upgrades, reinstall, remove and purge for deb-get applications. Use **Refresh deb-get catalogue** on a fresh installation. APT/PPA candidates are labelled as local index data. The update summary covers the selected recipes and new dependencies. For installation, reinstallation, removal and purge, review the individual APT plan. Use **Manage local deb-get recipes** or **Generate a deb-get recipe from releases** to work with local Bash recipes. [Details and manual checks](docs/deb-get.md)
 
 ## Launch bin, deb-get and Snap applications
 
@@ -55,6 +55,8 @@ The **?** window for installed deb-get applications shows the paths from dpkg, d
 ## Snap updates
 
 Use the green update toggles to select Snap packages for an update, or choose **Update** in a row to update one package. Dylath-Leen respects **Ignore updates** and follows each installed snap's tracking channel. The main window and tray share update results from snapd, including new revisions with the same version. The window shows progress and refreshes the installed revision when snapd finishes.
+
+If snapd becomes unavailable during an update, Dylath-Leen reconnects to the same change. **Cancel** stops observation. To resume monitoring a pending change, choose **Actions → Observe pending Snap changes**.
 
 **Choose a channel during installation** controls the choice offered when installing a snap. Use **Change channel** in the row menu to change the tracking channel of an installed snap.
 
