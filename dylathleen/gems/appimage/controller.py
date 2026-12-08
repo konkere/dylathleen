@@ -26,7 +26,7 @@ from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, Packa
 from dylathleen.api.abstract.view import MessageType, FormComponent, TextInputComponent, PanelComponent, \
     FileChooserComponent, ViewObserver, InputOption, SingleSelectComponent, SelectViewType
 from dylathleen.api.paths import DESKTOP_ENTRIES_DIR
-from dylathleen.api.progress import Outcome, Phase, Progress
+from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.commons.installed_files import InstalledFiles
@@ -633,7 +633,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                     if watcher.should_stop():
                         return False
                     contents[metadata] = data
-                    watcher.report_progress(Progress(Phase.APPLYING, pkg.name))
+                    watcher.report_progress(Progress(Phase.APPLYING, pkg.name, stop_mode=StopMode.AFTER_CURRENT))
                     replacement.publish(work, image, desktop, contents)
                 pkg.__dict__.update(vars(candidate))
                 watcher.print(self.i18n['appimage.operation.completed'])
@@ -730,7 +730,7 @@ class AppImageManager(SoftwareManager, SettingsController):
 
     def _uninstall(self, pkg, watcher, root) -> TransactionResult:
         try:
-            watcher.report_progress(Progress(Phase.APPLYING, pkg.name))
+            watcher.report_progress(Progress(Phase.APPLYING, pkg.name, stop_mode=StopMode.AFTER_CURRENT))
             live = self._current_installation(pkg, root)
             desktop = Path(self._gen_desktop_entry_path(pkg))
             link = Path(pkg.symlink) if pkg.symlink else None
@@ -851,7 +851,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                         metadata.write_text(json.dumps(pkg.get_data_to_cache()))
                         if watcher.should_stop():
                             raise artifact.Cancelled(self.i18n['cancel'].capitalize())
-                        watcher.report_progress(Progress(Phase.APPLYING, pkg.name))
+                        watcher.report_progress(Progress(Phase.APPLYING, pkg.name, stop_mode=StopMode.AFTER_CURRENT))
                         current_ignored = self._read_ignored_updates()
                         specific = self._resolve_legacy_ignore(pkg.name, current_ignored)
                         if specific != current_ignored:

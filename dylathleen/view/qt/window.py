@@ -20,6 +20,7 @@ from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
 from dylathleen.api.paths import LOGS_DIR
+from dylathleen.api.progress import StopMode
 from dylathleen.commons.html import bold
 from dylathleen.context import set_theme
 from dylathleen.stylesheet import read_all_themes_metadata, ThemeMetadata
@@ -424,6 +425,8 @@ class ManageWindow(QWidget):
         self.bt_cancel_action.clicked.connect(self._cancel_package_action)
         self._cancellable_action: Optional[AsyncAction] = None
         self._progress_run = None
+        self._progress_sequence = 0
+        self._cancel_label_key = 'cancel'
         self.layout.addWidget(self.operation_progress)
 
         self.filter_only_apps = True
@@ -477,8 +480,14 @@ class ManageWindow(QWidget):
         self.custom_actions = [a for a in self.manager.gen_custom_actions()]
 
     def _update_process_progress(self, event):
-        if event.run is self._progress_run and self._progress_run is not None:
-            self.operation_progress.render(event.current, event.queue)
+        if event.run is not self._progress_run or self._progress_run is None or event.sequence <= self._progress_sequence:
+            return
+        self._progress_sequence = event.sequence
+        self.operation_progress.render(event.current, event.queue)
+        if self._cancellable_action and self.bt_cancel_action.isEnabled():
+            labels = {StopMode.AFTER_CURRENT: 'operation.stop_after_current', StopMode.OBSERVATION: 'operation.stop_observing'}
+            label = labels.get(event.current.stop_mode, self._cancel_label_key)
+            self.bt_cancel_action.setText(self.i18n[label].capitalize())
 
     def _change_status(self, status: str = None):
         if status:
@@ -1200,6 +1209,7 @@ class ManageWindow(QWidget):
 
     def _begin_action(self, action_label: str, action_id: int = None, worker=None, package=None):
         self._progress_run = object()
+        self._progress_sequence = 0
         label = package.model.name if package else ''
         if worker is not None:
             worker.prepare_progress(self._progress_run, label)
@@ -1221,14 +1231,15 @@ class ManageWindow(QWidget):
 
     def _enable_cancel_action(self, action: AsyncAction, label_key='cancel'):
         self._cancellable_action = action
+        self._cancel_label_key = label_key
         self.bt_cancel_action.setText(self.i18n[label_key].capitalize())
         self.bt_cancel_action.setEnabled(True)
         self.bt_cancel_action.show()
 
     def _cancel_package_action(self):
-        if self._cancellable_action:
+        if self._cancellable_action and self.bt_cancel_action.isEnabled():
             self._cancellable_action.requestInterruption()
-            self.bt_cancel_action.setText(self.i18n['operation.cancelling'])
+            self.bt_cancel_action.setText(self.i18n['operation.stop_requested'])
             self.bt_cancel_action.setEnabled(False)
 
     def _finish_action(self, action_id: int = None):
@@ -1259,7 +1270,7 @@ class ManageWindow(QWidget):
 
         self.thread_downgrade.pkg = pkg
         self.thread_downgrade.root_pwd = pwd
-        if pkg.model.gem_name in ('snap', 'appimage'):
+        if pkg.model.gem_name in ('snap', 'appimage', 'flatpak'):
             label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
             self._enable_cancel_action(self.thread_downgrade, label_key)
         self.thread_downgrade.start()
@@ -1405,7 +1416,7 @@ class ManageWindow(QWidget):
 
         self.thread_install.pkg = pkg
         self.thread_install.root_pwd = pwd
-        if pkg.model.gem_name in ('snap', 'appimage'):
+        if pkg.model.gem_name in ('snap', 'appimage', 'flatpak'):
             label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
             self._enable_cancel_action(self.thread_install, label_key)
         self.thread_install.start()

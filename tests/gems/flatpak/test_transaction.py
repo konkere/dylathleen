@@ -25,7 +25,28 @@ class FlatpakTransactionTest(TestCase):
     def test_system_and_ambiguous_names_stay_with_existing_cli_authentication(self):
         watcher = Mock()
         with patch.dict('os.environ', {'SSH_CONNECTION': 'fixture', 'DISPLAY': 'localhost:10.0'}):
-            self.assertIsNone(transaction.run_user('system', 'install', ('app/org.example.Fixture/x86_64/stable',),
-                                                   watcher, origin='test'))
+            for scope in ('user', 'system'):
+                self.assertIsNone(transaction.run_user(scope, 'install', ('app/org.example.Fixture/x86_64/stable',),
+                                                       watcher, origin='test'))
         self.assertIsNone(transaction.run_user('user', 'install', ('org.example.Fixture',), watcher, origin='test'))
         watcher.should_stop.assert_not_called()
+
+    def test_global_update_keeps_native_command_and_counts_verified_scopes(self):
+        from dylathleen.api.progress import Outcome
+        from dylathleen.gems.flatpak.controller import FlatpakManager
+        from dylathleen.gems.flatpak.model import FlatpakApplication
+
+        manager = FlatpakManager(Mock())
+        package = FlatpakApplication(id='org.example.Fixture', name='Fixture', installation='user', origin='test',
+                                     ref='app/org.example.Fixture/x86_64/stable', commit='a', target_commit='b')
+        watcher = Mock(should_stop=lambda: False)
+        with (patch.object(manager, '_installed_updates', return_value={'user': [package]}),
+              patch('dylathleen.gems.flatpak.controller.flatpak.get_version', return_value=(1, 12, 7)),
+              patch('dylathleen.gems.flatpak.controller.flatpak.full_update') as full,
+              patch.object(transaction, 'run_cli', return_value=(True, '')) as run,
+              patch('dylathleen.gems.flatpak.controller.inventory', return_value=[
+                  {'ref': package.ref, 'origin': 'test', 'commit': 'b'}])):
+            self.assertTrue(manager.full_update(None, watcher))
+        full.assert_called_once_with((1, 12, 7))
+        run.assert_called_once_with(full.return_value, watcher)
+        watcher.finish_items.assert_called_once_with((package,), Outcome.SUCCESS)

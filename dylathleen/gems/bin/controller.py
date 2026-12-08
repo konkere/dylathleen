@@ -19,7 +19,7 @@ from dylathleen.api.abstract.view import FormComponent, InputOption, MessageType
 from dylathleen.daemon import client as backend
 from dylathleen.api.paths import CONFIG_DIR, CACHE_DIR
 from dylathleen.api.user import is_root
-from dylathleen.api.progress import Outcome, Phase, Progress
+from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.bin.client import BinCommand, BinRegistry, Cancelled, ChoiceRequired
@@ -317,7 +317,7 @@ class BinManager(SoftwareManager, SettingsController):
         with self.lock:
             if watcher.should_stop():
                 raise Cancelled()
-            watcher.report_progress(Progress(Phase.APPLYING))
+            watcher.report_progress(Progress(Phase.APPLYING, stop_mode=StopMode.AFTER_CURRENT))
             if scope == 'system':
                 self.system_entries = self._system_call(save, watcher=watcher, password=password)['bins']
             else:

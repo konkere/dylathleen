@@ -1,3 +1,5 @@
+from html import escape
+
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -73,7 +75,7 @@ class OperationProgressPanel(QWidget):
             label.append(self.i18n['progress.speed'].format(size=get_human_size_str(progress.bytes_per_second)))
         caption = ' · '.join(filter(None, label))
         self.current_label.setText(caption)
-        self.current_label.setToolTip(caption)
+        self.current_label.setToolTip(f'<qt>{escape(caption)}</qt>')
         current_bar = self.current if bulk else self.overall
         current_bar.setAccessibleName(caption)
         if fraction is None:

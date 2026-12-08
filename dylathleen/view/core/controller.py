@@ -265,7 +265,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                 if not packages:
                     continue
                 requirements.attempted_types.update(map(type, packages))
-                handler.begin_items(packages)
+                handler.report_progress(Progress(Phase.PREPARING, ', '.join(pkg.name for pkg in packages)))
                 try:
                     updated = bool(man.upgrade(man_reqs, root_password, handler))
                 except OperationOutcomeUnknown:

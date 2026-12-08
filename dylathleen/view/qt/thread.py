@@ -69,13 +69,15 @@ class AsyncAction(QThread, ProcessWatcher):
         self._progress_label = label
         self._current_progress = Progress(Phase.PREPARING, label=label)
         self._operation_queue = None
-        self._last_progress_event = None
+        self._last_progress = None
+        self._progress_sequence = 0
 
     def _emit_progress(self):
-        event = ProgressEvent(self._progress_run, self._current_progress, self.queue_progress())
-        if self._progress_run is not None and event != self._last_progress_event:
-            self._last_progress_event = event
-            self.signal_operation_progress.emit(event)
+        state = self._current_progress, self.queue_progress()
+        if self._progress_run is not None and state != self._last_progress:
+            self._last_progress = state
+            self._progress_sequence += 1
+            self.signal_operation_progress.emit(ProgressEvent(self._progress_run, *state, self._progress_sequence))
 
     def report_progress(self, progress):
         self._current_progress = replace(progress, label=progress.label or self._progress_label)

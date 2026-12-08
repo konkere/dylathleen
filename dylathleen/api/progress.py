@@ -18,6 +18,11 @@ class Phase(str, Enum):
     ROLLING_BACK = 'rolling_back'
 
 
+class StopMode(str, Enum):
+    AFTER_CURRENT = 'after_current'
+    OBSERVATION = 'observation'
+
+
 class Outcome(str, Enum):
     SUCCESS = 'success'
     FAILED = 'failed'
@@ -36,6 +41,7 @@ class Progress:
     bytes_total: int | None = None
     bytes_per_second: float | None = None
     estimated_total: bool = False
+    stop_mode: StopMode | None = None
 
     @property
     def fraction(self) -> float | None:
@@ -70,6 +76,7 @@ class ProgressEvent:
     run: object
     current: Progress
     queue: QueueProgress | None
+    sequence: int
 
 
 def package_key(package):

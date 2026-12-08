@@ -5,7 +5,7 @@ import time
 import traceback
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
 from typing import List, Set, Type, Optional, Tuple, Generator
@@ -19,7 +19,7 @@ from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage, PackageHistory, PackageUpdate, PackageStatus
 from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent, MessageType
 from dylathleen.api.exception import OperationOutcomeUnknown
-from dylathleen.api.progress import Outcome, Phase, Progress
+from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.config import save_yaml_atomically
 from dylathleen.commons.app_launch import ApplicationLauncher, LaunchState
@@ -344,7 +344,7 @@ class SnapManager(SoftwareManager, SettingsController):
                 if not disconnected:
                     message = self.i18n['snap.update.reconnecting'].format(change_id)
                     watcher.print(message)
-                    watcher.report_progress(Progress(Phase.WAITING, label, message))
+                    watcher.report_progress(Progress(Phase.WAITING, label, message, stop_mode=StopMode.OBSERVATION))
                     disconnected = True
                     sample = None
                 time.sleep(RECONNECT_INTERVAL)
@@ -379,7 +379,7 @@ class SnapManager(SoftwareManager, SettingsController):
             if progress.detail and progress.detail != last_stage:
                 last_stage = progress.detail
                 watcher.print(progress.detail)
-            watcher.report_progress(progress)
+            watcher.report_progress(replace(progress, stop_mode=StopMode.OBSERVATION))
             time.sleep(CHANGE_POLL_INTERVAL)
 
         watcher.finish_active_items(Outcome.UNKNOWN)

@@ -7,8 +7,9 @@ import socket
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 
-from dylathleen.api.progress import Phase, Progress
+from dylathleen.api.progress import Phase, Progress, StopMode
 from dylathleen.commons.polkit import tty_agent
 from dylathleen.daemon.inventory import load
 from dylathleen.daemon.protocol import NAME, PATH, UPGRADE_TIMEOUT
@@ -183,7 +184,13 @@ def change_bin(request, artifact):
 
 def debget(request, token, watcher, confirm):
     from dylathleen.gems.debget import client
-    report_progress = getattr(watcher, 'report_progress', lambda event: None)
+    def report_progress(event):
+        if request['operation'] == 'native':
+            event = replace(event, stop_mode=StopMode.AFTER_CURRENT)
+        publish = getattr(watcher, 'report_progress', None)
+        if publish is not None:
+            publish(event)
+
     if request['operation'] == 'native':
         report_progress(Progress(Phase.AUTHORIZING))
     if request.get('action') == 'upgrade-selected':

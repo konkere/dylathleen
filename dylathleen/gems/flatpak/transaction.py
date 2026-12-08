@@ -1,10 +1,11 @@
 """Use libflatpak for exact user deployments and retain the CLI for interactive paths."""
 import logging
+import os
 import re
 from threading import Event, Thread
 from time import monotonic
 
-from dylathleen.api.progress import Phase, Progress
+from dylathleen.api.progress import Phase, Progress, StopMode
 from dylathleen.commons.system import ProcessHandler
 
 _ESCAPE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
@@ -16,7 +17,7 @@ _EXACT_REF = re.compile(r'(app|runtime)/[^/]+/[^/]+/[^/]+\Z')
 
 
 def run_cli(process, watcher, phase=Phase.APPLYING):
-    watcher.report_progress(Progress(phase))
+    watcher.report_progress(Progress(phase, stop_mode=StopMode.AFTER_CURRENT))
 
     caption = ''
 
@@ -35,14 +36,16 @@ def run_cli(process, watcher, phase=Phase.APPLYING):
         speed = _CLI_SPEED.match(match['tail'] or '')
         rate = round(float(speed[1].replace(',', '.')) * 1000 ** _SPEED_UNITS[speed[2]]) if speed else None
         watcher.report_progress(Progress(phase, detail=match['detail'].strip(), percent=int(match['percent']),
-                                         bytes_per_second=rate))
+                                         bytes_per_second=rate, stop_mode=StopMode.AFTER_CURRENT))
         return True
 
     return ProcessHandler(watcher).handle_simple(process, output_filter=classify)
 
 
 def run_user(scope, verb, refs, watcher, *, origin=None, commit=None, names=None):
-    if scope != 'user' or not refs or not all(_EXACT_REF.fullmatch(ref or '') for ref in refs):
+    if scope != 'user' or (os.environ.get('SSH_CONNECTION') and os.environ.get('DISPLAY')):
+        return None
+    if not refs or not all(_EXACT_REF.fullmatch(ref or '') for ref in refs):
         return None
     if verb == 'install' and not origin:
         return None

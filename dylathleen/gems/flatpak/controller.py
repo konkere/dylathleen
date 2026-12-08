@@ -624,8 +624,44 @@ class FlatpakManager(SoftwareManager, SettingsController):
         from dylathleen.gems.flatpak.cleanup import clean_unused
         return clean_unused(self.i18n, watcher)
 
+    def _installed_updates(self):
+        import gi
+        gi.require_version('Flatpak', '1.0')
+        from gi.repository import Flatpak, GLib
+
+        groups = {}
+        for scope, constructor in (('user', Flatpak.Installation.new_user), ('system', Flatpak.Installation.new_system)):
+            try:
+                installation = constructor(None)
+                refs = installation.list_installed_refs_for_update(None)
+            except GLib.Error as error:
+                self.logger.info('Could not resolve the complete Flatpak update list (%s): %s', scope, error)
+                return {}
+            packages = []
+            for ref in refs:
+                full_ref = ref.format_ref()
+                packages.append(FlatpakApplication(id=ref.get_name(), name=ref.get_appdata_name() or ref.get_name(),
+                                                  ref=full_ref, installation=scope, origin=ref.get_origin(),
+                                                  commit=ref.get_commit(), target_commit=ref.get_latest_commit()))
+            if packages:
+                groups[scope] = packages
+        return groups
+
     def full_update(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        return transaction.run_cli(flatpak.full_update(flatpak.get_version()), watcher)[0]
+        watcher.report_progress(Progress(Phase.PREPARING))
+        groups = self._installed_updates()
+        if watcher.should_stop():
+            return False
+        if groups:
+            watcher.set_operation_queue(pkg for packages in groups.values() for pkg in packages)
+            watcher.begin_items(pkg for packages in groups.values() for pkg in packages)
+        # Keep the global command's dependency and unused-runtime handling,
+        # including the system Flatpak helper and its existing authorization.
+        success, _ = transaction.run_cli(flatpak.full_update(flatpak.get_version()), watcher)
+        combined = success
+        for scope, packages in groups.items():
+            combined = self._upgrade_outcomes(scope, packages, success, watcher) and combined
+        return combined
 
     @property
     def action_full_update(self) -> CustomSoftwareAction:
@@ -637,6 +673,6 @@ class FlatpakManager(SoftwareManager, SettingsController):
                                                             requires_internet=True,
                                                             icon_path=get_icon_path(),
                                                             manager_method='full_update',
-                                                            requires_root=False)
+                                                            requires_root=False, cancellable=True)
 
         return self._action_full_update

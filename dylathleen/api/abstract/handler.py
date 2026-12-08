@@ -73,13 +73,6 @@ class ProcessWatcher:
         :return:
         """
 
-    def change_progress(self, val: int):
-        """
-        Changes the process progress. In the current GUI implementation, the progress is displayed as a bottom bar.
-        :param val: a val between 0 and 100
-        :return:
-        """
-
     def report_progress(self, progress):
         """Report a measurement or an indeterminate phase of the current operation."""
 
@@ -94,9 +87,6 @@ class ProcessWatcher:
 
     def finish_active_items(self, outcome):
         """Report the outcome for the current subset without touching the rest of the queue."""
-
-    def enable_progress_controll(self):
-        """Allow the current operation to report measured progress."""
 
     def should_stop(self) -> bool:
         """
