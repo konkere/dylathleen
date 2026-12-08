@@ -52,6 +52,7 @@ with TemporaryDirectory() as temp:
     publish(root, 'Plexamp', '4.13.2', 2)
     # Import after isolating paths: never inspect the host's real installations.
     os.environ['FLATPAK_SYSTEM_DIR'] = temp + '/system'
+    from dylathleen.api.progress import Outcome, Phase
     from dylathleen.gems.flatpak.controller import FlatpakManager
     context = Mock()
     context.logger = logging.getLogger(__name__)
@@ -72,6 +73,11 @@ with TemporaryDirectory() as temp:
     before_confirmation = manager.read_installed(None, internet_available=False).installed
     assert {pkg.id: pkg.commit for pkg in before_confirmation} == {key: pkg.commit for key, pkg in models.items()}
     assert manager.upgrade(plan, None, watcher)
+    for pkg in (gimp, plex):
+        watcher.finish_items.assert_any_call((pkg,), Outcome.SUCCESS)
+    assert any(call.args[0].phase is Phase.APPLYING and call.args[0].label == gimp.name
+               and call.args[0].bytes_done is not None for call in watcher.report_progress.call_args_list)
+    assert not any(call.args[0].startswith('flatpak update') for call in watcher.print.call_args_list)
     refreshed = manager.read_installed(None, internet_available=True).installed
     assert not any(pkg.update for pkg in refreshed)
     updated = next(pkg for pkg in refreshed if pkg.id == gimp.id)

@@ -17,12 +17,13 @@ from dylathleen.api.abstract.model import PackageHistory, PackageUpdate, Softwar
     PackageStatus, CustomSoftwareAction
 from dylathleen.api.abstract.view import MessageType, FormComponent, SingleSelectComponent, InputOption, SelectViewType, \
     PanelComponent, ViewComponentAlignment
+from dylathleen.api.progress import Outcome, Phase, Progress
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.commons.html import strip_html, bold
 from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.commons.system import ProcessHandler
-from dylathleen.gems.flatpak import flatpak, CONFIG_FILE, UPDATES_IGNORED_FILE, FLATPAK_CONFIG_DIR, \
+from dylathleen.gems.flatpak import flatpak, transaction, CONFIG_FILE, UPDATES_IGNORED_FILE, FLATPAK_CONFIG_DIR, \
     EXPORTS_PATH, \
     get_icon_path, VERSION_1_5, VERSION_1_12
 from dylathleen.gems.flatpak.config import FlatpakConfigManager
@@ -134,8 +135,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
         if not self._make_exports_dir(watcher):
             return False
 
-        watcher.change_progress(10)
-        watcher.change_substatus(self.i18n['flatpak.downgrade.commits'])
+        watcher.report_progress(Progress(Phase.PREPARING, pkg.name, self.i18n['flatpak.downgrade.commits']))
 
         history = self.get_history(pkg, full_commit_str=True)
 
@@ -146,15 +146,13 @@ class FlatpakManager(SoftwareManager, SettingsController):
             return False
 
         commit = history.history[history.pkg_status_idx + 1]['commit']
-        watcher.change_substatus(self.i18n['flatpak.downgrade.reverting'])
-        watcher.change_progress(50)
-        success, _ = ProcessHandler(watcher).handle_simple(flatpak.downgrade(app_ref=pkg.ref,
-                                                                             commit=commit,
-                                                                             installation=pkg.installation,
-                                                                             root_password=root_password,
-                                                                             version=flatpak.get_version()))
-        watcher.change_progress(100)
-        return success
+        result = transaction.run_user(pkg.installation, 'update', (pkg.ref,), watcher,
+                                      commit=commit, names={pkg.ref: pkg.name})
+        if result is None:
+            result, _ = transaction.run_cli(flatpak.downgrade(app_ref=pkg.ref, commit=commit, installation=pkg.installation,
+                                                            root_password=root_password, version=flatpak.get_version()),
+                                            watcher, Phase.ROLLING_BACK)
+        return result
 
     def clean_cache_for(self, pkg: FlatpakApplication):
         super(FlatpakManager, self).clean_cache_for(pkg)
@@ -173,29 +171,58 @@ class FlatpakManager(SoftwareManager, SettingsController):
             groups.setdefault((pkg.installation, origin), []).append(pkg)
 
         success = True
-        handler = ProcessHandler(watcher)
         for (installation, origin), packages in groups.items():
             if watcher.should_stop():
                 return False
-            label = ', '.join(pkg.name for pkg in packages)
-            watcher.change_status(f"{self.i18n['manage_window.status.upgrading']} {label}")
+            watcher.begin_items(packages)
             refs = tuple(dict.fromkeys(pkg.base_ref if pkg.partial and flatpak_version < VERSION_1_5 else pkg.ref
                                        for pkg in packages))
+            updated = False
             try:
-                if origin is None:
-                    process = flatpak.update(refs, installation, flatpak_version, related=True, deps=True)
-                else:
-                    process = flatpak.install_refs(refs, origin, installation, flatpak_version)
-                updated, _ = handler.handle_simple(process)
-                if not updated:
-                    self.logger.warning("Could not upgrade Flatpak refs %s (%s)", refs, installation)
-                    success = False
-            except (OSError, subprocess.SubprocessError):
+                verb = 'update' if origin is None else 'install'
+                updated = transaction.run_user(installation, verb, refs, watcher, origin=origin,
+                                               names={pkg.ref: pkg.name for pkg in packages})
+                if updated is None:
+                    if origin is None:
+                        process = flatpak.update(refs, installation, flatpak_version, related=True, deps=True)
+                    else:
+                        process = flatpak.install_refs(refs, origin, installation, flatpak_version)
+                    updated, _ = transaction.run_cli(process, watcher)
+            except (OSError, subprocess.SubprocessError) as error:
                 self.logger.exception("Could not upgrade Flatpak refs %s (%s)", refs, installation)
-                success = False
-            finally:
-                watcher.change_substatus('')
+                watcher.print(str(error))
+            if not updated:
+                self.logger.warning("Could not upgrade Flatpak refs %s (%s)", refs, installation)
+            watcher.report_progress(Progress(Phase.FINALIZING))
+            success = self._upgrade_outcomes(installation, packages, updated, watcher) and success
         return success
+
+    def _upgrade_outcomes(self, scope, packages, success, watcher):
+        try:
+            actual = {(row['ref'], row['origin']): row['commit'] for row in inventory(scope, False)}
+        except (OSError, subprocess.SubprocessError):
+            self.logger.exception("Could not verify the Flatpak deployment (%s)", scope)
+            actual = {}
+        complete = success
+        for pkg in packages:
+            current = actual.get((pkg.ref, pkg.origin))
+            target = getattr(pkg, 'target_commit', None)
+            installed = getattr(pkg, 'commit', None)
+            if current and current != installed and (current == target or success):
+                outcome = Outcome.SUCCESS
+            elif current and current == installed and success:
+                outcome = Outcome.SKIPPED
+                watcher.print(self.i18n['flatpak.progress.unchanged'].format(pkg.name))
+            elif watcher.should_stop():
+                outcome = Outcome.CANCELLED
+            elif not success and len(packages) == 1:
+                outcome = Outcome.FAILED
+            else:
+                outcome = Outcome.UNKNOWN
+                watcher.print(self.i18n['flatpak.progress.unverified'].format(pkg.name))
+                complete = False
+            watcher.finish_items((pkg,), outcome)
+        return complete
 
     def uninstall(self, pkg: FlatpakApplication, root_password: Optional[str], watcher: ProcessWatcher, disk_loader: DiskCacheLoader) -> TransactionResult:
 
@@ -203,8 +230,9 @@ class FlatpakManager(SoftwareManager, SettingsController):
             return TransactionResult.fail()
 
         flatpak_version = flatpak.get_version()
-        uninstalled, _ = ProcessHandler(watcher).handle_simple(flatpak.uninstall(pkg.ref, pkg.installation,
-                                                                                 flatpak_version))
+        uninstalled = transaction.run_user(pkg.installation, 'uninstall', (pkg.ref,), watcher, names={pkg.ref: pkg.name})
+        if uninstalled is None:
+            uninstalled, _ = transaction.run_cli(flatpak.uninstall(pkg.ref, pkg.installation, flatpak_version), watcher)
 
         if uninstalled:
             if pkg.can_be_run():
@@ -344,7 +372,11 @@ class FlatpakManager(SoftwareManager, SettingsController):
         version = flatpak.get_version()
         # Search results include a branch and the architecture used for the search.
         ref = pkg.ref or ('/'.join(('app', pkg.id, pkg.arch or '', pkg.branch)) if pkg.branch else pkg.id)
-        installed, output = handler.handle_simple(flatpak.install(ref, pkg.origin, installation, version))
+        installed = transaction.run_user(installation, 'install', (ref,), watcher,
+                                         origin=pkg.origin, names={ref: pkg.name})
+        output = ''
+        if installed is None:
+            installed, output = transaction.run_cli(flatpak.install(ref, pkg.origin, installation, version), watcher)
         if not installed and 'error: No ref chosen to resolve matches' in output:
             refs = RE_INSTALL_REFS.findall(output)
             if len(refs) > 1:
@@ -356,7 +388,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
                                                 components=[select], confirmation_label=self.i18n['proceed'].capitalize(),
                                                 deny_label=self.i18n['cancel'].capitalize()):
                     ref = select.get_selected()
-                    installed, output = handler.handle_simple(flatpak.install(ref, pkg.origin, installation, version))
+                    installed, output = transaction.run_cli(flatpak.install(ref, pkg.origin, installation, version), watcher)
         if not installed:
             return TransactionResult.fail()
 
@@ -593,8 +625,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
         return clean_unused(self.i18n, watcher)
 
     def full_update(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        handler = ProcessHandler(watcher)
-        return handler.handle_simple(flatpak.full_update(flatpak.get_version()))[0]
+        return transaction.run_cli(flatpak.full_update(flatpak.get_version()), watcher)[0]
 
     @property
     def action_full_update(self) -> CustomSoftwareAction:

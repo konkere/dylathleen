@@ -84,3 +84,5 @@ flatpak.runtime.parents=Parent components
 flatpak.runtime.none=No installed applications use this component.
 flatpak.runtime.title=Flatpak runtime usage
 flatpak.pin.unknown=Pin state unknown
+flatpak.progress.unchanged=Skipped {} because its deployed commit did not change.
+flatpak.progress.unverified=The deployed commit of {} could not be verified after waiting for Flatpak.

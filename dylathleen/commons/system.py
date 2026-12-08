@@ -206,7 +206,7 @@ class ProcessHandler:
         return process.subproc.returncode is None or process.subproc.returncode == 0
 
     def handle_simple(self, proc: SimpleProcess, output_handler=None, notify_watcher: bool = True,
-                      output_as_substatus: bool = False, timeout: Optional[float] = None) -> Tuple[bool, str]:
+                      output_as_substatus: bool = False, timeout: Optional[float] = None, output_filter=None) -> Tuple[bool, str]:
         output = StringIO()
         child = proc.instance
         try:
@@ -224,7 +224,12 @@ class ProcessHandler:
                     if output_handler:
                         output_handler(line)
                     if notify_watcher:
-                        self._notify_watcher(line, as_substatus=output_as_substatus)
+                        if output_filter is None:
+                            self._notify_watcher(line, as_substatus=output_as_substatus)
+                        else:
+                            for frame in map(str.strip, line.split('\r')):
+                                if frame and not output_filter(frame):
+                                    self._notify_watcher(frame, as_substatus=output_as_substatus)
         except BaseException:
             if child.poll() is None:
                 try:

@@ -103,9 +103,18 @@ class BulkUpgradeTest(TestCase):
                                   return_value={p.name for p in self.packages['debget']}))
         stack.enter_context(patch('dylathleen.gems.flatpak.preview.download_bounds', return_value={}))
         stack.enter_context(patch('dylathleen.gems.flatpak.controller.flatpak.get_version', return_value=VERSION_1_12))
+        stack.enter_context(patch('dylathleen.gems.flatpak.transaction.run_user', return_value=None))
         self.flat_update = stack.enter_context(patch('dylathleen.gems.flatpak.controller.flatpak.update'))
-        self.flat_handler = stack.enter_context(patch('dylathleen.gems.flatpak.controller.ProcessHandler'))
+        self.flat_handler = stack.enter_context(patch('dylathleen.gems.flatpak.transaction.ProcessHandler'))
         self.flat_handler.return_value.handle_simple.return_value = (True, '')
+        for view in self.packages['flatpak']:
+            view.model.origin = 'fixture'
+            view.model.commit = '1'
+            view.model.target_commit = '2'
+        stack.enter_context(patch('dylathleen.gems.flatpak.controller.inventory', return_value=[
+            {'ref': view.model.ref, 'origin': view.model.origin, 'commit': view.model.target_commit}
+            for view in self.packages['flatpak']
+        ]))
         self.flatpak._make_exports_dir = Mock(return_value=True)
         self.debget._error = Mock()
         self.debget._native = Mock(side_effect=self.assert_debget_scope)
@@ -202,6 +211,8 @@ class BulkUpgradeTest(TestCase):
         self.assertEqual(5, len(result['types']))
         self.assertEqual(2, self.debget._native.call_count)
         self.debget._error.assert_called_once()
+        self.assertEqual((9, 1, 0), (result['queue'].succeeded, result['queue'].failed, result['queue'].skipped))
+        self.assertEqual(10, result['queue'].processed)
         self.assertEqual(2, self.appimage._replace_version.call_count)
 
     def test_declined_native_license_stops_remaining_packages(self):
