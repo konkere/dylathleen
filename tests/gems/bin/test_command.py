@@ -95,3 +95,18 @@ time.sleep(20)
                 patch.object(client.subprocess, 'Popen') as start, self.assertRaises(Cancelled):
             command.run('-c', 'raise AssertionError()')
         start.assert_not_called()
+
+    def test_native_meter_frames_stream_without_polluting_returned_diagnostics(self):
+        from unittest.mock import Mock
+        watcher = Mock()
+        script = ('import os; '
+                  'os.write(1, "  • Starting download of https://example.invalid/fixture.tar?private=omit\\n".encode()); '
+                  'os.write(1, b"32 B / 128 B [---->____] 25.00% ? p/s ?64 B / 128 B [------>__]"); '
+                  'os.write(1, b" 50.00% 8 B p/s ETA 8sWarning: 14% free\\n")')
+        with BinCommand(sys.executable, watcher=watcher) as command:
+            code, log = command.run('-c', script, transfer=True)
+        self.assertEqual(0, code)
+        self.assertEqual('• Starting download of fixture.tar\nWarning: 14% free\n', log)
+        reports = [call.args[0] for call in watcher.report_progress.call_args_list if call.args[0].fraction is not None]
+        self.assertEqual([.25, .5], [report.fraction for report in reports])
+        self.assertEqual((64, 128, 8), (reports[-1].bytes_done, reports[-1].bytes_total, reports[-1].bytes_per_second))

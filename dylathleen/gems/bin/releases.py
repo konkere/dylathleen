@@ -12,6 +12,8 @@ from urllib.parse import quote, urlsplit
 import requests
 from packaging.version import InvalidVersion, Version
 
+from dylathleen.api.progress import Phase, Progress
+from dylathleen.commons.transfer import TransferProgress, response_size
 from dylathleen.gems.bin.client import Cancelled
 from dylathleen.gems.bin.registry import BinError
 
@@ -131,7 +133,7 @@ class Repository:
         endpoint = '/' if self.host == 'gitlab.com' else '/tags/'
         return self._release(self._get(f'{self.api}{endpoint}{quote(version, safe="")}').json())
 
-    def archive_members(self, asset, should_stop=None):
+    def archive_members(self, asset, should_stop=None, watcher=None):
         if should_stop and should_stop():
             raise Cancelled()
         # Do not forward the repository token to arbitrary release links.
@@ -142,9 +144,16 @@ class Repository:
         if url.scheme != 'https':
             raise BinError('The release asset must use HTTPS.')
         trusted_hosts = {self.host, 'api.github.com'} if self.host == 'github.com' else {self.host}
-        headers = {'Accept': 'application/octet-stream', **(self.headers if url.netloc in trusted_hosts else {})}
+        headers = {'Accept': 'application/octet-stream', 'Accept-Encoding': 'identity',
+                   **(self.headers if url.netloc in trusted_hosts else {})}
+        if watcher is not None:
+            watcher.report_progress(Progress(Phase.DOWNLOADING, detail=asset.name))
         with self.session.get(download, headers=headers, timeout=REQUEST_TIMEOUT, stream=True) as response:
             response.raise_for_status()
+            total = response_size(response.headers)
+            if total is not None and total > ARCHIVE_LIMIT:
+                raise BinError('The archive exceeds the 512 MiB inspection limit.')
+            progress = TransferProgress(watcher, total, asset.name) if watcher is not None else None
             with TemporaryFile() as archive:
                 for block in response.iter_content(16 * 1024):
                     if should_stop and should_stop():
@@ -152,6 +161,13 @@ class Repository:
                     if archive.tell() + len(block) > ARCHIVE_LIMIT:
                         raise BinError('The archive exceeds the 512 MiB inspection limit.')
                     archive.write(block)
+                    if progress is not None:
+                        progress.update(archive.tell())
+                if total is not None and archive.tell() != total:
+                    raise BinError('The download size of the archive does not match the response.')
+                if progress is not None:
+                    progress.update(archive.tell(), final=True)
+                    watcher.report_progress(Progress(Phase.EXTRACTING, asset.name))
                 archive.seek(0)
                 return archive_members(archive, should_stop)
 

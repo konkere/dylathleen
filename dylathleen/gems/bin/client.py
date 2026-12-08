@@ -1,4 +1,5 @@
 """Invoke bin with a private, single-entry registry and closed stdin."""
+import codecs
 import json
 import os
 import re
@@ -9,13 +10,81 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 from tempfile import TemporaryDirectory
 
+from dylathleen.api.progress import Phase, Progress
 from dylathleen.gems.bin.registry import BinError, config_path, read_registry, transact
 
 QUERY_TIMEOUT = 60
 TRANSFER_IDLE_TIMEOUT = 180
 POLL_INTERVAL = 0.25
+
+_SIZE = r'[0-9]{1,12}(?:\.[0-9]{1,5})? (?:[kKMGT]i?B|B)'
+_DURATION = r'(?:[0-9]+(?:\.[0-9]+)?(?:ns|µs|ms|s|m|h))+'
+_METER = re.compile(
+    rf'(?P<done>{_SIZE}) / (?P<total>{_SIZE}) +\[[-_<> =]+\] (?P<percent>\d{{1,3}}(?:\.\d+)?)% '
+    rf'(?P<rate>{_SIZE}|\?) p/s (?:\?|(?:ETA )?{_DURATION})'
+)
+_SEP = re.compile(r'[\r\n]+')
+_ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
+_OUTPUT_LIMIT = 256 * 1024
+
+
+def _bytes(value):
+    count, unit = value.split()
+    power = 'BKMGT'.index(unit[0].upper())
+    return round(float(count) * (1024 if 'i' in unit else 1000) ** power)
+
+
+class TransferOutput:
+    """Parse bin's pb.Full frames, including adjacent frames with no newline."""
+    def __init__(self, watcher):
+        self.watcher = watcher
+        self.decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        self.pending = ''
+        self.diagnostics = ''
+
+    def _log(self, line):
+        line = _ANSI.sub('', line).strip()
+        if not line:
+            return
+        if 'Starting download of ' in line:
+            raw_url = line.split('Starting download of ', 1)[1]
+            try:
+                label = urlsplit(raw_url).path.rsplit('/', 1)[-1]
+            except ValueError:
+                label = ''
+            self.watcher.report_progress(Progress(Phase.DOWNLOADING, detail=label))
+            line = line.split('Starting download of ', 1)[0] + 'Starting download of ' + label
+        elif line.startswith('• Copying '):
+            self.watcher.report_progress(Progress(Phase.EXTRACTING))
+        self.watcher.print(line)
+        self.diagnostics = (self.diagnostics + line + '\n')[-_OUTPUT_LIMIT:]
+
+    def feed(self, block, final=False):
+        self.pending += self.decoder.decode(block, final=final)
+        while self.pending:
+            frame = _METER.search(self.pending)
+            separator = _SEP.search(self.pending)
+            if frame and (not separator or frame.start() < separator.start()):
+                self._log(self.pending[:frame.start()])
+                percent = float(frame['percent'])
+                if 0 <= percent <= 100:
+                    rate = _bytes(frame['rate']) if frame['rate'] != '?' else None
+                    self.watcher.report_progress(Progress(Phase.DOWNLOADING, percent=percent,
+                                                          bytes_done=_bytes(frame['done']),
+                                                          bytes_total=_bytes(frame['total']), bytes_per_second=rate))
+                self.pending = self.pending[frame.end():]
+            elif separator:
+                self._log(self.pending[:separator.start()])
+                self.pending = self.pending[separator.end():]
+            else:
+                if final or len(self.pending) > _OUTPUT_LIMIT:
+                    self._log(self.pending)
+                    self.pending = ''
+                break
+
 
 
 class ChoiceRequired(BinError):
@@ -37,10 +106,11 @@ def literal_pattern(name):
 
 
 class BinCommand:
-    def __init__(self, executable, entry=None, should_stop=None):
+    def __init__(self, executable, entry=None, should_stop=None, watcher=None):
         self.executable = executable
         self.entry = entry
         self.should_stop = should_stop
+        self.watcher = watcher
 
     def __enter__(self):
         self.temp = TemporaryDirectory(prefix='dylathleen-bin-')
@@ -89,6 +159,9 @@ class BinCommand:
 
     def _read_output(self, proc, transfer):
         output = bytearray()
+        stream = TransferOutput(self.watcher) if transfer and self.watcher is not None else None
+        if stream is not None:
+            self.watcher.report_progress(Progress(Phase.DOWNLOADING))
         last_activity = started = time.monotonic()
         activity = self._io_activity(proc.pid) if transfer else None
         with selectors.DefaultSelector() as selector:
@@ -98,7 +171,10 @@ class BinCommand:
                 for key, _ in selector.select(POLL_INTERVAL):
                     block = os.read(key.fd, 65536)
                     if block:
-                        output.extend(block)
+                        if stream is None:
+                            output.extend(block)
+                        else:
+                            stream.feed(block)
                         if activity is None:
                             last_activity = time.monotonic()
                     else:
@@ -116,6 +192,9 @@ class BinCommand:
                 elif now - started >= QUERY_TIMEOUT:
                     raise BinError(f'bin did not finish its query within {QUERY_TIMEOUT} seconds.')
         self._check_cancelled()
+        if stream is not None:
+            stream.feed(b'', final=True)
+            return stream.diagnostics
         return output.decode(errors='replace').replace('\r\n', '\n').replace('\r', '\n')
 
     def run(self, *args, transfer=False):

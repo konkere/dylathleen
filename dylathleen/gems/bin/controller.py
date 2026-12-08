@@ -19,6 +19,7 @@ from dylathleen.api.abstract.view import FormComponent, InputOption, MessageType
 from dylathleen.daemon import client as backend
 from dylathleen.api.paths import CONFIG_DIR, CACHE_DIR
 from dylathleen.api.user import is_root
+from dylathleen.api.progress import Outcome, Phase, Progress
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.bin.client import BinCommand, BinRegistry, Cancelled, ChoiceRequired
@@ -68,7 +69,7 @@ class BinManager(SoftwareManager, SettingsController):
         executable = self._executable()
         if not executable:
             raise BinError(self.i18n['bin.unavailable'])
-        return BinCommand(executable, entry, should_stop=watcher.should_stop if watcher else None)
+        return BinCommand(executable, entry, should_stop=watcher.should_stop if watcher else None, watcher=watcher)
 
     def is_enabled(self):
         return self.enabled
@@ -288,11 +289,11 @@ class BinManager(SoftwareManager, SettingsController):
 
     def _install_release(self, command, repo, release, watcher, body=None):
         asset = self._choose(watcher, 'bin.info.asset', release.assets, lambda a: a.name, body)
-        watcher.change_substatus(self.i18n['bin.fetching'])
+        watcher.report_progress(Progress(Phase.DOWNLOADING, detail=asset.name))
         try:
             return command.install(release.url, asset.name)
         except ChoiceRequired:
-            members = repo.archive_members(asset, should_stop=watcher.should_stop)
+            members = repo.archive_members(asset, should_stop=watcher.should_stop, watcher=watcher)
         member = self._choose(watcher, 'bin.info.member', members, str, escape(asset.name))
         return command.install(release.url, asset.name, member)
 
@@ -316,6 +317,7 @@ class BinManager(SoftwareManager, SettingsController):
         with self.lock:
             if watcher.should_stop():
                 raise Cancelled()
+            watcher.report_progress(Progress(Phase.APPLYING))
             if scope == 'system':
                 self.system_entries = self._system_call(save, watcher=watcher, password=password)['bins']
             else:
@@ -398,7 +400,7 @@ class BinManager(SoftwareManager, SettingsController):
         return TransactionResult.fail()
 
     def _update(self, pkg, watcher, password):
-        watcher.change_substatus(f"{self.i18n['bin.fetching']} {pkg.name}")
+        watcher.report_progress(Progress(Phase.PREPARING, pkg.name))
         with self._command(pkg.entry, watcher) as command:
             update = command.check()
             if not update:
@@ -434,23 +436,29 @@ class BinManager(SoftwareManager, SettingsController):
 
     def upgrade(self, requirements, root_password, watcher):
         success = True
-        items = requirements.to_upgrade
-        for index, requirement in enumerate(items):
+        for requirement in requirements.to_upgrade:
             if watcher.should_stop():
                 raise backend.UpgradeCancelled()
             pkg = requirement.pkg
+            watcher.begin_items((pkg,))
             try:
                 version = self._update(pkg, watcher, root_password)
                 if version:
                     watcher.print(self.i18n['bin.update.completed'].format(pkg.path, pkg.version, version))
             except Cancelled:
+                watcher.finish_items((pkg,), Outcome.CANCELLED)
                 raise backend.UpgradeCancelled() from None
             except backend.AuthorizationDenied:
+                watcher.finish_items((pkg,), Outcome.CANCELLED)
                 raise
             except FAILURES as error:
                 self._error(watcher, BinError(f'{pkg.path}: {error}'))
+                watcher.finish_items((pkg,), Outcome.FAILED)
                 success = False
-            watcher.change_progress(round(100 * (index + 1) / len(items)))
+            else:
+                watcher.finish_items((pkg,), Outcome.SUCCESS if version else Outcome.SKIPPED)
+                if not version:
+                    watcher.print(self.i18n['bin.update.skipped'].format(pkg.name))
         return success
 
     def system_upgrade_targets(self, requirements):

@@ -19,6 +19,7 @@ from urllib.parse import unquote, urlsplit
 import requests
 
 from dylathleen.api.abstract.handler import ProcessWatcher
+from dylathleen.api.progress import Phase
 from dylathleen.api.abstract.view import SingleSelectComponent, TextInputComponent
 from dylathleen.commons.app_launch import LaunchProfile, LaunchProfiles
 from dylathleen.daemon.client import UpgradeCancelled
@@ -108,6 +109,10 @@ class Watcher(ProcessWatcher):
     def __init__(self):
         self.fields = []
         self.errors = []
+        self.progress = []
+
+    def report_progress(self, progress):
+        self.progress.append(progress)
 
     def request_confirmation(self, title, body, components, **kwargs):
         for field in components[0].components:
@@ -193,6 +198,15 @@ class BinIntegrationTest(unittest.TestCase):
 
     def repository(self, url, **kwargs):
         return releases.Repository(url, session=ReleaseSession(self.server.base), **kwargs)
+
+    def test_native_download_reports_measured_intermediate_progress(self):
+        self.server.asset_interval = .12
+        release = self.repository('https://github.com/example/tool').release('v1.0.0')
+        with BinCommand('bin', watcher=self.watcher) as command:
+            entry = command.install(release.url, release.assets[0].name, 'tool-v1.0.0/tool')
+        self.assertEqual('v1.0.0', entry['version'])
+        self.assertTrue(any(progress.phase is Phase.DOWNLOADING and progress.fraction is not None
+                            and 0 < progress.fraction < 1 for progress in self.watcher.progress), self.watcher.progress)
 
     def installed(self):
         return self.manager.read_installed(None, -1, True, None, True).installed[0]

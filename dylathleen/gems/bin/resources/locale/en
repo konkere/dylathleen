@@ -36,3 +36,4 @@ bin.info.binary_path=Executable path
 
 bin.registered=A binary is already registered at {}.
 bin.replace_unregistered=An unregistered binary at <b>{}</b> differs from the selected release. Replace it?
+bin.update.skipped=Skipped {} because it is already current.

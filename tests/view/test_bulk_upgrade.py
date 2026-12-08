@@ -28,7 +28,7 @@ class Package:
     def __init__(self, backend, index):
         self.gem_name = backend
         self.id = self.name = self.deb_name = f'{backend}-{index}'
-        self.key = f'/usr/local/bin/{self.name}'
+        self.key = self.path = f'/usr/local/bin/{self.name}'
         self.version = '1'
         self.latest_version = '2'
         self.installed = self.update = self.system = True
@@ -131,6 +131,7 @@ class BulkUpgradeTest(TestCase):
 
     def assert_bin_scope(self, pkg, watcher, password):
         self.assertIs(client._upgrade_session.get().api, self.api)
+        return '2'
 
     def run_upgrade(self, groups, *, approve=True, sudo=True, explicit=False):
         selected = [view for name in groups for view in self.packages[name]]
