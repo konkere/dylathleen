@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.exception import OperationOutcomeUnknown
+from dylathleen.api.progress import Outcome, Phase
 from dylathleen.cli.controller import CLIManager
 from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.snap import ROOT_DIR
@@ -143,9 +144,12 @@ class SnapUpdatesTest(TestCase):
         models = manager.read_installed(None, internet_available=True).installed
         self.snapd.change.side_effect = [
             {'ready': False, 'tasks': [{'status': 'Done'}, {'status': 'Doing', 'summary': 'Download Chromium',
+                                                            'kind': 'download-snap', 'id': '4',
                                                             'progress': {'done': 10, 'total': 20}}]},
             {'ready': True, 'status': 'Done'},
         ]
+        rows = [self.chromium.copy(), self.gnome.copy()]
+        self.snapd.list_all_snaps.return_value = [{**rows[0], 'revision': '3610'}, rows[1]]
         reqs = manager.get_upgrade_requirements(models[:1], None, Mock())
         watcher = Mock(should_stop=lambda: False)
         with patch('dylathleen.gems.snap.controller.snap.start_refresh') as start, \
@@ -154,8 +158,13 @@ class SnapUpdatesTest(TestCase):
             handler.return_value.handle_simple.return_value = (True, '72\n')
             self.assertTrue(manager.upgrade(reqs, 'test', watcher))
         start.assert_called_once_with(('chromium',), 'test', None)
-        self.assertEqual([call.args[0] for call in watcher.change_progress.call_args_list], [0, 75, 100])
-        watcher.change_substatus.assert_called_with('Download Chromium')
+        measured = [call.args[0] for call in watcher.report_progress.call_args_list
+                    if call.args[0].phase is Phase.DOWNLOADING]
+        self.assertEqual([.5], [item.fraction for item in measured])
+        self.assertEqual('Download Chromium', measured[0].detail)
+        self.assertEqual((10, 20), (measured[0].bytes_done, measured[0].bytes_total))
+        watcher.finish_items.assert_any_call((models[0],), Outcome.SUCCESS)
+        watcher.change_progress.assert_not_called()
         self.assertEqual(self.snapd.change.call_count, 2)
 
         self.chromium.update(revision='3610', version='158.0.8127.88')
@@ -216,7 +225,8 @@ class SnapUpdatesTest(TestCase):
         with patch('dylathleen.gems.snap.controller.time.monotonic', side_effect=lambda: now):
             self.assertTrue(manager._refresh(('chromium',), None, watcher))
         watcher.print.assert_any_call('Snap change 72 is waiting for a system action. See snap tasks.')
-        watcher.change_progress.assert_called_with(100)
+        self.assertEqual(Phase.FINALIZING, watcher.report_progress.call_args.args[0].phase)
+        self.assertIsNone(watcher.report_progress.call_args.args[0].fraction)
         self.assertEqual(self.snapd.change.call_count, 3)
         start.assert_called_once()
 
@@ -228,7 +238,8 @@ class SnapUpdatesTest(TestCase):
         self.assertTrue(manager._refresh(('snapd',), None, watcher))
         self.assertEqual([('72',)] * 13, [entry.args for entry in self.snapd.change.call_args_list])
         watcher.print.assert_any_call('Observing Snap change 72.')
-        watcher.change_progress.assert_called_with(100)
+        self.assertEqual(Phase.FINALIZING, watcher.report_progress.call_args.args[0].phase)
+        self.assertIsNone(watcher.report_progress.call_args.args[0].fraction)
         start.assert_called_once()
 
     def test_cancel_observation_persists_id_for_resume_without_resubmitting(self):
@@ -311,6 +322,51 @@ class SnapUpdatesTest(TestCase):
         with self.assertRaises(OperationOutcomeUnknown):
             manager._refresh(('chromium',), None, watcher)
         start.assert_called_once()
+
+    def test_install_remove_and_revert_observe_native_changes(self):
+        manager = self.manager()
+        model = manager._map_to_app(self.chromium, installed=True)
+        for verb, execution in (
+            ('install', lambda watcher: manager.install(model, 'password', None, watcher).success),
+            ('remove', lambda watcher: manager.uninstall(model, 'password', watcher, None).success),
+            ('revert', lambda watcher: manager.downgrade(model, 'password', watcher)),
+        ):
+            with self.subTest(verb=verb), patch('dylathleen.gems.snap.snap.SimpleProcess') as proc, \
+                    patch('dylathleen.gems.snap.controller.ProcessHandler') as handler, \
+                    patch.object(manager, '_request_channel_installation', return_value='latest/edge'), \
+                    patch('dylathleen.gems.snap.controller.time.sleep'):
+                handler.return_value.handle_simple.return_value = (True, '72\n')
+                self.snapd.change.reset_mock()
+                self.snapd.change.side_effect = [
+                    {'ready': False, 'tasks': [{'status': 'Doing', 'summary': 'Running hook',
+                                                'progress': {'done': 0, 'total': 1}}]},
+                    {'ready': True, 'status': 'Done'},
+                ]
+                watcher = Mock(should_stop=lambda: False)
+                self.assertTrue(execution(watcher))
+                args = proc.call_args.args[0] if proc.call_args.args else proc.call_args.kwargs['cmd']
+                self.assertEqual(('snap', verb, '--no-wait'), tuple(args[:3]))
+                self.assertEqual('chromium', args[-1])
+                self.assertEqual('password', proc.call_args.kwargs['root_password'])
+                if verb == 'install':
+                    self.assertIn('--channel=latest/edge', args)
+                self.assertEqual(2, self.snapd.change.call_count)
+                phases = [call.args[0] for call in watcher.report_progress.call_args_list]
+                self.assertTrue(all(phase.fraction is None for phase in phases))
+                self.assertEqual([], list(manager.gen_custom_actions()))
+
+    def test_partial_group_success_is_verified_by_revision(self):
+        manager = self.manager()
+        models = manager.read_installed(None, internet_available=True).installed
+        self.snapd.list_all_snaps.return_value = [self.chromium, {**self.gnome, 'revision': '184'}]
+        self._submit_fixture()
+        self.snapd.change.return_value = {'ready': True, 'status': 'Error', 'err': 'store failed'}
+        watcher = Mock(should_stop=lambda: False)
+        reqs = manager.get_upgrade_requirements(models, None, watcher)
+        self.assertFalse(manager.upgrade(reqs, 'test', watcher))
+        browser, runtime = models
+        watcher.finish_items.assert_any_call((browser,), Outcome.UNKNOWN)
+        watcher.finish_items.assert_any_call((runtime,), Outcome.SUCCESS)
 
     def test_change_channel_distinguishes_store_failure_empty_and_cancellation(self):
         manager = self.manager()

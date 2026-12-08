@@ -766,6 +766,9 @@ class ManageWindow(QWidget):
 
         self.thread_uninstall.pkg = pkg
         self.thread_uninstall.root_pwd = pwd
+        if pkg.model.gem_name == 'snap':
+            label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
+            self._enable_cancel_action(self.thread_uninstall, label_key)
         self.thread_uninstall.start()
 
     def _finish_uninstall(self, res: dict):
@@ -830,9 +833,10 @@ class ManageWindow(QWidget):
             self._resize(accept_lower_width=True)
             notify_tray()
         else:
+            self.update_custom_actions()
             self._show_console_errors()
 
-            if self._can_notify_user():
+            if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
                 util.notify_user('{}: {}'.format(res['pkg'].model.name, self.i18n['notification.uninstall.failed']))
 
     def _update_table_indexes(self):
@@ -1215,9 +1219,9 @@ class ManageWindow(QWidget):
         if visible:
             self.comp_manager.set_component_visible(BT_CUSTOM_ACTIONS, bool(self.custom_actions))
 
-    def _enable_cancel_action(self, action: AsyncAction):
+    def _enable_cancel_action(self, action: AsyncAction, label_key='cancel'):
         self._cancellable_action = action
-        self.bt_cancel_action.setText(self.i18n['cancel'].capitalize())
+        self.bt_cancel_action.setText(self.i18n[label_key].capitalize())
         self.bt_cancel_action.setEnabled(True)
         self.bt_cancel_action.show()
 
@@ -1255,6 +1259,9 @@ class ManageWindow(QWidget):
 
         self.thread_downgrade.pkg = pkg
         self.thread_downgrade.root_pwd = pwd
+        if pkg.model.gem_name in ('snap', 'appimage'):
+            label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
+            self._enable_cancel_action(self.thread_downgrade, label_key)
         self.thread_downgrade.start()
 
     def _finish_downgrade(self, res: dict):
@@ -1273,10 +1280,10 @@ class ManageWindow(QWidget):
             notify_tray()
         else:
             self.comp_manager.restore_state(ACTION_DOWNGRADE)
-            if not res.get('cancelled'):
-                self._show_console_errors()
+            self._show_console_errors()
+            if not res.get('cancelled') and not res.get('unknown'):
 
-                if self._can_notify_user():
+                if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
                     util.notify_user(self.i18n['notification.downgrade.failed'])
 
     def begin_show_info(self, pkg: dict):
@@ -1398,6 +1405,9 @@ class ManageWindow(QWidget):
 
         self.thread_install.pkg = pkg
         self.thread_install.root_pwd = pwd
+        if pkg.model.gem_name in ('snap', 'appimage'):
+            label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
+            self._enable_cancel_action(self.thread_install, label_key)
         self.thread_install.start()
 
     def _write_operation_logs(self, type_: str, pkg: Optional[PackageView] = None,
@@ -1517,8 +1527,9 @@ class ManageWindow(QWidget):
             self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
             self._resize(accept_lower_width=False)
         else:
+            self.update_custom_actions()
             self._show_console_errors()
-            if self._can_notify_user():
+            if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
                 util.notify_user('{}: {}'.format(res['pkg'].model.name, self.i18n['notification.install.failed']))
 
     def begin_execute_custom_action(self, pkg: Optional[PackageView], action: CustomSoftwareAction):

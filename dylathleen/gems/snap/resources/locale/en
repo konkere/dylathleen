@@ -50,3 +50,7 @@ snap.update.observe=Observe pending Snap changes
 snap.update.cancelled=Snap change {} was cancelled in snapd.
 snap.update.observation_cancelled=Stopped observing Snap change {}. snapd may still be running it.
 snap.update.selection_not_started=Observed the previous Snap change {}. The new selection was not submitted.
+snap.operation.done=Snap operation completed for {}.
+snap.operation.failed=Snap operation for {} ended with status {}.
+snap.update.skipped=Skipped {} because it is already current or excluded.
+snap.update.unverified=The installed revision of {} could not be verified after the Snap change.

@@ -430,3 +430,4 @@ progress.queue=Обработано {processed}/{total} · Успешно {ok} �
 progress.queue.cancelled=Отменено {count}
 progress.queue.unknown=Исход неизвестен {count}
 progress.queue.pending=Не начато {count}
+operation.stop_observing=Прекратить наблюдение

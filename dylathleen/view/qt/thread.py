@@ -556,6 +556,11 @@ class UninstallPackage(AsyncAction):
                         self.manager.clean_cache_for(p)
 
                 self.notify_finished({'success': res.success, 'removed': res.removed, 'pkg': self.pkg})
+            except UpgradeCancelled:
+                self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg, 'cancelled': True})
+            except OperationOutcomeUnknown:
+                self.print(self.i18n['operation.outcome_unknown'])
+                self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg, 'unknown': True})
             except Exception:
                 traceback.print_exc()
                 self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg})
@@ -574,16 +579,22 @@ class DowngradePackage(AsyncAction):
 
     def run(self):
         if self.pkg:
-            success = False
+            success = cancelled = unknown = False
             self.confirmation_res = None
             try:
                 success = self.manager.downgrade(self.pkg.model, self.root_pwd, self)
-            except (requests.exceptions.ConnectionError, NoInternetException) as e:
+            except UpgradeCancelled:
+                cancelled = True
+            except OperationOutcomeUnknown:
+                unknown = True
+                self.print(self.i18n['operation.outcome_unknown'])
+            except (requests.exceptions.ConnectionError, NoInternetException):
                 success = False
                 self.print(self.i18n['internet.required'])
             finally:
                 self.notify_finished({'app': self.pkg, 'success': success,
-                                      'cancelled': not success and self.confirmation_res is False})
+                                      'cancelled': cancelled or (not success and (self.should_stop() or self.confirmation_res is False)),
+                                      'unknown': unknown})
                 self.pkg = None
                 self.root_pwd = None
 
@@ -672,12 +683,20 @@ class InstallPackage(AsyncAction):
                         self.manager.cache_to_disk(pkg=primary,
                                                    icon_bytes=icon_data.get('bytes') if icon_data else None,
                                                    only_icon=False)
+            except UpgradeCancelled:
+                res['cancelled'] = True
+            except OperationOutcomeUnknown:
+                res['unknown'] = True
+                self.print(self.i18n['operation.outcome_unknown'])
             except (requests.exceptions.ConnectionError, NoInternetException):
                 res['success'] = False
                 self.print(self.i18n['internet.required'])
             finally:
+                if not res['success'] and self.should_stop():
+                    res['cancelled'] = True
                 self.signal_finished.emit(res)
                 self.pkg = None
+                self.root_pwd = None
 
 
 class AnimateProgress(QThread):

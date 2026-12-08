@@ -5,6 +5,7 @@ import time
 import traceback
 from collections import defaultdict
 from contextlib import contextmanager
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 from typing import List, Set, Type, Optional, Tuple, Generator
@@ -18,6 +19,7 @@ from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage, PackageHistory, PackageUpdate, PackageStatus
 from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent, MessageType
 from dylathleen.api.exception import OperationOutcomeUnknown
+from dylathleen.api.progress import Outcome, Phase, Progress
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.config import save_yaml_atomically
 from dylathleen.commons.app_launch import ApplicationLauncher, LaunchState
@@ -42,6 +44,16 @@ class StoreUnavailable(Exception):
 
 class ChannelSelectionCancelled(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class ChangeResult:
+    success: bool
+    output: str
+    change_id: str | None
+
+    def __bool__(self):
+        return self.success
 
 
 class SnapManager(SoftwareManager, SettingsController):
@@ -117,14 +129,49 @@ class SnapManager(SoftwareManager, SettingsController):
             watcher.print("'snapd' seems not to be running")
             return False
 
-        return ProcessHandler(watcher).handle_simple(snap.downgrade_and_stream(pkg.name, root_password))[0]
+        return bool(self._run_change((pkg.name,), watcher, verb='revert',
+                                     command=lambda: snap.start_revert(pkg.name, root_password)))
 
     def upgrade(self, requirements: UpgradeRequirements, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         ignored = self._ignored_updates()
-        names = tuple(dict.fromkeys(req.pkg.name for req in requirements.to_upgrade or ()
-                                    if req.pkg.can_be_updated() and not req.pkg.is_update_ignored()
-                                    and req.pkg.name not in ignored))
-        return not names or self._refresh(names, root_password, watcher)
+        selected = {req.pkg.name: req.pkg for req in requirements.to_upgrade or ()}
+        targets = {name: pkg for name, pkg in selected.items()
+                   if pkg.can_be_updated() and not pkg.is_update_ignored() and name not in ignored}
+        for name in selected.keys() - targets.keys():
+            watcher.print(self.i18n['snap.update.skipped'].format(name))
+        watcher.finish_items((selected[name] for name in selected.keys() - targets.keys()), Outcome.SKIPPED)
+        if not targets:
+            return True
+
+        watcher.begin_items(targets.values())
+        result = self._refresh(tuple(targets), root_password, watcher)
+        if not isinstance(result, ChangeResult):
+            return bool(result)
+        if result.success and result.change_id is None:
+            watcher.finish_items(targets.values(), Outcome.SKIPPED)
+            return True
+
+        watcher.report_progress(Progress(Phase.FINALIZING))
+        client = SnapdClient(self.logger)
+        try:
+            actual = {row['name']: revision(row.get('revision')) for row in client.list_all_snaps()}
+        finally:
+            client.session.close()
+        verified = True
+        for name, pkg in targets.items():
+            current = actual.get(name)
+            current_matches = current is not None and current == getattr(pkg, 'target_revision', None)
+            changed = current is not None and current != getattr(pkg, 'rev', None)
+            if current_matches or (result.success and changed):
+                outcome = Outcome.SUCCESS if changed else Outcome.SKIPPED
+            elif not result.success and len(targets) == 1:
+                outcome = Outcome.FAILED
+            else:
+                outcome = Outcome.UNKNOWN
+                watcher.print(self.i18n['snap.update.unverified'].format(name))
+                verified = False
+            watcher.finish_items((pkg,), outcome)
+        return bool(result) and verified
 
     def read_installed_after_transaction(self, disk_loader, internet_available):
         return self.read_installed(disk_loader, internet_available=False)
@@ -191,12 +238,11 @@ class SnapManager(SoftwareManager, SettingsController):
             raise OperationOutcomeUnknown() from None
         client = SnapdClient(self.logger)
         success = True
-        watcher.enable_progress_controll()
         try:
             for change_id, record in pending.items():
-                watcher.change_progress(0)
                 watcher.print(self.i18n['snap.update.resuming'].format(change_id))
-                success = self._observe_refresh(client, change_id, ', '.join(record['names']), watcher) and success
+                success = self._observe_refresh(client, change_id, ', '.join(record['names']), watcher,
+                                                record.get('verb', 'refresh')) and success
         finally:
             client.session.close()
         return success
@@ -210,12 +256,12 @@ class SnapManager(SoftwareManager, SettingsController):
         except (OSError, ValueError, yaml.YAMLError) as error:
             self.logger.warning('Could not clear Snap change %s: %s', change_id, error)
 
-    def _start_or_resume_refresh(self, client, names, root_password, watcher, channel):
+    def _submit_change(self, client, names, watcher, channel, verb, command):
         with self._refresh_journal() as (path, pending):
             for change_id, record in pending.items():
                 if set(names).intersection(record['names']):
                     watcher.print(self.i18n['snap.update.resuming'].format(change_id))
-                    return True, change_id, record
+                    return True, change_id, record, ''
 
             for name in names:
                 if watcher.should_stop():
@@ -231,61 +277,61 @@ class SnapManager(SoftwareManager, SettingsController):
 
             if watcher.should_stop():
                 raise UpgradeCancelled()
-            watcher.change_substatus(escape(self.i18n['snap.update.starting'].format(', '.join(names))))
+            watcher.report_progress(Progress(Phase.APPLYING, ', '.join(names)))
             handler = ProcessHandler(watcher)
             try:
-                started, output = handler.handle_simple(snap.start_refresh(names, root_password, channel), timeout=45)
+                started, output = handler.handle_simple(command(), timeout=45)
             except subprocess.TimeoutExpired:
                 watcher.print(self.i18n['snap.update.submission_unknown'])
                 raise OperationOutcomeUnknown() from None
             except OSError as error:
-                self.logger.warning('Could not start Snap refresh: %s', error)
+                self.logger.warning('Could not start Snap %s: %s', verb, error)
                 watcher.print(self.i18n['snap.update.start_failed'].format(', '.join(names)))
-                return False, None, None
+                return False, None, None, ''
             change_id = next((line for line in map(str.strip, output.splitlines())
                               if line.isascii() and line.isdecimal()), None)
             if change_id is not None:
-                record = {'names': list(names), 'channel': channel}
+                record = {'names': list(names), 'channel': channel, 'verb': verb}
                 pending[change_id] = record
                 try:
                     save_yaml_atomically(path, pending)
                 except OSError as error:
                     self.logger.warning('Could not save Snap change %s: %s', change_id, error)
-                return started, change_id, record
+                return started, change_id, record, output
             if not started and any(client.active_changes(name) != [] for name in names):
                 watcher.print(self.i18n['snap.update.submission_unknown'])
                 raise OperationOutcomeUnknown()
-            return started, None, None
+            return started, None, None, output
 
     def _refresh(self, names, root_password, watcher, channel=None):
-        watcher.enable_progress_controll()
-        watcher.change_progress(0)
+        return self._run_change(names, watcher, channel, verb='refresh',
+                                command=lambda: snap.start_refresh(names, root_password, channel))
+
+    def _run_change(self, names, watcher, channel=None, *, verb, command):
         client = SnapdClient(self.logger)
         try:
             try:
-                started, change_id, record = self._start_or_resume_refresh(
-                    client, names, root_password, watcher, channel)
+                started, change_id, record, output = self._submit_change(client, names, watcher, channel, verb, command)
             except (OSError, ValueError, yaml.YAMLError) as error:
                 self.logger.warning('Could not read the Snap refresh journal: %s', error)
                 watcher.print(self.i18n['snap.update.cannot_check'].format(', '.join(names)))
                 raise OperationOutcomeUnknown() from None
             if change_id is None:
-                if started:
-                    # snap refresh reports an already current package with no change ID.
-                    watcher.change_progress(100)
-                return started
-            result = self._observe_refresh(client, change_id, ', '.join(record['names']), watcher)
-            if set(names) != set(record['names']) or channel != record.get('channel'):
+                return ChangeResult(started, output, None)
+            previous_verb = record.get('verb', 'refresh')
+            result = self._observe_refresh(client, change_id, ', '.join(record['names']), watcher, previous_verb)
+            if set(names) != set(record['names']) or channel != record.get('channel') or verb != previous_verb:
                 watcher.print(self.i18n['snap.update.selection_not_started'].format(change_id))
                 raise OperationOutcomeUnknown()
-            return result
+            return ChangeResult(result, output, change_id)
         finally:
             client.session.close()
 
-    def _observe_refresh(self, client, change_id, label, watcher):
+    def _observe_refresh(self, client, change_id, label, watcher, verb='refresh'):
         disconnected = False
-        progress = 0
         last_stage = None
+        sample = None
+        prefix = 'snap.update' if verb == 'refresh' else 'snap.operation'
         while not watcher.should_stop():
             try:
                 change = client.change(change_id)
@@ -296,8 +342,11 @@ class SnapManager(SoftwareManager, SettingsController):
 
             if change is None:
                 if not disconnected:
-                    watcher.print(self.i18n['snap.update.reconnecting'].format(change_id))
+                    message = self.i18n['snap.update.reconnecting'].format(change_id)
+                    watcher.print(message)
+                    watcher.report_progress(Progress(Phase.WAITING, label, message))
                     disconnected = True
+                    sample = None
                 time.sleep(RECONNECT_INTERVAL)
                 continue
 
@@ -309,11 +358,11 @@ class SnapManager(SoftwareManager, SettingsController):
             if change.get('ready') is True:
                 self._forget_refresh(change_id)
                 if status == 'Done':
-                    watcher.change_progress(100)
-                    watcher.print(self.i18n['snap.update.done'].format(label))
+                    watcher.report_progress(Progress(Phase.FINALIZING, label))
+                    watcher.print(self.i18n[f'{prefix}.done'].format(label))
                     return True
                 if status == 'Error' or change.get('err'):
-                    watcher.print(change.get('err') or self.i18n['snap.update.failed'].format(label, status))
+                    watcher.print(change.get('err') or self.i18n[f'{prefix}.failed'].format(label, status))
                     return False
                 if status in ('Abort', 'Hold', 'Undone'):
                     watcher.print(self.i18n['snap.update.cancelled'].format(change_id))
@@ -322,39 +371,49 @@ class SnapManager(SoftwareManager, SettingsController):
                 raise OperationOutcomeUnknown()
 
             tasks = change.get('tasks') or []
-            running = [task for task in tasks if task.get('status') in ('Doing', 'Undoing')]
-            stage = next((task for task in running if task.get('kind') not in
-                          ('check-rerefresh', 'process-delayed-security-backend-effects')), None)
-            stage = stage or (running[0] if running else {})
-            summary = (self.i18n['snap.update.waiting'].format(change_id) if status == 'Wait'
-                       else stage.get('summary'))
-            if summary and summary != last_stage:
-                last_stage = summary
-                watcher.change_substatus(escape(summary))
-                watcher.print(summary)
-            if tasks:
-                completed = sum(self._task_completion(task) for task in tasks)
-                progress = max(progress, min(99, int(100 * completed / len(tasks))))
-                watcher.change_progress(progress)
+            running = [task for task in tasks if isinstance(task, dict) and task.get('status') in ('Doing', 'Undoing')]
+            task = next((task for task in running if task.get('kind') not in
+                         ('check-rerefresh', 'process-delayed-security-backend-effects')), None)
+            task = task or (running[0] if running else {})
+            progress, sample = self._task_progress(task, status, change_id, label, sample)
+            if progress.detail and progress.detail != last_stage:
+                last_stage = progress.detail
+                watcher.print(progress.detail)
+            watcher.report_progress(progress)
             time.sleep(CHANGE_POLL_INTERVAL)
 
+        watcher.finish_active_items(Outcome.UNKNOWN)
         watcher.print(self.i18n['snap.update.observation_cancelled'].format(change_id))
         raise UpgradeCancelled()
 
-    @staticmethod
-    def _task_completion(task):
-        if task.get('status') == 'Done':
-            return 1
-        if task.get('status') == 'Doing':
-            progress = task.get('progress') or {}
-            total, done = progress.get('total'), progress.get('done')
-            if isinstance(total, int) and total > 0 and isinstance(done, int):
-                return min(1, max(0, done / total))
-        return 0
+    def _task_progress(self, task, status, change_id, label, sample):
+        if status == 'Wait':
+            return Progress(Phase.WAITING, label, self.i18n['snap.update.waiting'].format(change_id)), None
+        detail = task.get('summary') or ''
+        if task.get('status') == 'Undoing' or status == 'Undoing':
+            return Progress(Phase.ROLLING_BACK, label, detail), None
+        kind = task.get('kind')
+        phase = Phase.DOWNLOADING if kind == 'download-snap' else Phase.APPLYING
+        progress = task.get('progress')
+        if not isinstance(progress, dict):
+            return Progress(phase, label, detail), None
+        total, done = progress.get('total'), progress.get('done')
+        measured = type(total) is int and type(done) is int and total > 1 and 0 <= done <= total
+        if not measured:
+            return Progress(phase, label, detail), None
+        if phase is not Phase.DOWNLOADING:
+            return Progress(phase, label, detail, percent=100 * done / total), None
+        task_key = (task.get('id'), detail, total)
+        now = time.monotonic()
+        speed = None
+        if sample and sample[0] == task_key and done >= sample[1] and now > sample[2]:
+            speed = (done - sample[1]) / (now - sample[2])
+        return Progress(phase, label, detail, bytes_done=done, bytes_total=total, bytes_per_second=speed), (task_key, done, now)
 
     def uninstall(self, pkg: SnapApplication, root_password: Optional[str], watcher: ProcessWatcher, disk_loader: DiskCacheLoader) -> TransactionResult:
         if snap.is_installed() and snapd.is_running():
-            uninstalled = ProcessHandler(watcher).handle_simple(snap.uninstall_and_stream(pkg.name, root_password))[0]
+            uninstalled = self._run_change((pkg.name,), watcher, verb='remove',
+                                           command=lambda: snap.start_remove(pkg.name, root_password))
 
             if uninstalled:
                 return TransactionResult(success=True, installed=None, removed=[pkg])
@@ -429,13 +488,11 @@ class SnapManager(SoftwareManager, SettingsController):
             return TransactionResult.fail()
         pkg.channel = channel
 
-        res, output = ProcessHandler(watcher).handle_simple(snap.install_and_stream(app_name=pkg.name,
-                                                                                    confinement=pkg.confinement,
-                                                                                    root_password=root_password,
-                                                                                    channel=channel))
+        result = self._run_change((pkg.name,), watcher, channel, verb='install',
+                                  command=lambda: snap.start_install(pkg.name, root_password, pkg.confinement, channel))
 
-        if not res and not channel:
-            channels = RE_AVAILABLE_CHANNELS.findall(output)
+        if not result and result.change_id is None and not channel:
+            channels = RE_AVAILABLE_CHANNELS.findall(result.output)
             if channels:
                 opts = [InputOption(label=c, value=c) for c in channels]
                 channel_select = SingleSelectComponent(type_=SelectViewType.RADIO, label='', options=opts, default_option=opts[0])
@@ -448,10 +505,11 @@ class SnapManager(SoftwareManager, SettingsController):
                                                 confirmation_label=self.i18n['continue'],
                                                 deny_label=self.i18n['cancel']):
                     pkg.channel = channel_select.get_selected()
-                    res, _ = ProcessHandler(watcher).handle_simple(
-                        snap.install_and_stream(pkg.name, pkg.confinement, root_password, pkg.channel))
+                    result = self._run_change((pkg.name,), watcher, pkg.channel, verb='install',
+                                              command=lambda: snap.start_install(pkg.name, root_password,
+                                                                                 pkg.confinement, pkg.channel))
 
-        return self._gen_installation_response(success=res, pkg=pkg, installed=installed_names, disk_loader=disk_loader)
+        return self._gen_installation_response(success=bool(result), pkg=pkg, installed=installed_names, disk_loader=disk_loader)
 
     def _gen_installation_response(self, success: bool, pkg: SnapApplication, installed: Set[str], disk_loader: DiskCacheLoader):
         if success:
@@ -498,7 +556,7 @@ class SnapManager(SoftwareManager, SettingsController):
             watcher.show_message(title=self.i18n['snap.action.channel.label'],
                                  body=self.i18n['snap.action.channel.error.no_channel'].format(escape(pkg.name)))
             return False
-        return self._refresh((pkg.name,), root_password, watcher, channel)
+        return bool(self._refresh((pkg.name,), root_password, watcher, channel))
 
     def prepare(self, task_manager: TaskManager, root_password: Optional[str], internet_available: bool):
         create_config = CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,

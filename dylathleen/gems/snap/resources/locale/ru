@@ -50,3 +50,7 @@ snap.update.observe=Отследить незавершённые операци
 snap.update.cancelled=Операция Snap {} отменена в snapd.
 snap.update.observation_cancelled=Наблюдение за операцией Snap {} остановлено. snapd может продолжать её выполнение.
 snap.update.selection_not_started=Проверена предыдущая операция Snap {}. Новый набор обновлений не отправлен.
+snap.operation.done=Операция Snap завершена для {}.
+snap.operation.failed=Операция Snap для {} завершилась со статусом {}.
+snap.update.skipped=Пропущено приложение {}. Оно уже актуально или исключено.
+snap.update.unverified=После операции Snap не удалось подтвердить установленную ревизию приложения {}.

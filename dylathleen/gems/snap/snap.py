@@ -15,13 +15,13 @@ def is_installed() -> bool:
     return bool(shutil.which('snap'))
 
 
-def uninstall_and_stream(app_name: str, root_password: Optional[str]) -> SimpleProcess:
-    return SimpleProcess(('snap', 'remove', app_name), root_password=root_password, lang=None)
+def start_remove(app_name: str, root_password: Optional[str]) -> SimpleProcess:
+    return SimpleProcess(('snap', 'remove', '--no-wait', '--', app_name), root_password=root_password, lang=None)
 
 
-def install_and_stream(app_name: str, confinement: str, root_password: Optional[str], channel: Optional[str] = None) -> SimpleProcess:
+def start_install(app_name: str, root_password: Optional[str], confinement: str, channel: Optional[str] = None) -> SimpleProcess:
 
-    install_cmd = ['snap', 'install', app_name]  # default
+    install_cmd = ['snap', 'install', '--no-wait']
 
     if confinement == 'classic':
         install_cmd.append('--classic')
@@ -29,11 +29,11 @@ def install_and_stream(app_name: str, confinement: str, root_password: Optional[
     if channel:
         install_cmd.append(f'--channel={channel}')
 
-    return SimpleProcess(install_cmd, root_password=root_password, lang=None)
+    return SimpleProcess((*install_cmd, '--', app_name), root_password=root_password, lang=None)
 
 
-def downgrade_and_stream(app_name: str, root_password: Optional[str]) -> SimpleProcess:
-    return SimpleProcess(('snap', 'revert', app_name), root_password=root_password, lang=None)
+def start_revert(app_name: str, root_password: Optional[str]) -> SimpleProcess:
+    return SimpleProcess(('snap', 'revert', '--no-wait', '--', app_name), root_password=root_password, lang=None)
 
 
 def start_refresh(names: Iterable[str], root_password: Optional[str], channel: Optional[str] = None) -> SimpleProcess:

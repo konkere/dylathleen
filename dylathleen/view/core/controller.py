@@ -317,14 +317,16 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             self.logger.info(f"Uninstalling {pkg.name}")
             try:
                 res = man.uninstall(pkg, root_password, handler, disk_loader)
-                disk_loader.stop_working()
-                disk_loader.join()
                 self._update_post_transaction_status(res)
                 return res
+            except (OperationOutcomeUnknown, UpgradeCancelled):
+                raise
             except Exception:
                 traceback.print_exc()
                 return TransactionResult(success=False, installed=[], removed=[])
             finally:
+                disk_loader.stop_working()
+                disk_loader.join()
                 tf = time.time()
                 self.logger.info(f'Uninstallation of {pkg} took {(tf - ti) / 60:.2f} minutes')
 
@@ -338,14 +340,16 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             try:
                 self.logger.info(f'Installing {app}')
                 res = man.install(app, root_password, disk_loader, handler)
-                disk_loader.stop_working()
-                disk_loader.join()
                 self._update_post_transaction_status(res)
                 return res
+            except (OperationOutcomeUnknown, UpgradeCancelled):
+                raise
             except Exception:
                 traceback.print_exc()
                 return TransactionResult(success=False, installed=[], removed=[])
             finally:
+                disk_loader.stop_working()
+                disk_loader.join()
                 tf = time.time()
                 self.logger.info(f'Installation of {app} took {(tf - ti) / 60:.2f} minutes')
 

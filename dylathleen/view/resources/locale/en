@@ -430,3 +430,4 @@ progress.queue=Processed {processed}/{total} · Succeeded {ok} · Failed {failed
 progress.queue.cancelled=Cancelled {count}
 progress.queue.unknown=Unknown {count}
 progress.queue.pending=Not started {count}
+operation.stop_observing=Stop observing
