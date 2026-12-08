@@ -5,8 +5,13 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from dylathleen.commons.view_utils import format_download_progress
+from dylathleen.api.progress import Phase, Progress
+from dylathleen.commons.transfer import TransferProgress, response_size
 from dylathleen.gems.appimage.transport import SourceError, bounded_body, request
+
+
+class Cancelled(SourceError):
+    pass
 
 
 def check_header(header):
@@ -24,25 +29,34 @@ def probe_x86_64(artifact):
         check_header(next(response.iter_content(64), b''))
 
 
-def verify(path, artifact=None, keyring=None):
+def verify(path, artifact=None, keyring=None, watcher=None, label=''):
     if not path.is_file() or path.is_symlink():
         raise SourceError('Invalid AppImage file')
     size = path.stat().st_size
     if artifact and artifact.size is not None and size != artifact.size:
         raise SourceError('AppImage size does not match the release metadata')
     digest = sha256()
+    progress = TransferProgress(watcher, size, label, Phase.VERIFYING) if watcher is not None else None
     with path.open('rb') as stream:
         header = stream.read(64)
         check_header(header)
         digest.update(header)
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            if progress is not None:
+                if watcher.should_stop():
+                    raise Cancelled('AppImage verification cancelled')
+                progress.update(stream.tell())
             digest.update(chunk)
+    if progress is not None:
+        progress.update(size, final=True)
     actual = digest.hexdigest()
     if artifact and artifact.sha256 is not None and artifact.sha256.lower() != actual:
         raise SourceError('AppImage SHA-256 does not match the release metadata')
     if keyring:
         if not artifact or not artifact.signature_url:
             raise SourceError('No detached OpenPGP signature for this artifact')
+        if watcher is not None:
+            watcher.report_progress(Progress(Phase.VERIFYING, label))
         verify_signature(path, artifact.signature_url, keyring)
     return actual
 
@@ -72,37 +86,33 @@ def download(path, artifact, watcher, label):
         headers['If-Match'] = artifact.etag
     elif artifact.last_modified:
         headers['If-Unmodified-Since'] = artifact.last_modified
-    watcher.print(format_download_progress(label, 0, artifact.size))
-    last_report = monotonic()
-    reported_size = 0
+    watcher.report_progress(Progress(Phase.DOWNLOADING, label))
     with request(artifact.url, headers=headers, timeout=(7, 30)) as response:
         if response.status_code != 200:
             raise SourceError(f'AppImage download returned HTTP {response.status_code}')
         for key, expected in (('ETag', artifact.etag), ('Last-Modified', None if artifact.etag else artifact.last_modified)):
             if expected is not None and response.headers.get(key) != expected:
                 raise SourceError('Download changed since the last source check')
+        length = response_size(response.headers)
+        if length is not None and artifact.size is not None and length != artifact.size:
+            raise SourceError('AppImage download size does not match the release metadata')
+        total = artifact.size if artifact.size is not None else length
         maximum = artifact.size if artifact.size is not None else 4 * 1024**3
-        total = artifact.size
-        length = response.headers.get('Content-Length', '')
-        if total is None and length.isascii() and length.isdecimal() and len(length) <= 10:
-            if response.headers.get('Content-Encoding', 'identity').lower() == 'identity':
-                total = int(length) or None
+        if total is not None and total > maximum:
+            raise SourceError('AppImage download exceeded the expected size')
+        progress = TransferProgress(watcher, total, label, clock=monotonic)
         with path.open('wb') as stream:
             size = 0
             for chunk in response.iter_content(1024 * 1024):
                 if watcher.should_stop():
-                    raise SourceError('AppImage download cancelled')
+                    raise Cancelled('AppImage download cancelled')
                 size += len(chunk)
-                if size > maximum:
+                if size > maximum or (total is not None and size > total):
                     raise SourceError('AppImage download exceeded the expected size')
                 stream.write(chunk)
-                if artifact.size:
-                    watcher.change_progress(int(size * 100 / artifact.size))
-                now = monotonic()
-                if size > reported_size and now - last_report >= 1:
-                    watcher.print(format_download_progress(label, size, total))
-                    last_report, reported_size = now, size
+                progress.update(size)
         if watcher.should_stop():
-            raise SourceError('AppImage download cancelled')
-        if size > reported_size:
-            watcher.print(format_download_progress(label, size, total))
+            raise Cancelled('AppImage download cancelled')
+        if total is not None and size != total:
+            raise SourceError('AppImage download ended before the expected size')
+        progress.update(size, final=True)

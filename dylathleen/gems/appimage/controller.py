@@ -26,6 +26,7 @@ from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, Packa
 from dylathleen.api.abstract.view import MessageType, FormComponent, TextInputComponent, PanelComponent, \
     FileChooserComponent, ViewObserver, InputOption, SingleSelectComponent, SelectViewType
 from dylathleen.api.paths import DESKTOP_ENTRIES_DIR
+from dylathleen.api.progress import Outcome, Phase, Progress
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.commons.installed_files import InstalledFiles
@@ -122,6 +123,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         return True
 
     def _report_source_error(self, watcher, error):
+        watcher.print(str(error))
         watcher.show_message(self.i18n['error'].capitalize(), escape(str(error)), MessageType.ERROR)
 
     def _source_label(self, status):
@@ -575,16 +577,22 @@ class AppImageManager(SoftwareManager, SettingsController):
     def upgrade(self, requirements: UpgradeRequirements, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         ok = True
         for req in requirements.to_upgrade:
+            if watcher.should_stop():
+                return False
             pkg = req.pkg
+            watcher.begin_items((pkg,))
             if not pkg.update_candidate:
                 self._report_source_error(watcher, self._source_label('source_current_unknown'))
+                watcher.finish_items((pkg,), Outcome.SKIPPED)
                 ok = False
                 continue
             watcher.change_status(f"{self.i18n['manage_window.status.upgrading']} {pkg.name} ({pkg.version})...")
             candidate = copy(pkg)
             self._set_artifact(candidate, *pkg.update_candidate)
-            if not self._replace_version(pkg, candidate, watcher):
-                ok = False
+            updated = self._replace_version(pkg, candidate, watcher)
+            watcher.finish_items((pkg,), Outcome.SUCCESS if updated else
+                                 Outcome.CANCELLED if watcher.should_stop() else Outcome.FAILED)
+            ok = updated and ok
         watcher.change_substatus('')
         return ok
 
@@ -625,13 +633,17 @@ class AppImageManager(SoftwareManager, SettingsController):
                     if watcher.should_stop():
                         return False
                     contents[metadata] = data
+                    watcher.report_progress(Progress(Phase.APPLYING, pkg.name))
                     replacement.publish(work, image, desktop, contents)
                 pkg.__dict__.update(vars(candidate))
                 watcher.print(self.i18n['appimage.operation.completed'])
                 return True
+        except artifact.Cancelled as error:
+            watcher.print(str(error))
+            return False
         except Exception as error:
             self.logger.exception('Could not replace %s', pkg.name)
-            watcher.show_message(title=self.i18n['error'], body=str(error), type_=MessageType.ERROR)
+            self._report_source_error(watcher, error)
             return False
         finally:
             watcher.change_substatus('')
@@ -642,21 +654,21 @@ class AppImageManager(SoftwareManager, SettingsController):
             source = Path(candidate.local_file_path)
             if not source.is_file():
                 raise SourceError(self.i18n['appimage.custom_action.install_file.invalid_file'])
+            watcher.report_progress(Progress(Phase.PREPARING, candidate.name))
             shutil.copyfile(source, staged)
         elif candidate.selected_artifact:
-            file_name = ' '.join(candidate.selected_artifact.name.split())
-            artifact.download(staged, candidate.selected_artifact, watcher, f"{self.i18n['downloading']} {file_name}")
+            artifact.download(staged, candidate.selected_artifact, watcher, candidate.name)
         else:
             raise SourceError(self.i18n['appimage.download.no_url'].format(app=candidate.name))
 
         keyring = candidate.update_source.keyring if candidate.update_source and not candidate.manual_update else None
         watcher.print(self.i18n['appimage.operation.verifying'])
-        digest = artifact.verify(staged, candidate.selected_artifact, keyring)
+        digest = artifact.verify(staged, candidate.selected_artifact, keyring, watcher, candidate.name)
         if candidate.current_release:
             candidate.current_release = {**candidate.current_release, 'sha256': digest, 'size': staged.stat().st_size}
         staged.chmod(((image.stat().st_mode & 0o777) if image.exists() else 0o644) | 0o111)
         extracting = self.i18n['appimage.install.extract'].format(candidate.name)
-        watcher.change_substatus(extracting)
+        watcher.report_progress(Progress(Phase.EXTRACTING, candidate.name))
         watcher.print(extracting)
         process = SimpleProcess([str(staged), '--appimage-extract'], cwd=str(work))
         with process.instance.stdout:
@@ -718,6 +730,7 @@ class AppImageManager(SoftwareManager, SettingsController):
 
     def _uninstall(self, pkg, watcher, root) -> TransactionResult:
         try:
+            watcher.report_progress(Progress(Phase.APPLYING, pkg.name))
             live = self._current_installation(pkg, root)
             desktop = Path(self._gen_desktop_entry_path(pkg))
             link = Path(pkg.symlink) if pkg.symlink else None
@@ -837,7 +850,8 @@ class AppImageManager(SoftwareManager, SettingsController):
                         metadata = work / 'data.json'
                         metadata.write_text(json.dumps(pkg.get_data_to_cache()))
                         if watcher.should_stop():
-                            raise SourceError(self.i18n['cancel'].capitalize())
+                            raise artifact.Cancelled(self.i18n['cancel'].capitalize())
+                        watcher.report_progress(Progress(Phase.APPLYING, pkg.name))
                         current_ignored = self._read_ignored_updates()
                         specific = self._resolve_legacy_ignore(pkg.name, current_ignored)
                         if specific != current_ignored:
@@ -858,6 +872,9 @@ class AppImageManager(SoftwareManager, SettingsController):
                     self.logger.warning('Could not save the AppImage command link for %s', pkg.name)
                 watcher.print(self.i18n['appimage.operation.completed'])
                 return TransactionResult(success=True, installed=[pkg], removed=[])
+        except artifact.Cancelled as error:
+            watcher.print(str(error))
+            return TransactionResult.fail()
         except (OSError, ValueError, SourceError) as error:
             self._report_source_error(watcher, error)
             return TransactionResult.fail()

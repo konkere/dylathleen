@@ -222,11 +222,11 @@ class SourcesTest(TestCase):
                 patch.object(artifact, 'monotonic', side_effect=[0, 2, 2.1, 2.2]):
             artifact.download(path, item, watcher, 'Downloading Demo.AppImage')
         self.assertEqual(b'abcdef', path.read_bytes())
-        self.assertEqual([
-            '(0.00%) Downloading Demo.AppImage (0 / 6 B)',
-            '(50.00%) Downloading Demo.AppImage (3 B / 6 B)',
-            '(100.00%) Downloading Demo.AppImage (6 B / 6 B)',
-        ], [call.args[0] for call in watcher.print.call_args_list])
+        reports = [call.args[0] for call in watcher.report_progress.call_args_list]
+        self.assertEqual([None, 0, 3, 6], [report.bytes_done for report in reports])
+        self.assertEqual([None, 0, .5, 1], [report.fraction for report in reports])
+        self.assertEqual(1.5, reports[2].bytes_per_second)
+        watcher.print.assert_not_called()
 
     def test_download_progress_without_size_and_interrupted(self):
         def interrupted():
@@ -242,9 +242,26 @@ class SourcesTest(TestCase):
                 patch.object(artifact, 'monotonic', side_effect=[0, 2]):
             with self.assertRaisesRegex(SourceError, 'ConnectionError'):
                 artifact.download(path, item, watcher, 'Downloading Demo.AppImage')
-        self.assertEqual(['Downloading Demo.AppImage (0 / ?)', 'Downloading Demo.AppImage (3 B / ?)'],
-                         [call.args[0] for call in watcher.print.call_args_list])
-        watcher.change_progress.assert_not_called()
+        reports = [call.args[0] for call in watcher.report_progress.call_args_list]
+        self.assertEqual([None, 0, 3], [report.bytes_done for report in reports])
+        self.assertTrue(all(report.fraction is None for report in reports))
+        watcher.print.assert_not_called()
+
+    def test_identity_content_length_drives_progress_but_conflict_is_an_error(self):
+        item = Artifact('1', 'Demo.AppImage', 'https://example.org/demo')
+        path = self.root / 'image'
+        for headers, expected in (({'Content-Length': '3'}, 1),
+                                  ({'Content-Length': '10', 'Content-Encoding': 'gzip'}, None)):
+            res = response(headers=headers)
+            res.iter_content.return_value = iter([b'abc'])
+            watcher = Mock(should_stop=lambda: False)
+            with patch.object(artifact, 'request', return_value=self.context_for(res)):
+                artifact.download(path, item, watcher, 'Demo')
+            self.assertEqual(expected, watcher.report_progress.call_args.args[0].fraction)
+        res = response(headers={'Content-Length': '2'})
+        with patch.object(artifact, 'request', return_value=self.context_for(res)), \
+                self.assertRaisesRegex(SourceError, 'does not match'):
+            artifact.download(path, Artifact('1', item.name, item.url, 3), watcher, 'Demo')
 
     def test_authorization_is_stripped_from_other_https_hosts(self):
         session = Mock()
