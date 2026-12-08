@@ -242,6 +242,32 @@ class SnapUpdatesTest(TestCase):
         self.assertIsNone(watcher.report_progress.call_args.args[0].fraction)
         start.assert_called_once()
 
+    def test_monitoring_is_logged_once_per_task_and_meaningful_transitions_are_kept(self):
+        manager = self.manager()
+        start, _ = self._submit_fixture()
+        monitoring = {'kind': 'check-rerefresh', 'id': '5', 'summary': 'Monitoring snap', 'status': 'Doing'}
+        next_monitor = {**monitoring, 'id': '6'}
+        download = {'kind': 'download-snap', 'id': '1', 'summary': 'Download Chromium', 'status': 'Doing'}
+        self.snapd.change.side_effect = [
+            {'tasks': [monitoring]},
+            {'tasks': [monitoring, download]},
+            {'tasks': [monitoring]},
+            None,
+            {'status': 'Wait', 'tasks': [monitoring]},
+            {'tasks': [monitoring, download]},
+            {'tasks': [next_monitor]},
+            {'status': 'Done', 'ready': True},
+        ]
+        watcher = Mock(should_stop=lambda: False)
+        self.assertTrue(manager._refresh(('chromium',), None, watcher))
+        self.assertEqual([
+            'Monitoring snap', 'Download Chromium',
+            'The status of Snap change 72 is temporarily unknown. Reconnecting to snapd…',
+            'Observing Snap change 72.', 'Snap change 72 is waiting for a system action. See snap tasks.',
+            'Download Chromium', 'Monitoring snap', 'Snap update completed for chromium.',
+        ], [call.args[0] for call in watcher.print.call_args_list])
+        start.assert_called_once()
+
     def test_cancel_observation_persists_id_for_resume_without_resubmitting(self):
         manager = self.manager()
         start, _ = self._submit_fixture()

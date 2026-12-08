@@ -330,6 +330,7 @@ class SnapManager(SoftwareManager, SettingsController):
     def _observe_refresh(self, client, change_id, label, watcher, verb='refresh'):
         disconnected = False
         last_stage = None
+        logged_monitors = set()
         sample = None
         prefix = 'snap.update' if verb == 'refresh' else 'snap.operation'
         while not watcher.should_stop():
@@ -378,7 +379,13 @@ class SnapManager(SoftwareManager, SettingsController):
             progress, sample = self._task_progress(task, status, change_id, label, sample)
             if progress.detail and progress.detail != last_stage:
                 last_stage = progress.detail
-                watcher.print(progress.detail)
+                if task.get('kind') == 'check-rerefresh' and status != 'Wait':
+                    monitor = (task.get('id'), progress.detail)
+                    if monitor not in logged_monitors:
+                        logged_monitors.add(monitor)
+                        watcher.print(progress.detail)
+                else:
+                    watcher.print(progress.detail)
             watcher.report_progress(replace(progress, stop_mode=StopMode.OBSERVATION))
             time.sleep(CHANGE_POLL_INTERVAL)
 

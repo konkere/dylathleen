@@ -103,3 +103,22 @@ class ProgressPanelTest(TestCase):
         ManageWindow._update_process_progress(window, ProgressEvent(run, Progress(Phase.APPLYING, 'Late'), None, 1))
         self.assertIn('New', panel.current_label.text())
         panel.close()
+
+    def test_bulk_title_follows_current_progress_across_backends(self):
+        from PyQt5.QtWidgets import QLabel
+
+        i18n = I18n('en', get_locale_keys('en')[1], 'en', {})
+        panel = OperationProgressPanel(i18n)
+        run = object()
+        window = SimpleNamespace(_progress_run=run, _progress_sequence=0, _cancellable_action=None,
+                                 _action_label='Upgrading', _bulk_progress=False,
+                                 label_status=QLabel(), operation_progress=panel)
+        window._change_status = lambda title: ManageWindow._change_status(window, title)
+        queue = QueueProgress(7)
+        for sequence, label in enumerate(('ksnip', 'Sunflower', 'gedit, GIMP', ''), 1):
+            ManageWindow._update_process_progress(window, ProgressEvent(run, Progress(Phase.APPLYING, label),
+                                                                        queue, sequence))
+            self.assertEqual(f"Upgrading{' ' + label if label else ''}...", window.label_status.text())
+        ManageWindow._change_label_status(window, 'Stale backend status')
+        self.assertEqual('Upgrading...', window.label_status.text())
+        panel.close()

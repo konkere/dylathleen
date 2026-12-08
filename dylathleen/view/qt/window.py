@@ -426,6 +426,8 @@ class ManageWindow(QWidget):
         self._cancellable_action: Optional[AsyncAction] = None
         self._progress_run = None
         self._progress_sequence = 0
+        self._bulk_progress = False
+        self._action_label = ''
         self._cancel_label_key = 'cancel'
         self.layout.addWidget(self.operation_progress)
 
@@ -484,6 +486,11 @@ class ManageWindow(QWidget):
             return
         self._progress_sequence = event.sequence
         self.operation_progress.render(event.current, event.queue)
+        if event.queue is not None and event.queue.total > 1:
+            self._bulk_progress = True
+            title = ' '.join(filter(None, (self._action_label, event.current.label)))
+            if self.label_status.text() != title + '...':
+                self._change_status(title)
         if self._cancellable_action and self.bt_cancel_action.isEnabled():
             labels = {StopMode.AFTER_CURRENT: 'operation.stop_after_current', StopMode.OBSERVATION: 'operation.stop_observing'}
             label = labels.get(event.current.stop_mode, self._cancel_label_key)
@@ -874,7 +881,8 @@ class ManageWindow(QWidget):
         return bool(self.config['system']['notifications']) and (self.isHidden() or self.isMinimized())
 
     def _change_label_status(self, status: str):
-        self.label_status.setText(status)
+        if not self._bulk_progress:
+            self.label_status.setText(status)
 
     def _change_label_substatus(self, substatus: str):
         self.label_substatus.setText('<p>{}</p>'.format(substatus))
@@ -1208,6 +1216,8 @@ class ManageWindow(QWidget):
             self._update_action_output(self.operation_progress.queue_text(queue, final=True))
 
     def _begin_action(self, action_label: str, action_id: int = None, worker=None, package=None):
+        self._action_label = action_label
+        self._bulk_progress = False
         self._progress_run = object()
         self._progress_sequence = 0
         label = package.model.name if package else ''
@@ -1244,6 +1254,7 @@ class ManageWindow(QWidget):
 
     def _finish_action(self, action_id: int = None):
         self._progress_run = None
+        self._bulk_progress = False
         self.operation_progress.hide()
         self._cancellable_action = None
         self.bt_cancel_action.hide()
