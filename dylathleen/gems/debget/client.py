@@ -1,10 +1,12 @@
 import os
+from math import isfinite
 import re
 import stat
 import subprocess
 from pathlib import Path
 
-from dylathleen.gems.debget.privileged import DebGetError, MARKER, NATIVE
+from dylathleen.api.progress import Phase, Progress
+from dylathleen.gems.debget.privileged import DebGetError, MARKER, NATIVE, curl_measurement, wget_measurement
 
 ESCAPES = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 UPDATE = re.compile(r'([a-z0-9][a-z0-9+.-]+) \((\S+)\) has an update pending\. (\S+) is available\.')
@@ -40,7 +42,30 @@ def user_token():
         return file.read(1024).strip()
 
 
-PROGRESS = re.compile(r'\b(\d{1,3})%(?:\s|$)')
+def native_progress(event):
+    if event.get('v') != 1:
+        return
+    try:
+        phase = Phase(event['phase'])
+    except (KeyError, ValueError):
+        return
+    detail = event.get('detail')
+    if not isinstance(detail, str):
+        detail = ''
+    return Progress(phase, detail=detail[:512], percent=number(event.get('percent'), 100),
+                    bytes_done=integer(event.get('bytes_done')),
+                    bytes_total=integer(event.get('bytes_total')),
+                    bytes_per_second=number(event.get('bytes_per_second'), 2**53))
+
+
+def number(value, maximum):
+    if type(value) in (int, float) and 0 <= value <= maximum and isfinite(value):
+        return value
+
+
+def integer(value):
+    if type(value) is int and 0 <= value <= 2**53:
+        return value
 
 
 def invoke(request, watcher, confirm, password=None):
@@ -50,7 +75,9 @@ def invoke(request, watcher, confirm, password=None):
     except (AuthorizationDenied, Cancelled):
         raise
     except Exception as error:
-        raise DebGetError(str(error)) from error
+        failure = DebGetError(str(error))
+        failure.operation_log = getattr(error, 'operation_log', ())
+        raise failure from error
 
 
 def pending_updates(lines):

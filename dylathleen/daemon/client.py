@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from dylathleen.api.progress import Phase, Progress
 from dylathleen.commons.polkit import tty_agent
 from dylathleen.daemon.inventory import load
 from dylathleen.daemon.protocol import NAME, PATH, UPGRADE_TIMEOUT
@@ -182,6 +183,9 @@ def change_bin(request, artifact):
 
 def debget(request, token, watcher, confirm):
     from dylathleen.gems.debget import client
+    report_progress = getattr(watcher, 'report_progress', lambda event: None)
+    if request['operation'] == 'native':
+        report_progress(Progress(Phase.AUTHORIZING))
     if request.get('action') == 'upgrade-selected':
         session = _upgrade_session.get()
         if session is None:
@@ -199,37 +203,62 @@ def debget(request, token, watcher, confirm):
                                            request.get('revision', ''), request.get('source', ''),
                                            signature='sssss', timeout=125)
     lines, events = [], []
-    cancelled = False
+    cancelled = structured = False
     with socket.socket(fileno=descriptor.take()) as peer, peer.makefile('r', errors='replace') as reader:
         peer.sendall(token.encode() + b'\n')
+        report_progress(Progress(Phase.PREPARING))
         for raw in reader:
             line = client.ESCAPES.sub('', raw).strip()
             if line.startswith(client.MARKER):
-                event = json.loads(line[len(client.MARKER):])
+                try:
+                    event = json.loads(line[len(client.MARKER):])
+                except ValueError:
+                    watcher.print(line)
+                    lines.append(line)
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = event.get('event')
+                if kind == 'progress':
+                    progress = client.native_progress(event)
+                    if progress is not None:
+                        structured = True
+                        report_progress(progress)
+                    continue
                 events.append(event)
-                if event['event'] == 'transaction':
+                if kind == 'transaction':
                     approved = confirm(event['plan'])
                     peer.sendall(b'yes\n' if approved else b'no\n')
                     cancelled |= not approved
+                elif kind == 'apt-running' and not structured:
+                    report_progress(Progress(Phase.APPLYING))
+                elif kind == 'apt-finished' and not structured:
+                    report_progress(Progress(Phase.FINALIZING))
             elif line:
+                # A client may briefly run with an older installed service. Its
+                # terminal frames carry no versioned measurements.
+                if client.wget_measurement(line) is not None or client.curl_measurement(line) is not None:
+                    continue
                 lines.append(line)
                 watcher.print(line)
-                match = client.PROGRESS.search(line)
-                if match:
-                    watcher.change_progress(min(99, int(match[1])))
                 if client.EULA.search(line):
                     approved = confirm('\n'.join(lines[-80:]))
                     peer.sendall(b'1\n' if approved else b'2\n')
                     cancelled |= not approved
-    errors = [e['message'] for e in events if e['event'] == 'error']
+    errors = [e['message'] for e in events if e.get('event') == 'error']
     try:
         wait(api, job)
-    except OSError:
+    except OSError as error:
         if cancelled:
-            raise client.Cancelled()
-        if errors:
-            raise OSError('\n'.join(errors))
-        raise
+            failure = client.Cancelled()
+        elif errors:
+            failure = OSError('\n'.join(errors))
+        else:
+            failure = error
+        failure.operation_log = (*lines[-400:], *errors)
+        raise failure
     if cancelled:
-        raise client.Cancelled()
+        failure = client.Cancelled()
+        failure.operation_log = lines[-400:]
+        raise failure
     return lines, events

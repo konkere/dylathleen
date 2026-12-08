@@ -20,12 +20,18 @@ from urllib.parse import urlsplit
 
 NATIVE = '/usr/bin/deb-get'
 GUARD = Path('/usr/lib/dylathleen/debget-guard')
-GUARDED = ('apt-get', 'apt', 'aptitude', 'wget', 'apt-hook', 'apt-block')
+GUARDED = ('apt-get', 'apt', 'aptitude', 'wget', 'curl', 'apt-hook', 'apt-block')
 ROOT = Path('/etc/deb-get')
 CACHE = Path('/var/cache/deb-get')
 PKG = re.compile(r'[a-z0-9][a-z0-9+.-]+\Z')
 METHODS = {'apt', 'ppa', 'direct', 'github', 'gitlab', 'website'}
 MARKER = 'DYLATHLEEN_DEBGET '
+PROGRESS_FD = 'DG_PROGRESS_FD'
+WGET_FRAME = re.compile(
+    r'^\s*.*?\s+(?:(?P<percent>\d{1,3})%\s*)?\[[ <=>+\-]+\]\s+'
+    r'(?P<size>\d{1,12}(?:\.\d{1,5})?[KMGT]?)\s+'
+    r'(?P<rate>\d{1,12}(?:\.\d{1,5})?[KMGT]?B/s|--\.-[KMGT]?B/s)(?:\s.*)?$')
+CURL_FRAME = re.compile(r'^\s*[# =<>O-]+(?:(?P<percent>\d{1,3}\.\d+)%)?\s*$')
 LIMIT = 256 * 1024
 SELECTED_UPGRADE = 'upgrade-selected'
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C',
@@ -115,6 +121,42 @@ def version_is_newer(version, installed):
 
 def emit(event, **fields):
     print(MARKER + json.dumps({'event': event, **fields}), flush=True)
+
+
+def report_progress(phase, **fields):
+    descriptor = os.environ.get(PROGRESS_FD)
+    if descriptor is not None:
+        record = {'event': 'progress', 'v': 1, 'phase': phase, **fields}
+        message = json.dumps(record).encode() + b'\n'
+        if len(message) <= 4096:
+            os.write(int(descriptor), message)
+
+
+def apt_status(raw):
+    record = raw.decode(errors='replace').strip().split(':', 3)
+    if len(record) != 4:
+        return
+    kind, _, value, detail = record
+    if kind == 'pmerror':
+        print(detail, file=sys.stderr, flush=True)
+        return
+    phase = {'dlstatus': 'downloading', 'pmstatus': 'applying'}.get(kind)
+    if phase and re.fullmatch(r'\d{1,3}(?:\.\d+)?', value) and 0 <= float(value) <= 100:
+        report_progress(phase, percent=float(value), detail=detail[:512])
+
+
+def run_apt(command, env):
+    if PROGRESS_FD not in os.environ:
+        return subprocess.call(command, env=env, stdin=subprocess.DEVNULL)
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, 'rb') as status, os.fdopen(write_fd, 'wb') as writer:
+        options = ['-o', f'APT::Status-Fd={write_fd}', '-o', 'Dpkg::Progress-Fancy=0', '-o', 'quiet::NoUpdate=true']
+        with subprocess.Popen([command[0], *options, *command[1:]], env=env, stdin=subprocess.DEVNULL,
+                              pass_fds=(write_fd,)) as proc:
+            writer.close()
+            for raw in status:
+                apt_status(raw)
+            return proc.wait()
 
 
 def ask(event, **fields):
@@ -234,7 +276,7 @@ def apt_plan(args, allowed, operation):
                 or operation not in {'install', 'reinstall', 'upgrade-one', 'upgrade', SELECTED_UPGRADE}):
             raise DebGetError('A system-wide APT index refresh is forbidden.')
         name = args[2][len(prefix):]
-        if not re.fullmatch(r'[a-zA-Z0-9_.+-]+\.list', name):
+        if not re.fullmatch(r'[a-zA-Z0-9_.+-]+\.(?:list|sources)', name):
             raise DebGetError('Invalid recipe APT source name.')
         secure(Path('/etc/apt/sources.list.d') / name)
         return [*args, '-o', 'APT::Update::Error-Mode=any'], set()
@@ -309,7 +351,11 @@ def apt(args):
     env = {**ENV, 'DEBIAN_FRONTEND': 'noninteractive'}
     apt_get = '/usr/bin/apt-get'
     if command[0] == 'update':
-        return subprocess.call([apt_get, *command], env=env, stdin=subprocess.DEVNULL)
+        report_progress('downloading')
+        try:
+            return run_apt([apt_get, *command], env)
+        finally:
+            report_progress('preparing')
     options = ['-o', 'Dpkg::Options::=--force-confdef', '-o', 'Dpkg::Options::=--force-confold',
                '-o', 'APT::Get::AutomaticRemove=false', '-o', 'DPkg::Lock::Timeout=20',
                '-o', 'Acquire::http::Timeout=30', '-o', 'Acquire::https::Timeout=30']
@@ -341,11 +387,13 @@ def apt(args):
         ask('transaction', plan='\n'.join(changes) or plan.stdout.strip())
     emit('apt-running')
     try:
-        code = subprocess.call([apt_get, '-y', *options, *command], env=env, stdin=subprocess.DEVNULL)
+        report_progress('applying')
+        code = run_apt([apt_get, '-y', *options, *command], env)
         if code:
             raise DebGetError(f'APT failed with exit status {code}.')
         return 0
     finally:
+        report_progress('finalizing')
         emit('apt-finished')
 
 
@@ -369,13 +417,101 @@ def check_apt_hook(lines, removable, approved_upgrade=None):
             raise DebGetError('APT changed its plan and would remove a package outside the authorized operation.')
 
 
+class OutputFrames:
+    """Frame LF and terminal CR output, keeping partial UTF-8 bytes together."""
+    _delimiter = re.compile(rb'[\r\n]+')
+
+    def __init__(self):
+        self.pending = b''
+
+    def feed(self, chunk):
+        if not chunk:
+            final = self.pending
+            self.pending = b''
+            return [final] if final else []
+        records = self._delimiter.split(self.pending + chunk)
+        self.pending = records.pop()
+        if len(self.pending) > 1024 * 1024:
+            records.append(self.pending)
+            self.pending = b''
+        return [record for record in records if record]
+
+
+def wget_measurement(line):
+    match = WGET_FRAME.fullmatch(line)
+    if not match:
+        return
+    size, rate = match['size'], match['rate']
+    result = {'bytes_done': scaled_bytes(size)}
+    if match['percent'] is not None:
+        value = int(match['percent'])
+        if value <= 100:
+            result['percent'] = value
+    if not rate.startswith('--'):
+        result['bytes_per_second'] = scaled_bytes(rate.removesuffix('B/s'))
+    return result
+
+
+def scaled_bytes(value):
+    power = ' KMGT'.index(value[-1]) if value[-1] in 'KMGT' else 0
+    return int(float(value[:-1] if power else value) * 1024 ** power)
+
+
+def curl_measurement(line):
+    match = CURL_FRAME.fullmatch(line)
+    if not match or not any(char in line for char in '#O'):
+        return
+    return {'percent': float(match['percent'])} if match['percent'] else {}
+
+
+def run_download(command, measurement):
+    if PROGRESS_FD not in os.environ:
+        return subprocess.call(command, env=ENV)
+    report_progress('downloading')
+    frames = OutputFrames()
+    previous = None
+    with subprocess.Popen(command, env=ENV, stderr=subprocess.PIPE) as proc:
+        while True:
+            chunk = proc.stderr.read1(65536)
+            for record in frames.feed(chunk):
+                progress = measurement(record.decode(errors='replace').strip())
+                if progress is None:
+                    sys.stderr.buffer.write(record + b'\n')
+                    sys.stderr.buffer.flush()
+                elif progress != previous:
+                    report_progress('downloading', **progress)
+                    previous = progress
+            if not chunk:
+                break
+        code = proc.wait()
+    report_progress('preparing')
+    return code
+
+
 def wget(args):
     args = [arg for arg in args if arg]
     config = os.environ.get('DG_WGET_CONFIG')
     urls = [urlsplit(arg) for arg in args if '://' in arg]
     if config and len(urls) == 1 and (urls[0].scheme, urls[0].netloc) == ('https', 'api.github.com'):
         args = ['--config=' + config, '--max-redirect=0', *args]
+    if '--progress=bar:force:noscroll' in args:
+        return run_download(['/usr/bin/wget', *args], wget_measurement)
     return subprocess.call(['/usr/bin/wget', *args], env=ENV)
+
+
+def curl(args):
+    config = os.environ.get('DG_CURL_CONFIG')
+    # deb-get 0.5.0 sends its GitHub headers on stdin. Add our private config
+    # only to that exact HTTPS API request and reject redirects with credentials.
+    github = ['--disable', '--silent', '--show-error', '--location', '--connect-timeout', '30',
+              '--max-time', '60', '--config', '-', '--dump-header']
+    if (config and args[:11] == github and len(args) == 17 and args[12] == '--output'
+            and args[14:16] == ['--write-out', '%{http_code}']
+            and urlsplit(args[-1]).netloc == 'api.github.com' and args[-1].startswith('https://api.github.com/repos/')):
+        args = [*args[:-1], '--config', config, '--max-redirs', '0', args[-1]]
+    if args[:2] == ['--disable', '--fail'] and '--progress-bar' in args and '--output' in args:
+        return run_download(['/usr/bin/curl', *args], curl_measurement)
+    return subprocess.call(['/usr/bin/curl', *args], env=ENV)
 
 
 def verify_native():
@@ -473,6 +609,7 @@ def native_request(request):
         if token:
             secret = folder / 'wgetrc'
             atomic_file(secret, f'header = Authorization: token {token}\n', 0o600)
+            atomic_file(folder / 'curlrc', f'header = "Authorization: Bearer {token}"\n', 0o600)
         tools = folder / 'bin'
         tools.mkdir(mode=0o700)
         install_guards(tools)
@@ -484,7 +621,10 @@ def native_request(request):
         env = {**ENV, 'PATH': str(tools), 'DG_ALLOWED': json.dumps(sorted(allowed)),
                'DG_ACTION': action, 'DG_HELPER': str(Path(__file__).resolve()), 'DG_WGET_CONFIG': str(folder / 'wgetrc') if token else '',
                'DG_FAILURE_FILE': str(folder / 'failed'), 'DG_CONTROL': f'/proc/{os.getpid()}/fd/0',
-               'DG_APT_HOOK': str(tools / 'apt-hook'), 'APT_CONFIG': str(config)}
+               'DG_APT_HOOK': str(tools / 'apt-hook'), 'APT_CONFIG': str(config),
+               'DG_CURL_CONFIG': str(folder / 'curlrc') if token else ''}
+        if PROGRESS_FD in os.environ:
+            env[PROGRESS_FD] = os.environ[PROGRESS_FD]
         if action in {'update', 'catalogue', 'show'}:
             env['DEBGET_CACHE_RTN'] = '0' if action in {'update', 'catalogue'} else '60'
         refresh = []
@@ -559,8 +699,9 @@ def wait_for_native_children(group, code):
 
 def run_native(args, env):
     launcher = 'export DG_NATIVE_PID=$$; exec "$@"'
+    inherited = (int(env[PROGRESS_FD]),) if PROGRESS_FD in env else ()
     with subprocess.Popen(['/bin/bash', '-c', launcher, 'deb-get', NATIVE, *args],
-                          env=env, start_new_session=True) as proc:
+                          env=env, start_new_session=True, pass_fds=inherited) as proc:
         def forward(signum, _frame):
             try:
                 os.killpg(proc.pid, signum)
@@ -588,6 +729,8 @@ def main():
             raise DebGetError('Direct APT transactions must go through the deb-get transaction guard.')
         if sys.argv[1] == 'wget':
             return wget(sys.argv[2:])
+        if sys.argv[1] == 'curl':
+            return curl(sys.argv[2:])
         if sys.argv[1] == 'apt-hook':
             check_apt_hook(iter(sys.stdin), set(json.loads(os.environ['DG_REMOVABLE'])),
                            json.loads(os.environ.get('DG_APPROVED_UPGRADE', 'null')))

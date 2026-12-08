@@ -18,6 +18,7 @@ from dylathleen.api.abstract.view import (FileChooserComponent, FormComponent, I
                                           PanelComponent, SelectViewType, SingleSelectComponent, TextInputComponent, TextInputType)
 from dylathleen.daemon import client as backend
 from dylathleen.api.paths import CONFIG_DIR, CACHE_DIR
+from dylathleen.api.progress import Outcome, Phase, Progress
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.debget import catalogue, client, generator
@@ -259,10 +260,11 @@ class DebGetManager(SoftwareManager, SettingsController):
                 response = client.invoke({'operation': 'native', 'action': command, 'packages': names}, watcher,
                                          lambda text: self._confirm(watcher, components=[self._readonly(text)]), password)
             except FAILURES as error:
-                self._save_log([str(error)])
+                details = getattr(error, 'operation_log', ())
+                self._save_log([*details, str(error)] if str(error) else details)
                 raise
             self._save_log(response[0])
-            watcher.change_progress(100)
+            watcher.report_progress(Progress(Phase.FINALIZING))
             if command in {'install', 'remove', 'purge', 'reinstall', 'upgrade-one', 'upgrade-selected', 'upgrade'}:
                 # The daemon persists its inventory before reporting completion.
                 data = backend.load()
@@ -329,24 +331,26 @@ class DebGetManager(SoftwareManager, SettingsController):
 
     def upgrade(self, requirements, root_password, watcher):
         success = True
-        items = requirements.to_upgrade
-        for index, item in enumerate(items):
+        for item in requirements.to_upgrade:
             if watcher.should_stop():
                 raise backend.UpgradeCancelled()
+            watcher.begin_items((item.pkg,))
             name = item.pkg.deb_name
-            watcher.change_substatus(name)
             try:
                 self._native('upgrade-selected', watcher, None, item.pkg)
                 if name not in catalogue.registered():
                     raise DebGetError(self.i18n['debget.state_unchanged'])
-            except client.Cancelled:
-                raise backend.UpgradeCancelled() from None
-            except backend.AuthorizationDenied:
+            except (client.Cancelled, backend.AuthorizationDenied) as error:
+                watcher.finish_items((item.pkg,), Outcome.CANCELLED)
+                if isinstance(error, client.Cancelled):
+                    raise backend.UpgradeCancelled() from None
                 raise
             except FAILURES as error:
                 self._error(watcher, error)
+                watcher.finish_items((item.pkg,), Outcome.FAILED)
                 success = False
-            watcher.change_progress(round((index + 1) * 100 / len(items)))
+            else:
+                watcher.finish_items((item.pkg,), Outcome.SUCCESS)
         return success
 
     def system_upgrade_targets(self, requirements):
@@ -370,6 +374,8 @@ class DebGetManager(SoftwareManager, SettingsController):
         try:
             self._ask(watcher, f"{selected}\n\n{self.i18n['action.update.debget_scope']}")
             requirements = UpgradeRequirements([], [], [UpgradeRequirement(pkg) for pkg in packages], [])
+            watcher.set_operation_queue(packages)
+            watcher.report_progress(Progress(Phase.AUTHORIZING))
             with backend.upgrade_session(self.system_upgrade_targets(requirements)):
                 return self.upgrade(requirements, None, watcher)
         except (client.Cancelled, backend.UpgradeCancelled):

@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import re
+import selectors
 import shutil
 import stat
 import subprocess
@@ -32,39 +33,77 @@ def debget(request, peer):
         if token and not re.fullmatch(r'[a-zA-Z0-9_-]{1,512}', token):
             raise ValueError('Invalid token')
         request['token'] = token
-        with subprocess.Popen(['/usr/bin/python3', '-I', str(helper)], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dg.ENV) as proc:
-            proc.stdin.write(json.dumps(request).encode() + b'\n')
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, 'rb') as progress, os.fdopen(write_fd, 'wb') as writer:
+            env = {**dg.ENV, dg.PROGRESS_FD: str(write_fd)}
+            with subprocess.Popen(['/usr/bin/python3', '-I', str(helper)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, env=env, pass_fds=(write_fd,)) as proc:
+                writer.close()
+                proc.stdin.write(json.dumps(request).encode() + b'\n')
+                proc.stdin.flush()
+                transfer_debget_output(proc, progress, peer, reader, token)
+                if proc.wait():
+                    raise ValueError('deb-get transaction failed')
+
+
+def debget_output(output, progress):
+    with selectors.DefaultSelector() as selector:
+        selector.register(output, selectors.EVENT_READ, (False, dg.OutputFrames()))
+        selector.register(progress, selectors.EVENT_READ, (True, dg.OutputFrames()))
+        while selector.get_map():
+            for key, _ in selector.select():
+                structured, frames = key.data
+                data = os.read(key.fd, 65536)
+                for record in frames.feed(data):
+                    yield structured, record
+                if not data:
+                    selector.unregister(key.fileobj)
+
+
+def transfer_debget_output(proc, progress, peer, reader, token):
+    marker = dg.MARKER.encode()
+    credential = token.encode()
+    connected = True
+    peer.settimeout(5)
+    for structured, record in debget_output(proc.stdout, progress):
+        if credential:
+            record = record.replace(credential, b'[redacted]')
+        event = None
+        if structured or record.startswith(marker):
+            value = record if structured else record[len(marker):]
+            try:
+                payload = json.loads(value)
+                if isinstance(payload, dict):
+                    event = payload.get('event')
+            except (ValueError, UnicodeError):
+                pass
+        if structured:
+            if event != 'progress' or len(record) > 4096:
+                continue
+            record = marker + record
+        elif record.startswith(marker) and event not in {'transaction', 'error', 'apt-running', 'apt-finished', 'backups'}:
+            # Only the dedicated pipe can transmit machine measurements.
+            record = b'> ' + record
+        if connected:
+            try:
+                peer.sendall(record + b'\n')
+            except OSError:
+                connected = False
+        prompt = not structured and event == 'transaction'
+        eula = not structured and re.search(rb'Do you agree to the .+ EULA\?', record)
+        if prompt or eula:
+            answer = b''
+            if connected:
+                peer.settimeout(180)
+                try:
+                    answer = reader.readline(8)
+                except OSError:
+                    connected = False
+                peer.settimeout(5)
+            approved = answer == (b'yes\n' if prompt else b'1\n')
+            proc.stdin.write((b'yes\n' if approved else b'no\n') if prompt else
+                             (b'1\n' if approved else b'2\n'))
             proc.stdin.flush()
-            connected = True
-            peer.settimeout(5)
-            for line in proc.stdout:
-                if token:
-                    line = line.replace(token.encode(), b'[redacted]')
-                if connected:
-                    try:
-                        peer.sendall(line)
-                    except OSError:
-                        connected = False
-                prompt = False
-                if line.startswith(dg.MARKER.encode()):
-                    prompt = json.loads(line[len(dg.MARKER):]).get('event') == 'transaction'
-                eula = re.search(rb'Do you agree to the .+ EULA\?', line)
-                if prompt or eula:
-                    answer = b''
-                    if connected:
-                        peer.settimeout(180)
-                        try:
-                            answer = reader.readline(8)
-                        except OSError:
-                            connected = False
-                        peer.settimeout(5)
-                    approved = answer == (b'yes\n' if prompt else b'1\n')
-                    proc.stdin.write((b'yes\n' if approved else b'no\n') if prompt else
-                                     (b'1\n' if approved else b'2\n'))
-                    proc.stdin.flush()
-            if proc.wait():
-                raise ValueError('deb-get transaction failed')
 
 
 def destination(value, trusted=()):

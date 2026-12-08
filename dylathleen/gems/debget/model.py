@@ -85,4 +85,4 @@ class DebGetApplication(LaunchablePackage, SoftwarePackage):
 def action(name, online=False, refresh=True):
     key = 'debget.action.' + name
     return CustomSoftwareAction(key, key, ICON, name, requires_root=False, requires_internet=online,
-                                requires_confirmation=False, refresh=refresh)
+                                requires_confirmation=False, refresh=refresh, cancellable=name == 'bulk_upgrade')

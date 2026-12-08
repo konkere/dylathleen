@@ -1,4 +1,4 @@
-"""End-to-end checks inside the disposable Jammy CI guest with deb-get 0.4.7 installed."""
+"""End-to-end checks inside a disposable Jammy guest with native deb-get installed."""
 import importlib.util
 import json
 import os
@@ -11,17 +11,21 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
+from dylathleen.api.progress import Phase
 from dylathleen.daemon import client
 from dylathleen.gems.bin.client import BinRegistry
 from dylathleen.gems.debget.privileged import MARKER
 
 
 class Watcher:
+    def __init__(self):
+        self.measurements = []
+
     def print(self, text):
         print(text, flush=True)
 
-    def change_progress(self, value):
-        pass
+    def report_progress(self, event):
+        self.measurements.append(event)
 
 
 def invoke(action, name=None, approval='yes', user=False, **kwargs):
@@ -31,8 +35,16 @@ def invoke(action, name=None, approval='yes', user=False, **kwargs):
 
 
 def debget(action, name, approval):
-    _, events = client.debget({'operation': 'native', 'action': action, 'packages': [name] if name else []},
-                              '', Watcher(), lambda plan: approval == 'yes')
+    watcher = Watcher()
+    lines, events = client.debget({'operation': 'native', 'action': action, 'packages': [name] if name else []},
+                                  '', watcher, lambda plan: approval == 'yes')
+    if action in ('install', 'reinstall', 'remove', 'purge'):
+        assert any(p.phase is Phase.APPLYING and p.fraction is not None for p in watcher.measurements), watcher.measurements
+    if action == 'install' and name == 'dylath-test-direct':
+        from dylathleen.gems.debget.privileged import curl_measurement, wget_measurement
+
+        assert any(p.phase is Phase.DOWNLOADING and p.fraction is not None for p in watcher.measurements), watcher.measurements
+        assert all(wget_measurement(line) is None and curl_measurement(line) is None for line in lines), lines
     for event in events:
         print(MARKER + json.dumps(event))
 
