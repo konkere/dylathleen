@@ -19,6 +19,8 @@ ACTIONS = {'update', 'catalogue', 'upgrade', 'install', 'upgrade-one', 'upgrade-
            'purge', 'show'}
 RECIPES = {'backups', 'restore', 'delete', 'save'}
 
+DPKG_DATABASE_FRAME = re.compile(rb'\(Reading database \.\.\.(?: (?:[0-9]{1,2}|100)%)?')
+
 
 def debget(request, peer):
     # Keep the helper and its APT hooks from the same package generation throughout dpkg unpack.
@@ -64,6 +66,7 @@ def transfer_debget_output(proc, progress, peer, reader, token):
     marker = dg.MARKER.encode()
     credential = token.encode()
     connected = True
+    apt_running = False
     peer.settimeout(5)
     for structured, record in debget_output(proc.stdout, progress):
         if credential:
@@ -81,7 +84,11 @@ def transfer_debget_output(proc, progress, peer, reader, token):
             if event != 'progress' or len(record) > 4096:
                 continue
             record = marker + record
-        elif record.startswith(marker) and event not in {'transaction', 'error', 'apt-running', 'apt-finished', 'backups'}:
+        elif event in ('apt-running', 'apt-finished'):
+            apt_running = event == 'apt-running'
+        elif apt_running and DPKG_DATABASE_FRAME.fullmatch(record.strip()):
+            continue
+        elif record.startswith(marker) and event not in {'transaction', 'error', 'backups'}:
             # Only the dedicated pipe can transmit machine measurements.
             record = b'> ' + record
         if connected:

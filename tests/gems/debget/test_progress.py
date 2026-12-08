@@ -96,3 +96,41 @@ class DebGetProgressTest(TestCase):
             self.assertIn('--max-redirs', call.call_args.args[0])
             privileged.curl([*github, 'https://example.com/download'])
             self.assertNotIn('/run/private/curlrc', call.call_args.args[0])
+
+    def test_dpkg_database_frames_are_filtered_only_inside_the_guarded_apt_phase(self):
+        def event(kind):
+            return privileged.MARKER.encode() + json.dumps({'event': kind}).encode()
+
+        start = event('apt-running')
+        finish = event('apt-finished')
+        frame = b'(Reading database ... 5%'
+        final = b'(Reading database ... 586935 files and directories currently installed.)'
+        warning = b"dpkg: warning: missing 'Maintainer' field"
+        other = b'(Reading database ... 100% complete after retry)'
+        peer = Mock()
+        proc = SimpleNamespace(stdout=None, stdin=io.BytesIO())
+        records = [frame, start, b'(Reading database ...', frame, b'(Reading database ... 100%',
+                   final, warning, other, b'0.2%', finish, frame]
+        with patch.object(operations, 'debget_output', return_value=iter((False, record) for record in records)):
+            operations.transfer_debget_output(proc, None, peer, io.BytesIO(), '')
+        sent = [call.args[0].rstrip(b'\n') for call in peer.sendall.call_args_list]
+        self.assertEqual([frame, start, final, warning, other, b'0.2%', finish, frame], sent)
+
+    def test_empty_padded_curl_meter_is_measured_only_on_guarded_stderr(self):
+        proc = Mock()
+        proc.stderr.read1.side_effect = [
+            b'\r' + b' ' * 74 + b'0.2%\r' + b' ' * 74 + b'0.3%\r',
+            b'0.2%\ncurl: (22) The requested URL returned error: 404\n', b'',
+        ]
+        proc.wait.return_value = 22
+        captured = io.BytesIO()
+        with (patch.dict(os.environ, {privileged.PROGRESS_FD: 'unused'}),
+              patch.object(subprocess, 'Popen') as launch,
+              patch.object(privileged, 'report_progress') as report,
+              patch.object(privileged.sys, 'stderr', SimpleNamespace(buffer=captured))):
+            launch.return_value.__enter__.return_value = proc
+            args = ['--disable', '--fail', '--progress-bar', '--output', '/tmp/fixture', 'https://example.invalid/deb']
+            self.assertEqual(22, privileged.curl(args))
+        self.assertEqual([0.2, 0.3], [call.kwargs['percent'] for call in report.call_args_list if 'percent' in call.kwargs])
+        self.assertEqual(b'0.2%\ncurl: (22) The requested URL returned error: 404\n', captured.getvalue())
+        self.assertIsNone(privileged.curl_measurement(' ' * 74 + '0.2%'))

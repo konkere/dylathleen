@@ -13,7 +13,7 @@ import signal
 import stat
 import subprocess
 import sys
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import urlsplit
@@ -32,6 +32,7 @@ WGET_FRAME = re.compile(
     r'(?P<size>\d{1,12}(?:\.\d{1,5})?[KMGT]?)\s+'
     r'(?P<rate>\d{1,12}(?:\.\d{1,5})?[KMGT]?B/s|--\.-[KMGT]?B/s)(?:\s.*)?$')
 CURL_FRAME = re.compile(r'^\s*[# =<>O-]+(?:(?P<percent>\d{1,3}\.\d+)%)?\s*$')
+CURL_EMPTY_BAR = re.compile(r' {14,}(?P<percent>\d{1,3}\.\d)%')
 LIMIT = 256 * 1024
 SELECTED_UPGRADE = 'upgrade-selected'
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C',
@@ -457,7 +458,13 @@ def scaled_bytes(value):
     return int(float(value[:-1] if power else value) * 1024 ** power)
 
 
-def curl_measurement(line):
+def curl_measurement(line, *, allow_empty_bar=False):
+    # curl uses a padded numeric field even before the first '#' fits.
+    # This form is only meaningful on the guarded curl stderr stream.
+    if allow_empty_bar:
+        match = CURL_EMPTY_BAR.fullmatch(line)
+        if match and float(match['percent']) <= 100:
+            return {'percent': float(match['percent'])}
     match = CURL_FRAME.fullmatch(line)
     if not match or not any(char in line for char in '#O'):
         return
@@ -474,7 +481,7 @@ def run_download(command, measurement):
         while True:
             chunk = proc.stderr.read1(65536)
             for record in frames.feed(chunk):
-                progress = measurement(record.decode(errors='replace').strip())
+                progress = measurement(record.decode(errors='replace').rstrip())
                 if progress is None:
                     sys.stderr.buffer.write(record + b'\n')
                     sys.stderr.buffer.flush()
@@ -510,7 +517,7 @@ def curl(args):
             and urlsplit(args[-1]).netloc == 'api.github.com' and args[-1].startswith('https://api.github.com/repos/')):
         args = [*args[:-1], '--config', config, '--max-redirs', '0', args[-1]]
     if args[:2] == ['--disable', '--fail'] and '--progress-bar' in args and '--output' in args:
-        return run_download(['/usr/bin/curl', *args], curl_measurement)
+        return run_download(['/usr/bin/curl', *args], partial(curl_measurement, allow_empty_bar=True))
     return subprocess.call(['/usr/bin/curl', *args], env=ENV)
 
 
