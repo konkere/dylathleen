@@ -40,9 +40,9 @@ class PackageListTest(TestCase):
 
     def wait_for_action(self):
         deadline = monotonic() + 5
-        while not self.window.progress_bar.isHidden() and monotonic() < deadline:
+        while not self.window.operation_progress.isHidden() and monotonic() < deadline:
             QTest.qWait(10)
-        self.assertTrue(self.window.progress_bar.isHidden())
+        self.assertTrue(self.window.operation_progress.isHidden())
 
     def test_empty_inventory_and_empty_search_keep_navigation_available(self):
         manager = self.window.manager

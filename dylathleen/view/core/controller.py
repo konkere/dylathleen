@@ -10,11 +10,12 @@ from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, CustomSoftwareAction
 from dylathleen.api.abstract.view import TabGroupComponent
 from dylathleen.api.exception import NoInternetException, OperationOutcomeUnknown
+from dylathleen.api.progress import Outcome, Phase, Progress
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.html import bold
 from dylathleen.commons.regex import RE_URL
 from dylathleen.commons.util import sanitize_command_input
-from dylathleen.daemon.client import UpgradeCancelled, upgrade_session
+from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled, upgrade_session
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.settings import GenericSettingsManager
 from dylathleen.view.core.update import check_for_update
@@ -254,15 +255,35 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
     def upgrade(self, requirements: GenericUpgradeRequirements, root_password: Optional[str], handler: ProcessWatcher) -> bool:
         targets = self.system_upgrade_targets(requirements)
         success = True
+        if any(targets.values()):
+            handler.report_progress(Progress(Phase.AUTHORIZING))
         with upgrade_session(targets):
             for man, man_reqs in requirements.sub_requirements.items():
                 if handler.should_stop():
                     raise UpgradeCancelled()
-                requirements.attempted_types.update(type(req.pkg) for req in man_reqs.to_upgrade or ())
+                packages = tuple(req.pkg for req in man_reqs.to_upgrade or ())
+                if not packages:
+                    continue
+                requirements.attempted_types.update(map(type, packages))
+                handler.begin_items(packages)
                 try:
-                    success = bool(man.upgrade(man_reqs, root_password, handler)) and success
+                    updated = bool(man.upgrade(man_reqs, root_password, handler))
                 except OperationOutcomeUnknown:
                     requirements.outcome_unknown = True
+                    handler.finish_items(packages, Outcome.UNKNOWN)
+                    continue
+                except (AuthorizationDenied, UpgradeCancelled):
+                    handler.finish_active_items(Outcome.CANCELLED)
+                    raise
+                except Exception:
+                    handler.finish_active_items(Outcome.UNKNOWN)
+                    raise
+                if handler.should_stop():
+                    handler.finish_active_items(Outcome.CANCELLED)
+                    raise UpgradeCancelled()
+                handler.finish_items(packages, Outcome.SUCCESS if updated else
+                                     Outcome.FAILED if len(packages) == 1 else Outcome.UNKNOWN)
+                success = updated and success
         return success and not requirements.outcome_unknown
 
     def system_upgrade_targets(self, requirements: GenericUpgradeRequirements) -> dict:

@@ -9,7 +9,7 @@ from typing import List, Type, Set, Tuple, Optional, Dict, Any
 from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect
 from PyQt5.QtGui import QIcon, QWindowStateChangeEvent, QCursor, QCloseEvent, QShowEvent
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QHeaderView, QToolBar, \
-    QLabel, QPlainTextEdit, QProgressBar, QPushButton, QComboBox, QApplication, QListView, QSizePolicy, \
+    QLabel, QPlainTextEdit, QPushButton, QComboBox, QApplication, QListView, QSizePolicy, \
     QMenu, QHBoxLayout, QToolButton
 
 from dylathleen.api import user
@@ -34,12 +34,13 @@ from dylathleen.view.qt.components import new_spacer, IconButton, QtComponentsMa
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
+from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.screenshots import ScreenshotsDialog
 from dylathleen.view.qt.settings import SettingsWindow
 from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPackage, DowngradePackage, ShowPackageInfo, \
-    ShowPackageHistory, SearchPackages, InstallPackage, AnimateProgress, NotifyPackagesReady, \
+    ShowPackageHistory, SearchPackages, InstallPackage, NotifyPackagesReady, \
     ListWarnings, \
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
@@ -366,9 +367,6 @@ class ManageWindow(QWidget):
         self.thread_install = InstallPackage(manager=self.manager, icon_cache=self.icon_cache, i18n=self.i18n)
         self._bind_async_action(self.thread_install, finished_call=self._finish_install)
 
-        self.thread_animate_progress = AnimateProgress()
-        self.thread_animate_progress.signal_change.connect(self._update_progress)
-
         self.thread_notify_pkgs_ready = NotifyPackagesReady()
         self.thread_notify_pkgs_ready.signal_changed.connect(self._update_package_data)
         self.thread_notify_pkgs_ready.signal_finished.connect(self._update_state_when_pkgs_ready)
@@ -421,24 +419,12 @@ class ManageWindow(QWidget):
 
         self.layout.addWidget(self.container_bottom)
 
-        self.container_progress = QCustomToolbar(spacing=0, policy_height=QSizePolicy.Fixed)
-        self.container_progress.setObjectName('container_progress')
-        self.container_progress.add_space()
-
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setObjectName('progress_manage')
-        self.progress_bar.setCursor(QCursor(Qt.WaitCursor))
-        self.progress_bar.setMinimumWidth(160)
-
-        self.progress_bar.setTextVisible(False)
-        self.container_progress.add_widget(self.progress_bar)
-        self.bt_cancel_action = QPushButton()
+        self.operation_progress = OperationProgressPanel(self.i18n, self)
+        self.bt_cancel_action = self.operation_progress.cancel
         self.bt_cancel_action.clicked.connect(self._cancel_package_action)
-        self.bt_cancel_action.hide()
-        self.container_progress.add_widget(self.bt_cancel_action)
         self._cancellable_action: Optional[AsyncAction] = None
-        self.container_progress.add_space()
-        self.layout.addWidget(self.container_progress)
+        self._progress_run = None
+        self.layout.addWidget(self.operation_progress)
 
         self.filter_only_apps = True
         self.filter_only_verified = False
@@ -446,7 +432,6 @@ class ManageWindow(QWidget):
         self.filter_updates = False
         self.filter_installed = False
         self._maximized = False
-        self.progress_controll_enabled = True
         self._post_upgrade_failed = None
         self.recent_uninstall = False
 
@@ -491,10 +476,9 @@ class ManageWindow(QWidget):
     def update_custom_actions(self):
         self.custom_actions = [a for a in self.manager.gen_custom_actions()]
 
-    def _update_process_progress(self, val: int):
-        if self.progress_controll_enabled:
-            self.progress_bar.setTextVisible(True)
-            self.thread_animate_progress.set_progress(val)
+    def _update_process_progress(self, event):
+        if event.run is self._progress_run and self._progress_run is not None:
+            self.operation_progress.render(event.current, event.queue)
 
     def _change_status(self, status: str = None):
         if status:
@@ -563,8 +547,7 @@ class ManageWindow(QWidget):
             action.signal_message.connect(self._show_message)
             action.signal_status.connect(self._change_label_status)
             action.signal_substatus.connect(self._change_label_substatus)
-            action.signal_progress.connect(self._update_process_progress)
-            action.signal_progress_control.connect(self.set_progress_controll)
+            action.signal_operation_progress.connect(self._update_process_progress)
             action.signal_root_password.connect(self._pause_and_ask_root_password)
 
             self.signal_user_res.connect(action.confirm)
@@ -572,7 +555,6 @@ class ManageWindow(QWidget):
         return action
 
     def _ask_confirmation(self, msg: dict):
-        self.thread_animate_progress.pause()
         extra_widgets = [to_widget(comp=c, i18n=self.i18n) for c in msg['components']] if msg.get('components') else None
         diag = ConfirmationDialog(title=msg['title'],
                                   body=msg['body'],
@@ -590,22 +572,17 @@ class ManageWindow(QWidget):
                                   scroll_content=msg.get('scroll_content', True))
         diag.ask()
         res = diag.confirmed
-        self.thread_animate_progress.animate()
         self.signal_user_res.emit(res)
 
     def _pause_and_ask_root_password(self):
         action = self.sender()
-        self.thread_animate_progress.pause()
         valid, password = RootDialog.ask_password(self.context, i18n=self.i18n, comp_manager=self.comp_manager,
                                                   cache_password=not isinstance(action, UpgradeSelected))
 
-        self.thread_animate_progress.animate()
         action.set_root_password(valid, password)
 
     def _show_message(self, msg: dict):
-        self.thread_animate_progress.pause()
         dialog.show_message(title=msg['title'], body=msg['body'], type_=msg['type'])
-        self.thread_animate_progress.animate()
 
     def _show_warnings(self, warnings: List[str]):
         if warnings:
@@ -681,7 +658,7 @@ class ManageWindow(QWidget):
         self.begin_apply_filters()
 
     def _update_state_when_pkgs_ready(self):
-        if self.progress_bar.isVisible():
+        if self.operation_progress.isVisible():
             return
 
         self._reorganize()
@@ -782,7 +759,8 @@ class ManageWindow(QWidget):
             return
 
         self._begin_action(action_label='{} {}'.format(self.i18n['manage_window.status.uninstalling'], pkg.model.name),
-                           action_id=ACTION_UNINSTALL)
+                           action_id=ACTION_UNINSTALL,
+                           worker=self.thread_uninstall, package=pkg)
         self.comp_manager.set_groups_visible(False, GROUP_UPPER_BAR, GROUP_LOWER_BTS)
         self._handle_console_option(True)
 
@@ -889,7 +867,7 @@ class ManageWindow(QWidget):
         self.label_substatus.setText('<p>{}</p>'.format(substatus))
         if not substatus:
             self.toolbar_substatus.hide()
-        elif not self.toolbar_substatus.isVisible() and self.progress_bar.isVisible():
+        elif not self.toolbar_substatus.isVisible() and self.operation_progress.isVisible():
             self.toolbar_substatus.show()
 
     def _reorganize(self):
@@ -1156,9 +1134,6 @@ class ManageWindow(QWidget):
             self.resize(new_width, self.height())
             self.setMinimumWidth(new_width)
 
-    def set_progress_controll(self, enabled: bool):
-        self.progress_controll_enabled = enabled
-
     def upgrade_selected(self):
         self._start_upgrade(self.matched_packages)
 
@@ -1167,7 +1142,7 @@ class ManageWindow(QWidget):
 
     def _start_upgrade(self, packages, explicit_package=False):
         self._begin_action(action_label=self.i18n['manage_window.status.upgrading'],
-                           action_id=ACTION_UPGRADE)
+                           action_id=ACTION_UPGRADE, worker=self.thread_update)
         self.comp_manager.set_components_visible(False)
         self._handle_console_option(True)
         self.thread_update.pkgs = packages
@@ -1178,6 +1153,7 @@ class ManageWindow(QWidget):
     def _finish_upgrade_selected(self, res: dict):
         self._finish_action()
 
+        self._append_queue_summary(res.get('queue'))
         if res.get('id'):
             self._write_operation_logs('upgrade', custom_log_file=f"{UpgradeSelected.UPGRADE_LOGS_DIR}/{res['id']}.log")
             sum_log_file = UpgradeSelected.SUMMARY_FILE.format(res['id'])
@@ -1214,10 +1190,17 @@ class ManageWindow(QWidget):
     def _update_action_output(self, output: str):
         self.textarea_details.appendPlainText(output)
 
-    def _begin_action(self, action_label: str, action_id: int = None):
-        self.thread_animate_progress.stop = False
-        self.thread_animate_progress.start()
-        self.progress_bar.setVisible(True)
+    def _append_queue_summary(self, queue):
+        if queue is not None:
+            self._update_action_output(self.operation_progress.queue_text(queue, final=True))
+
+    def _begin_action(self, action_label: str, action_id: int = None, worker=None, package=None):
+        self._progress_run = object()
+        label = package.model.name if package else ''
+        if worker is not None:
+            worker.prepare_progress(self._progress_run, label)
+        self.operation_progress.begin(label)
+
 
         if action_id is not None:
             self.comp_manager.save_states(action_id, only_visible=True)
@@ -1245,12 +1228,8 @@ class ManageWindow(QWidget):
             self.bt_cancel_action.setEnabled(False)
 
     def _finish_action(self, action_id: int = None):
-        self.thread_animate_progress.stop = True
-        self.thread_animate_progress.wait(msecs=1000)
-
-        self.progress_bar.setVisible(False)
-        self.progress_bar.setValue(0)
-        self.progress_bar.setTextVisible(False)
+        self._progress_run = None
+        self.operation_progress.hide()
         self._cancellable_action = None
         self.bt_cancel_action.hide()
 
@@ -1261,7 +1240,6 @@ class ManageWindow(QWidget):
         self._change_status()
         self._change_label_substatus('')
         self._set_table_enabled(True)
-        self.progress_controll_enabled = True
 
     def begin_downgrade(self, pkg: PackageView):
         pwd, proceed = self._ask_root_password(SoftwareAction.DOWNGRADE, pkg)
@@ -1271,7 +1249,7 @@ class ManageWindow(QWidget):
 
         self.table_apps.stop_file_downloader()
         label = f"{self.i18n['manage_window.status.downgrading']} {pkg.model.name}"
-        self._begin_action(action_label=label, action_id=ACTION_DOWNGRADE)
+        self._begin_action(action_label=label, action_id=ACTION_DOWNGRADE, worker=self.thread_downgrade, package=pkg)
         self.comp_manager.set_components_visible(False)
         self._handle_console_option(True)
 
@@ -1413,7 +1391,8 @@ class ManageWindow(QWidget):
         if not proceed:
             return
 
-        self._begin_action('{} {}'.format(self.i18n['manage_window.status.installing'], pkg.model.name), action_id=ACTION_INSTALL)
+        self._begin_action('{} {}'.format(self.i18n['manage_window.status.installing'], pkg.model.name),
+                           action_id=ACTION_INSTALL, worker=self.thread_install, package=pkg)
         self.comp_manager.set_groups_visible(False, GROUP_UPPER_BAR, GROUP_LOWER_BTS)
         self._handle_console_option(True)
 
@@ -1542,9 +1521,6 @@ class ManageWindow(QWidget):
             if self._can_notify_user():
                 util.notify_user('{}: {}'.format(res['pkg'].model.name, self.i18n['notification.install.failed']))
 
-    def _update_progress(self, value: int):
-        self.progress_bar.setValue(value)
-
     def begin_execute_custom_action(self, pkg: Optional[PackageView], action: CustomSoftwareAction):
         if pkg is None and action.requires_confirmation and \
                 not ConfirmationDialog(title=self.i18n['confirmation'].capitalize(),
@@ -1572,7 +1548,8 @@ class ManageWindow(QWidget):
         if action.refresh:
             self.table_apps.stop_file_downloader()
 
-        self._begin_action(action_label=action_label, action_id=ACTION_CUSTOM_ACTION)
+        self._begin_action(action_label=action_label, action_id=ACTION_CUSTOM_ACTION,
+                           worker=self.thread_custom_action, package=pkg)
         self.comp_manager.set_components_visible(False)
         self._handle_console_option(True)
 
@@ -1585,6 +1562,7 @@ class ManageWindow(QWidget):
 
     def _finish_execute_custom_action(self, res: dict):
         self._finish_action()
+        self._append_queue_summary(res.get('queue'))
 
         if res['success']:
             if res['action'].refresh:

@@ -80,6 +80,21 @@ class ProcessWatcher:
         :return:
         """
 
+    def report_progress(self, progress):
+        """Report a measurement or an indeterminate phase of the current operation."""
+
+    def set_operation_queue(self, packages):
+        """Register the approved, fixed set of queue items."""
+
+    def begin_items(self, packages):
+        """Set the current item or native transaction group."""
+
+    def finish_items(self, packages, outcome):
+        """Report the verified outcome for these queue items."""
+
+    def finish_active_items(self, outcome):
+        """Report the outcome for the current subset without touching the rest of the queue."""
+
     def enable_progress_controll(self):
         """Allow the current operation to report measured progress."""
 

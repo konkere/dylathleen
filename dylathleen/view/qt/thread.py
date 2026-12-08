@@ -4,6 +4,7 @@ import sys
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta
 from html import escape
 from io import StringIO
@@ -26,6 +27,7 @@ from dylathleen.api.abstract.view import MessageType, MultipleSelectComponent, I
     FormComponent, ViewComponent
 from dylathleen.api.exception import NoInternetException, OperationOutcomeUnknown
 from dylathleen.api.paths import LOGS_DIR
+from dylathleen.api.progress import OperationQueue, Outcome, Phase, Progress, ProgressEvent, package_key
 from dylathleen.commons.internet import InternetChecker
 from dylathleen.commons.regex import RE_URL
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
@@ -50,9 +52,8 @@ class AsyncAction(QThread, ProcessWatcher):
     signal_message = pyqtSignal(dict)  # asks the GUI to show an error popup
     signal_status = pyqtSignal(str)  # changes the GUI status message
     signal_substatus = pyqtSignal(str)  # changes the GUI substatus message
-    signal_progress = pyqtSignal(int)
+    signal_operation_progress = pyqtSignal(object)
     signal_root_password = pyqtSignal()
-    signal_progress_control = pyqtSignal(bool)
 
     def __init__(self, i18n: I18n, root_password: Optional[Tuple[bool, str]] = None):
         super(AsyncAction, self).__init__()
@@ -61,6 +62,49 @@ class AsyncAction(QThread, ProcessWatcher):
         self.confirmation_res = None
         self.root_password = root_password
         self.stop = False
+        self.prepare_progress(None)
+
+    def prepare_progress(self, run, label=''):
+        self._progress_run = run
+        self._progress_label = label
+        self._current_progress = Progress(Phase.PREPARING, label=label)
+        self._operation_queue = None
+        self._last_progress_event = None
+
+    def _emit_progress(self):
+        event = ProgressEvent(self._progress_run, self._current_progress, self.queue_progress())
+        if self._progress_run is not None and event != self._last_progress_event:
+            self._last_progress_event = event
+            self.signal_operation_progress.emit(event)
+
+    def report_progress(self, progress):
+        self._current_progress = replace(progress, label=progress.label or self._progress_label)
+        self._emit_progress()
+
+    def set_operation_queue(self, packages):
+        self._operation_queue = OperationQueue(packages)
+        self._emit_progress()
+
+    def queue_progress(self):
+        if self._operation_queue is not None:
+            return self._operation_queue.snapshot()
+
+    def begin_items(self, packages):
+        packages = tuple(packages)
+        if self._operation_queue is not None:
+            self._operation_queue.active = packages
+        self._progress_label = ', '.join(package.name for package in packages)
+        self.report_progress(Progress(Phase.PREPARING))
+
+    def finish_items(self, packages, outcome):
+        if self._operation_queue is not None:
+            self._operation_queue.finish(packages, outcome)
+            self._emit_progress()
+
+    def finish_active_items(self, outcome):
+        if self._operation_queue is not None:
+            self.finish_items(self._operation_queue.active, outcome)
+            self._operation_queue.active = ()
 
     def request_confirmation(self, title: str, body: str, components: List[ViewComponent] = None,
                              confirmation_label: str = None, deny_label: str = None, deny_button: bool = True,
@@ -70,6 +114,8 @@ class AsyncAction(QThread, ProcessWatcher):
                              min_height: Optional[int] = None,
                              max_width: Optional[int] = None, count_selected: bool = False,
                              scroll_content: bool = True) -> bool:
+        previous = self._current_progress
+        self.report_progress(Progress(Phase.CONFIRMING))
         self.wait_confirmation = True
         self.signal_confirmation.emit({'title': title, 'body': body, 'components': components,
                                        'confirmation_label': confirmation_label, 'deny_label': deny_label,
@@ -78,12 +124,16 @@ class AsyncAction(QThread, ProcessWatcher):
                                        'min_height': min_height, 'max_width': max_width, 'count_selected': count_selected,
                                        'scroll_content': scroll_content})
         self.wait_user()
+        self.report_progress(previous)
         return self.confirmation_res
 
     def request_root_password(self) -> Tuple[bool, Optional[str]]:
+        previous = self._current_progress
+        self.report_progress(Progress(Phase.AUTHORIZING))
         self.wait_confirmation = True
         self.signal_root_password.emit()
         self.wait_user()
+        self.report_progress(previous)
         res = self.root_password
         self.root_password = None
         return res
@@ -117,18 +167,8 @@ class AsyncAction(QThread, ProcessWatcher):
     def change_substatus(self, substatus: str):
         self.signal_substatus.emit(substatus)
 
-    def change_progress(self, val: int):
-        if val is not None:
-            self.signal_progress.emit(val)
-
     def should_stop(self):
         return self.stop or self.isInterruptionRequested()
-
-    def enable_progress_controll(self):
-        self.signal_progress_control.emit(True)
-
-    def disable_progress_controll(self):
-        self.signal_progress_control.emit(False)
 
     def request_reboot(self, msg: str) -> bool:
         if self.request_confirmation(title=self.i18n['action.request_reboot.title'],
@@ -338,6 +378,12 @@ class UpgradeSelected(AsyncAction):
             self.pkgs = None
             self.explicit_package = False
             self.root_password = None
+            queue = self.queue_progress()
+            if queue is not None:
+                result['queue'] = queue
+                result['updated'] = queue.succeeded
+                if queue.unknown:
+                    result['unknown'] = True
             self.notify_finished(result)
 
     def _run_upgrade(self, result):
@@ -354,12 +400,9 @@ class UpgradeSelected(AsyncAction):
         if not to_update:
             return
 
-        if len(to_update) > 1:
-            self.disable_progress_controll()
-        else:
-            self.enable_progress_controll()
-
-        models = [view.model for view in to_update]
+        models = list({package_key(view.model): view.model for view in to_update}.values())
+        if len(models) == 1:
+            self.begin_items(models)
 
         self.change_substatus(self.i18n['action.update.requirements.status'])
         requirements = self.manager.get_upgrade_requirements(models, None, self)
@@ -414,6 +457,12 @@ class UpgradeSelected(AsyncAction):
         if not can_upgrade:
             return
 
+        targets = [req.pkg for req in requirements.to_upgrade]
+        blocked = [req.pkg for req in requirements.cannot_upgrade or ()]
+        self.set_operation_queue((*targets, *blocked))
+        executable = set(map(package_key, targets))
+        self.finish_items((pkg for pkg in blocked if package_key(pkg) not in executable), Outcome.SKIPPED)
+
         if not self.internet_checker.is_available():
             self.print(self.i18n['internet.required'])
             return
@@ -444,7 +493,6 @@ class UpgradeSelected(AsyncAction):
             self.change_substatus('')
 
         if result['success']:
-            result['updated'] = len(requirements.to_upgrade or ())
             if should_trim and not self.should_stop():
                 self._trim_disk(root_password)
 
@@ -866,6 +914,9 @@ class CustomAction(AsyncAction):
             self.pkg = None
             self.custom_action = None
             self.root_pwd = None
+            queue = self.queue_progress()
+            if queue is not None:
+                res['queue'] = queue
             self.notify_finished(res)
 
 
