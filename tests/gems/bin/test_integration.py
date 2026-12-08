@@ -55,7 +55,8 @@ class ReleaseHandler(BaseHTTPRequestHandler):
             else:
                 body = b'other asset'
             self.send_response(200)
-            self.send_header('Content-Length', str(len(body)))
+            if self.server.asset_length_known:
+                self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             try:
                 for start in range(0, len(body), 16):
@@ -110,6 +111,10 @@ class Watcher(ProcessWatcher):
         self.fields = []
         self.errors = []
         self.progress = []
+        self.lines = []
+
+    def print(self, text):
+        self.lines.append(text)
 
     def report_progress(self, progress):
         self.progress.append(progress)
@@ -165,6 +170,7 @@ class BinIntegrationTest(unittest.TestCase):
         server.latest = 'v2.0.0'
         server.fail_checks = False
         server.asset_interval = 0
+        server.asset_length_known = True
         server.asset_started = Event()
         self.server = server
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -207,6 +213,17 @@ class BinIntegrationTest(unittest.TestCase):
         self.assertEqual('v1.0.0', entry['version'])
         self.assertTrue(any(progress.phase is Phase.DOWNLOADING and progress.fraction is not None
                             and 0 < progress.fraction < 1 for progress in self.watcher.progress), self.watcher.progress)
+
+    def test_native_download_without_length_reports_only_received_bytes(self):
+        self.server.asset_interval = .12
+        self.server.asset_length_known = False
+        release = self.repository('https://github.com/example/tool').release('v1.0.0')
+        with BinCommand('bin', watcher=self.watcher) as command:
+            command.install(release.url, release.assets[0].name, 'tool-v1.0.0/tool')
+        transfers = [p for p in self.watcher.progress if p.bytes_done]
+        self.assertTrue(transfers)
+        self.assertTrue(all(p.fraction is None and p.bytes_total is None for p in transfers))
+        self.assertFalse(any('?%' in line for line in self.watcher.lines))
 
     def installed(self):
         return self.manager.read_installed(None, -1, True, None, True).installed[0]

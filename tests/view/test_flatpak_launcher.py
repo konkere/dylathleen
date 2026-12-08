@@ -227,7 +227,8 @@ class FlatpakLauncherDialogTest(TestCase):
         watcher = Mock()
         with (patch.object(controller, 'LauncherSettings', return_value=self.settings),
               patch.object(controller.flatpak, 'get_version'), patch.object(controller.flatpak, 'uninstall'),
-              patch.object(controller, 'ProcessHandler', return_value=Mock(handle_simple=handler))):
+              patch.object(controller.transaction, 'run_user', return_value=None),
+              patch.object(controller.transaction, 'run_cli', handler)):
             self.assertFalse(manager.uninstall(self.package, None, watcher, None).success)
             self.assertTrue((store.path / 'gedit-test').exists())
             self.assertTrue(manager.uninstall(self.package, None, watcher, None).success)

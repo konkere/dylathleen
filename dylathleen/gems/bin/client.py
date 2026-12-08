@@ -23,8 +23,8 @@ POLL_INTERVAL = 0.25
 _SIZE = r'[0-9]{1,12}(?:\.[0-9]{1,5})? (?:[kKMGT]i?B|B)'
 _DURATION = r'(?:[0-9]+(?:\.[0-9]+)?(?:ns|µs|ms|s|m|h))+'
 _METER = re.compile(
-    rf'(?P<done>{_SIZE}) / (?P<total>{_SIZE}) +\[[-_<> =]+\] (?P<percent>\d{{1,3}}(?:\.\d+)?)% '
-    rf'(?P<rate>{_SIZE}|\?) p/s (?:\?|(?:ETA )?{_DURATION})'
+    rf'(?P<done>{_SIZE})(?: / (?P<total>{_SIZE}))? +\[[-_<> =]+\] (?P<percent>\?|\d{{1,3}}(?:\.\d+)?)% '
+    rf'(?P<rate>{_SIZE}|\?) p/s (?:\?|(?:ETA )?-?{_DURATION})'
 )
 _SEP = re.compile(r'[\r\n]+')
 _ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
@@ -69,12 +69,12 @@ class TransferOutput:
             separator = _SEP.search(self.pending)
             if frame and (not separator or frame.start() < separator.start()):
                 self._log(self.pending[:frame.start()])
-                percent = float(frame['percent'])
-                if 0 <= percent <= 100:
-                    rate = _bytes(frame['rate']) if frame['rate'] != '?' else None
-                    self.watcher.report_progress(Progress(Phase.DOWNLOADING, percent=percent,
-                                                          bytes_done=_bytes(frame['done']),
-                                                          bytes_total=_bytes(frame['total']), bytes_per_second=rate))
+                total = _bytes(frame['total']) if frame['total'] else None
+                percent = float(frame['percent']) if total and frame['percent'] != '?' else None
+                rate = _bytes(frame['rate']) if frame['rate'] != '?' else None
+                self.watcher.report_progress(Progress(Phase.DOWNLOADING, percent=percent,
+                                                      bytes_done=_bytes(frame['done']),
+                                                      bytes_total=total, bytes_per_second=rate))
                 self.pending = self.pending[frame.end():]
             elif separator:
                 self._log(self.pending[:separator.start()])

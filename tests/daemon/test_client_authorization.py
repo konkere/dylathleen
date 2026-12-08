@@ -40,7 +40,7 @@ class AuthorizationTest(TestCase):
                 debget_client.invoke({'operation': 'recipe'}, Mock(), Mock())
 
     def test_upgrade_stops_on_denial_and_continues_after_package_error(self):
-        items = [SimpleNamespace(pkg=SimpleNamespace(deb_name=name, path=name)) for name in ('first', 'second')]
+        items = [SimpleNamespace(pkg=SimpleNamespace(deb_name=name, name=name, path=name)) for name in ('first', 'second')]
         requirements = SimpleNamespace(to_upgrade=items)
         for manager_class, operation in ((BinManager, '_update'), (DebGetManager, '_native')):
             for failure, packages in ((client.AuthorizationDenied('Denied'), ['first']),
@@ -51,8 +51,7 @@ class AuthorizationTest(TestCase):
                     watcher = Mock(should_stop=Mock(return_value=False))
                     update = Mock(side_effect=[failure, None])
                     setattr(manager, operation, update)
-                    if manager_class is DebGetManager:
-                        manager.i18n = {}
+                    manager.i18n = {'bin.update.skipped': 'Skipped {}'}
                     with patch('dylathleen.gems.debget.controller.catalogue.registered', return_value=packages):
                         if isinstance(failure, client.AuthorizationDenied):
                             with self.assertRaises(client.AuthorizationDenied):
