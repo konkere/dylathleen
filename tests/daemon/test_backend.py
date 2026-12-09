@@ -128,14 +128,20 @@ class CacheTest(unittest.TestCase):
             response = Mock(status_code=200)
             response.iter_content.return_value = [json.dumps({'assets': [
                 {'browser_download_url': 'https://github.com/example/app/app_2_all.deb'}]}).encode()]
-            with patch.object(checks, 'secure', return_value=True), patch.object(checks, 'Path', return_value=token), \
+            release_cache = folder / 'releases.json'
+            with patch.object(checks, 'secure', side_effect=lambda path, **_: path.exists()), \
+                    patch.object(checks, 'GITHUB_TOKEN', token), patch.object(checks, 'RELEASE_CACHE', release_cache), \
                     patch.object(checks.requests.Session, 'get') as get:
                 get.return_value.__enter__.return_value = response
-                checks.seed(folder, {k: ('example/app', 'latest') for k in ('tool', 'tool2')})
+                self.assertEqual(checks.seed(folder, {'tool': ('Example/App', 'latest'),
+                                                      'tool2': ('example/app', 'latest')}), (set(), set()))
                 get.assert_called_once()
                 self.assertFalse(get.call_args.kwargs['allow_redirects'])
                 self.assertEqual(get.call_args.kwargs['headers']['Authorization'], 'Bearer fixture')
-            for file in folder.glob('*.json_extract'):
+            self.assertEqual(release_cache.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn('fixture', release_cache.read_text())
+            for name in ('tool', 'tool2'):
+                file = folder / (name + '.json_extract')
                 self.assertIn('app_2_all.deb', file.read_text())
                 self.assertNotIn('fixture', file.read_text())
                 self.assertEqual(file.with_suffix('.json_extract.mode').read_text(), 'latest|0\n')
@@ -148,12 +154,124 @@ class CacheTest(unittest.TestCase):
         session.get.return_value.__enter__.return_value = response
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            self.assertEqual(checks.fetch_releases(session, folder, {'app': ('example/app', None),
-                                                                     'empty': ('example/empty', 'latest')}, {}),
-                             {'debget:empty'})
+            unavailable, fallback, _ = checks.fetch_releases(session, folder, {'app': ('example/app', None),
+                                                                                'empty': ('example/empty', 'latest')},
+                                                             {}, {})
+            self.assertEqual(unavailable, {'debget:empty'})
+            self.assertFalse(fallback)
             self.assertTrue((folder / 'app.json_extract').stat().st_size)
             self.assertEqual((folder / 'app.json_extract.mode').read_text(), '|0\n')
             self.assertFalse(list(folder.glob('empty.*')))
+
+    def test_rate_limit_uses_only_matching_cached_endpoints(self):
+        response = Mock(status_code=403, headers={'X-RateLimit-Remaining': '0'})
+        session = MagicMock()
+        session.get.return_value.__enter__.return_value = response
+        endpoint = 'https://api.github.com/repos/example/app/releases/latest'
+        other = 'https://api.github.com/repos/example/other/releases'
+        saved = {endpoint: [1, 'cached latest'], other: [1, 'cached default']}
+        projects = {'latest': ('example/app', 'latest'), 'same': ('example/app', 'latest'),
+                    'default': ('example/app', None), 'other': ('example/other', None)}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(checks.time, 'time', return_value=600):
+            folder = Path(tmp)
+            unavailable, fallback, retained = checks.fetch_releases(session, folder, projects, {}, saved)
+            self.assertEqual(unavailable, {'debget:default'})
+            self.assertEqual(fallback, {'debget:latest', 'debget:same', 'debget:other'})
+            self.assertEqual(retained, saved)
+            self.assertEqual((folder / 'other.json_extract').read_text(), 'cached default')
+            self.assertFalse((folder / 'default.json_extract').exists())
+        session.get.assert_called_once()
+        self.assertEqual(session.get.call_args.kwargs['headers'], {})
+
+    def test_github_refresh_recovers_from_cold_failure_and_external_rollback(self):
+        def worker(data, folder):
+            self.assertEqual(set(data['debget']), {'sunflower'})
+            self.assertEqual([p.name for p in (folder / 'cache').iterdir() if p.suffix != '.mode'],
+                             ['sunflower.json_extract'])
+            url = json.loads('{' + (folder / 'cache/sunflower.json_extract').read_text() + '}')['browser_download_url']
+            version = url.rsplit('/', 1)[1].split('_')[1]
+            installed, _, _ = data['debget']['sunflower']
+            return {'updates': {key: version} if checks.newer(version, installed) else {}, 'stale': []}
+
+        def response(version=None):
+            if version is None:
+                return MagicMock(status_code=403, headers={'X-RateLimit-Remaining': '0'})
+            url = f'https://github.com/example/app/releases/download/{version}/sunflower_{version}_all.deb'
+            reply = MagicMock(status_code=200, headers={})
+            reply.iter_content.return_value = [json.dumps({'assets': [{'browser_download_url': url}]}).encode()]
+            return reply
+
+        key = 'debget:sunflower'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_cache, token = root / 'releases.json', root / 'token'
+            (root / 'installed').write_text('sunflower 1 github\n')
+            recipes = {'sunflower': [SimpleNamespace(repo='99-local', deprecated=False,
+                                                    text='get_github_releases example/app latest\n')]}
+            with (patch.object(checks, 'ROOT', root),
+                  patch.object(checks, 'check_native_paths'),
+                  patch.object(checks, 'secure', side_effect=lambda path, **_: path.exists()),
+                  patch.object(checks, 'GITHUB_TOKEN', token),
+                  patch.object(checks, 'RELEASE_CACHE', release_cache),
+                  patch.object(checks, 'TemporaryDirectory',
+                               side_effect=lambda dir, **kwargs: tempfile.TemporaryDirectory(
+                                   dir=root if dir == '/run' else dir, **kwargs)),
+                  patch.object(checks.time, 'time', return_value=600) as clock,
+                  patch.object(checks, 'persist') as persist,
+                  patch.object(checks, 'isolated_checks', side_effect=worker) as run_worker,
+                  patch.object(checks.requests.Session, 'get') as get,
+                  patch.object(inventory, 'secure'),
+                  patch.object(inventory.registry, 'transact', return_value={'bins': {}}),
+                  patch.object(inventory.catalogue, 'read_catalogue', return_value=recipes),
+                  patch.object(inventory.catalogue, 'registered', return_value={'sunflower': 'github'}),
+                  patch.object(inventory.catalogue, 'installed_versions',
+                               return_value={'sunflower': ('0.7.65', 'installed')}) as installed):
+                get.return_value.__enter__.side_effect = [response(), response('0.7.65'), response(), response('0.7.65')]
+                data = inventory.inventory({})
+                checks.refresh(data)
+                self.assertEqual((data['updates'], data['stale']), ({}, [key]))
+                self.assertFalse(release_cache.exists())
+                run_worker.assert_not_called()
+                self.assertEqual(get.call_args.kwargs['headers'], {})
+
+                token.write_text('fixture')
+                token.chmod(0o600)
+                clock.return_value += checks.CHECK_TTL
+                checks.refresh(data)
+                self.assertEqual((data['updates'], data['stale']), ({}, []))
+                self.assertEqual(get.call_args.kwargs['headers'], {'Authorization': 'Bearer fixture'})
+                metadata = release_cache.read_bytes()
+
+                # The installation changed but the endpoint data is still fresh.
+                installed.return_value = {'sunflower': ('0.6.64', 'installed')}
+                data = inventory.inventory(data)
+                checks.refresh(data)
+                self.assertEqual((data['updates'], data['stale']), ({key: '0.7.65'}, []))
+                self.assertEqual(get.call_count, 2)
+
+                installed.return_value = {'sunflower': ('0.7.65', 'installed')}
+                data = inventory.inventory(data)
+                checks.refresh(data)
+                self.assertEqual((data['updates'], data['stale']), ({}, []))
+
+                # Another external rollback arrives after the endpoint TTL.
+                clock.return_value += checks.CHECK_TTL
+                installed.return_value = {'sunflower': ('0.6.64', 'installed')}
+                data = inventory.inventory(data)
+                self.assertEqual(data['updates'], {})
+                checks.refresh(data)
+                self.assertEqual((data['updates'], data['stale']), ({key: '0.7.65'}, [key]))
+                self.assertEqual(release_cache.read_bytes(), metadata)
+                checks.refresh(data)
+                self.assertEqual(get.call_count, 3)
+
+                token.unlink()
+                clock.return_value += checks.CHECK_TTL
+                checks.refresh(data)
+                self.assertEqual((data['updates'], data['stale']), ({key: '0.7.65'}, []))
+                self.assertEqual(get.call_count, 4)
+                self.assertEqual(get.call_args.kwargs['headers'], {})
+                self.assertEqual(persist.call_args.args[0], data)
 
 
 class TimerTest(unittest.TestCase):

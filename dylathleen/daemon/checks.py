@@ -15,10 +15,13 @@ import requests
 from dylathleen.gems.bin import registry
 from dylathleen.gems.bin.client import BinCommand
 from dylathleen.gems.debget import catalogue
-from dylathleen.gems.debget.privileged import DebGetError, NATIVE, ROOT, package, secure, check_native_paths
-from dylathleen.daemon.inventory import newer, inventory, persist
+from dylathleen.gems.debget.privileged import DebGetError, NATIVE, ROOT, atomic_file, package, secure, check_native_paths
+from dylathleen.daemon.inventory import STATE, newer, inventory, persist
 
 WORKER = '/usr/lib/dylathleen/check-updates'
+GITHUB_TOKEN = Path('/etc/dylathleen/github-token')
+RELEASE_CACHE = STATE / 'github-releases.json'
+CHECK_TTL = 300
 
 
 def installed_bin(entries):
@@ -89,7 +92,7 @@ def snapshot(data, folder):
             (directory / name).write_text(recipe.text)
             if recipe.repo != '99-local':
                 manifests.setdefault(recipe.repo, []).append(name)
-        if recipe:
+        if recipe and installed[name][1] == 'installed':
             match = re.search(r'^\s*get_github_releases\s+"?([a-zA-Z0-9_-][a-zA-Z0-9_.-]*/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)"?'
                               r'(?:\s+"?(latest)"?)?\s*$', recipe.text, re.M)
             if match:
@@ -107,56 +110,96 @@ def snapshot(data, folder):
     return digest.hexdigest(), github
 
 
+def release_cache():
+    if not secure(RELEASE_CACHE, missing=True):
+        return {}
+    if RELEASE_CACHE.stat().st_mode & 0o077:
+        raise ValueError('Unsafe GitHub cache permissions')
+    saved = json.loads(RELEASE_CACHE.read_text())
+    if not isinstance(saved, dict):
+        raise ValueError('Invalid GitHub cache')
+    return {key: record for key, record in saved.items()
+            if isinstance(record, list) and len(record) == 2 and type(record[0]) in (int, float)
+            and isinstance(record[1], str)}
+
+
 def seed(cache, projects):
-    token_file = Path('/etc/dylathleen/github-token')
+    if not projects:
+        return set(), set()
     headers = {}
-    if secure(token_file, missing=True):
-        if token_file.stat().st_mode & 0o077:
+    if secure(GITHUB_TOKEN, missing=True):
+        if GITHUB_TOKEN.stat().st_mode & 0o077:
             raise ValueError('Unsafe GitHub credential permissions')
-        token = token_file.read_text().strip()
+        token = GITHUB_TOKEN.read_text().strip()
         if not re.fullmatch(r'[a-zA-Z0-9_-]{1,512}', token):
             raise ValueError('Invalid system GitHub credential')
         headers['Authorization'] = 'Bearer ' + token
+    try:
+        previous = release_cache()
+    except (DebGetError, OSError, ValueError):
+        previous = {}
     with requests.Session() as session:
         session.trust_env = False
-        return fetch_releases(session, cache, projects, headers)
+        unavailable, fallback, saved = fetch_releases(session, cache, projects, headers, previous)
+    if saved != previous:
+        try:
+            secure(RELEASE_CACHE, missing=True)
+            atomic_file(RELEASE_CACHE, json.dumps(saved), 0o600)
+        except (DebGetError, OSError):
+            # Failure to persist metadata must not discard this check's seed.
+            pass
+    return unavailable, fallback
 
 
-def fetch_releases(session, cache, projects, headers):
-    responses = {}
-    failures = set()
-    rate_limited = False
+def release_extract(response):
+    body = bytearray()
+    for block in response.iter_content(65536):
+        body.extend(block)
+        if len(body) > 4 * 1024 * 1024:
+            raise ValueError('Release metadata too large')
+    releases = json.loads(body)
+    if isinstance(releases, dict):
+        releases = [releases]
+    urls = (asset['browser_download_url'] for release in releases for asset in release['assets'])
+    return ''.join('      "browser_download_url": ' + json.dumps(url) + '\n'
+                   for url in urls if '.deb' in url)
+
+
+def fetch_releases(session, cache, projects, headers, previous):
+    groups = {}
     for name, (repo, latest) in projects.items():
+        groups.setdefault((repo.lower(), latest or ''), []).append(name)
+    unavailable, fallback, saved = set(), set(), {}
+    rate_limited = False
+    for (repo, latest), names in groups.items():
         endpoint = f'https://api.github.com/repos/{repo}/releases' + ('/latest' if latest else '')
-        if endpoint not in responses and rate_limited:
-            failures.add('debget:' + name)
-            continue
-        if endpoint not in responses:
+        checked, extract = previous.get(endpoint, (0, ''))
+        now = time.time()
+        fresh = endpoint in previous and 0 <= now - checked < CHECK_TTL
+        if not fresh and not rate_limited:
             try:
                 with session.get(endpoint, headers=headers, timeout=(5, 15), stream=True, allow_redirects=False) as response:
-                    rate_limited = response.status_code == 429 or response.headers.get('X-RateLimit-Remaining') == '0'
+                    rate_limited = (response.status_code == 429 or response.headers.get('X-RateLimit-Remaining') == '0'
+                                    or response.status_code == 403 and bool(response.headers.get('Retry-After')))
                     if response.status_code != 200:
                         raise ValueError('GitHub release metadata unavailable')
-                    body = bytearray()
-                    for block in response.iter_content(65536):
-                        body.extend(block)
-                        if len(body) > 4 * 1024 * 1024:
-                            raise ValueError('Release metadata too large')
-                releases = json.loads(body)
-                if isinstance(releases, dict):
-                    releases = [releases]
-                # deb-get's default GitHub cache contains only matching jq output lines.
-                responses[endpoint] = ''.join('      "browser_download_url": ' + json.dumps(a['browser_download_url']) + '\n'
-                                              for r in releases for a in r['assets'] if '.deb' in a['browser_download_url'])
+                    extract = release_extract(response)
+                checked, fresh = time.time(), True
             except (ValueError, KeyError, TypeError, OSError, requests.RequestException):
-                responses[endpoint] = None
-        if not responses[endpoint]:
-            failures.add('debget:' + name)
+                pass
+        keys = {'debget:' + name for name in names}
+        if fresh or extract:
+            saved[endpoint] = [checked, extract]
+        if not extract:
+            unavailable.update(keys)
             continue
-        (cache / (name + '.json_extract')).write_text(responses[endpoint])
-        # 0.5.0 requires the selector and filtering mode. 0.4.7 ignores the sidecar.
-        (cache / (name + '.json_extract.mode')).write_text(f'{latest or ""}|0\n')
-    return failures
+        if not fresh:
+            fallback.update(keys)
+        for name in names:
+            (cache / (name + '.json_extract')).write_text(extract)
+            # 0.5.0 requires the selector and filtering mode. 0.4.7 ignores the sidecar.
+            (cache / (name + '.json_extract.mode')).write_text(f'{latest}|0\n')
+    return unavailable, fallback, saved
 
 
 def refresh(data):
@@ -165,12 +208,14 @@ def refresh(data):
         folder = Path(temp)
         fingerprint, projects = snapshot(data, folder)
         now = time.time()
-        if data.get('fingerprint') == fingerprint and 0 <= now - data.get('checked', 0) < 300:
+        same_fingerprint = data.get('fingerprint') == fingerprint
+        if same_fingerprint and 0 <= now - data.get('checked', 0) < CHECK_TTL:
             return
-        versions = {k: v for k, v in data.get('updates', {}).items() if k in keys}
+        previous_keys = keys if same_fingerprint else keys - {'debget:' + name for name in projects}
+        versions = {k: v for k, v in data.get('updates', {}).items() if k in previous_keys}
         stale = keys.copy()
         try:
-            unavailable = seed(folder / 'cache', projects)
+            unavailable, fallback = seed(folder / 'cache', projects)
             work = {'bins': data.get('bins', {}), 'debget': {k: v for k, v in data.get('debget', {}).items()
                                                             if 'debget:' + k not in unavailable}}
             result = isolated_checks(work, folder) if any(work.values()) else {'updates': {}, 'stale': []}
@@ -181,8 +226,9 @@ def refresh(data):
             if (unknown - keys or updates.keys() - keys or updates.keys() & (unavailable | unknown) or
                     any(not isinstance(v, str) or not re.fullmatch(r'[a-zA-Z0-9.+:~_-]{1,200}', v) for v in updates.values())):
                 raise ValueError('Unexpected check result')
-            stale = unknown | unavailable
-            versions = {**{k: v for k, v in versions.items() if k in stale}, **updates}
+            failed = unknown | unavailable
+            stale = failed | fallback
+            versions = {**{k: v for k, v in versions.items() if k in unknown}, **updates}
         except (ValueError, KeyError, TypeError, OSError, requests.RequestException, subprocess.SubprocessError):
             pass
         current = inventory(data)

@@ -29,7 +29,9 @@ class CatalogueTest(TestCase):
                 self.assertIsNone(manager.warning)
 
     def test_installed_description_with_and_without_stale_data(self):
-        manager = DebGetManager(SimpleNamespace(i18n={'debget.stale': 'Last known data'}, logger=mock.Mock()))
+        manager = DebGetManager(SimpleNamespace(i18n={'debget.stale': 'Update from last known data',
+                                                     'debget.update_unverified': 'Update availability unverified'},
+                                               logger=mock.Mock()))
         with TemporaryDirectory() as directory:
             recipes = catalogue.read_catalogue(Path(directory))
         summary = recipes['deb-get'][0].fields['SUMMARY']
@@ -42,8 +44,11 @@ class CatalogueTest(TestCase):
               mock.patch.object(manager, '_config', return_value={'include_unsupported': False})):
             self.assertEqual([app.description for app in manager._apps(read_launch=False)], [summary, ''])
             manager.stale = {'debget:deb-get', 'debget:no-recipe'}
-            self.assertEqual([app.description for app in manager._apps(read_launch=False)],
-                             [summary + ' · Last known data', 'Last known data'])
+            manager.updates = {'deb-get': '0.5.0'}
+            apps = manager._apps(read_launch=False)
+            self.assertEqual([app.description for app in apps],
+                             [summary + ' · Update from last known data', 'Update availability unverified'])
+            self.assertEqual([app.update for app in apps], [True, False])
 
     def test_local_override_and_official_recipe_are_both_visible(self):
         with TemporaryDirectory() as directory:

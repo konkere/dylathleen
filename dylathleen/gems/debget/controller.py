@@ -124,7 +124,8 @@ class DebGetManager(SoftwareManager, SettingsController):
                 result.append(DebGetApplication(name, recipe, status, registry.get(name), available, self.actions, compatible))
         for app in result:
             if app.installed and (warning or 'debget:' + app.deb_name in stale):
-                app.description = ' · '.join(filter(None, (app.description, self.i18n['debget.stale'])))
+                label = 'debget.stale' if app.update else 'debget.update_unverified'
+                app.description = ' · '.join(filter(None, (app.description, self.i18n[label])))
         installed = [app for app in result if app.installed] if read_launch else []
         if installed:
             desktops = DesktopCatalogue()
