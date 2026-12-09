@@ -3,21 +3,26 @@ from argparse import Namespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QWidget
+from PyQt5.QtWidgets import QApplication, QTableWidget, QWidget
 
 from dylathleen.api.abstract.controller import SearchResult
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.model import BinApplication
+from dylathleen.gems.debget import catalogue
+from dylathleen.gems.debget.controller import DebGetManager
 from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.manage import new_manage_panel
 from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.qt.apps_table import PackagesTable
 from dylathleen.view.qt.window import BT_INSTALLED, BT_REFRESH, SEARCH_BAR
+from dylathleen.view.util.translation import get_locale_keys
 
 
 class PackageListTest(TestCase):
@@ -116,3 +121,35 @@ class PackageListTest(TestCase):
         self.assertFalse(loaded['boot']['load_apps'])
         self.assertEqual(11, loaded['ui']['table']['max_displayed'])
         self.assertNotIn('suggestions', config.get_default_config())
+
+    def test_debget_check_status_precedes_the_description_in_narrow_cells(self):
+        long_summary = 'Detailed package summary. ' * 14
+        recipe = catalogue.Recipe('demo', '99-local', '', {'SUMMARY': long_summary})
+        locales = Path(catalogue.__file__).parent / 'resources/locale'
+        table = QTableWidget(1, 1)
+        table.setFixedSize(196, 74)
+        table.setColumnWidth(0, 144)
+        table.show()
+        self.addCleanup(table.close)
+        for language in ('en', 'ru'):
+            i18n = get_locale_keys(language, str(locales))[1]
+            manager = DebGetManager(SimpleNamespace(i18n=i18n, logger=logging.getLogger(__name__)))
+            for candidate, key in (({}, 'debget.update_unverified'), ({'debget:demo': '2'}, 'debget.stale')):
+                with self.subTest(language=language, key=key), \
+                        patch.object(catalogue, 'read_catalogue', return_value={'demo': [recipe]}), \
+                        patch.object(catalogue, 'machine', return_value=('amd64', 'jammy', 'ubuntu')):
+                    manager._set_snapshot({'debget': {'demo': ('1', 'installed', 'github')},
+                                           'stale': ['debget:demo'], 'updates': candidate})
+                    app, = manager._apps(read_launch=False)
+                    row = SimpleNamespace(model=app, table_index=0)
+                    for screen_width in (620, 800):
+                        PackagesTable._set_col_description(table, 0, row, screen_width)
+                        self.qt.processEvents()
+                        cell = table.cellWidget(0, 0)
+                        if screen_width == 800:
+                            self.assertEqual(cell.text(), i18n[key])
+                        else:
+                            self.assertTrue(cell.text().startswith(i18n[key].split()[0]))
+                        self.assertTrue(cell.toolTip().startswith('<p>' + i18n[key] + '<br>'))
+                        self.assertLessEqual(cell.sizeHint().width(), table.columnWidth(0))
+                        self.assertFalse(table.horizontalScrollBar().isVisible())

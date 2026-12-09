@@ -79,5 +79,5 @@ debget.catalogue_help=Search the cached catalogue. Use the main search with deb-
 debget.no_matches=No recipes match the filter.
 debget.all_catalogues=All catalogues
 debget.recipe.resolve=Resolve a local recipe with deb-get
-debget.stale=Update from last known data
-debget.update_unverified=Update availability unverified
+debget.stale=Cached update
+debget.update_unverified=Check failed

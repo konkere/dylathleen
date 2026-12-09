@@ -79,5 +79,5 @@ debget.catalogue_help=Поиск по сохранённому каталогу.
 debget.no_matches=Подходящие рецепты не найдены.
 debget.all_catalogues=Все каталоги
 debget.recipe.resolve=Проверить разрешение локального рецепта через deb-get
-debget.stale=Обновление по последним известным данным
-debget.update_unverified=Наличие обновлений не подтверждено
+debget.stale=Кеш устарел
+debget.update_unverified=Сбой проверки
