@@ -148,12 +148,14 @@ def fetch_releases(session, cache, projects, headers):
                 # deb-get's default GitHub cache contains only matching jq output lines.
                 responses[endpoint] = ''.join('      "browser_download_url": ' + json.dumps(a['browser_download_url']) + '\n'
                                               for r in releases for a in r['assets'] if '.deb' in a['browser_download_url'])
-            except (ValueError, KeyError, OSError, requests.RequestException):
+            except (ValueError, KeyError, TypeError, OSError, requests.RequestException):
                 responses[endpoint] = None
-        if responses[endpoint] is None:
+        if not responses[endpoint]:
             failures.add('debget:' + name)
             continue
         (cache / (name + '.json_extract')).write_text(responses[endpoint])
+        # 0.5.0 requires the selector and filtering mode. 0.4.7 ignores the sidecar.
+        (cache / (name + '.json_extract.mode')).write_text(f'{latest or ""}|0\n')
     return failures
 
 

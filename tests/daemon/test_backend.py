@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from dylathleen.commons import update_schedule
 from dylathleen.daemon import checks, client, inventory, timer
@@ -138,6 +138,22 @@ class CacheTest(unittest.TestCase):
             for file in folder.glob('*.json_extract'):
                 self.assertIn('app_2_all.deb', file.read_text())
                 self.assertNotIn('fixture', file.read_text())
+                self.assertEqual(file.with_suffix('.json_extract.mode').read_text(), 'latest|0\n')
+
+    def test_github_seed_uses_native_default_mode_and_skips_empty_extracts(self):
+        response = Mock(status_code=200, headers={})
+        release = {'assets': [{'browser_download_url': 'https://github.com/example/app/releases/download/2/app_2.deb'}]}
+        response.iter_content.side_effect = [[json.dumps([release]).encode()], [b'[]']]
+        session = MagicMock()
+        session.get.return_value.__enter__.return_value = response
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            self.assertEqual(checks.fetch_releases(session, folder, {'app': ('example/app', None),
+                                                                     'empty': ('example/empty', 'latest')}, {}),
+                             {'debget:empty'})
+            self.assertTrue((folder / 'app.json_extract').stat().st_size)
+            self.assertEqual((folder / 'app.json_extract.mode').read_text(), '|0\n')
+            self.assertFalse(list(folder.glob('empty.*')))
 
 
 class TimerTest(unittest.TestCase):
