@@ -1,3 +1,9 @@
+# Dylath-Leen 0.7.4 — 2026-12-09
+
+- Follow package operations in the main window with a progress bar for an individual operation and separate bars for the current package and the overall queue during bulk updates. The title follows the active package or package group. The display shows transfer size and speed when available, and counts successes, failures and skipped items separately.
+- Report operation phases for AppImage, Flatpak, Snap, bin and deb-get, including APT and dpkg. Keep warnings and errors in the log while folding repeated progress output. Snap actions can stop observation, and queued updates can stop after an active transaction finishes.
+- When GitHub release metadata is unavailable, compare the last usable cached metadata against the currently installed deb-get version. Mark cached candidates and unavailable checks in the package list. Reuse recent metadata across recipes and prepare the native release cache for both deb-get 0.4.7 and 0.5.0.
+
 # Dylath-Leen 0.7.3 — 2026-12-07
 
 - Manage short launch commands for installed Flatpak and AppImage applications from their settings. Edit the suggested command name, choose `~/.local/bin` or `/usr/local/bin`, preview the script and check PATH. The commands forward arguments and work with Dylath-Leen closed.

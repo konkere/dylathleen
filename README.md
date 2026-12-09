@@ -6,9 +6,11 @@ Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinif
 
 ## Install and run
 
-Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.3-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
+Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.4-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
 
 Refresh to list installed software, search by name, or filter the list by package manager. Select updates and review them in one summary across package managers. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
+
+During bulk updates, the window shows separate progress bars for the current package and the overall queue. The title follows the active package or group. Transfer size and speed appear when the package manager reports them.
 
 ## AppImage
 
@@ -41,6 +43,8 @@ The normal update view uses `bin update --dry-run`. Selecting an older release l
 ## deb-get
 
 Install deb-get separately. Open **Actions → Browse the deb-get catalogue**, or enter `deb-get` in the main search box. The manager supports installation, selective and bulk upgrades, reinstall, remove and purge for deb-get applications. Use **Refresh deb-get catalogue** on a fresh installation. APT/PPA candidates are labelled as local index data. The update summary covers the selected recipes and new dependencies. For installation, reinstallation, removal and purge, review the individual APT plan. Use **Manage local deb-get recipes** or **Generate a deb-get recipe from releases** to work with local Bash recipes. [Details and manual checks](docs/deb-get.md)
+
+If GitHub is unavailable during a background check, the service can use its last usable release metadata and marks candidates as **Cached update**. During the outage, a row without a known candidate shows **Check failed**. [Background checks and cache](docs/system-service.md#periodic-checks)
 
 ## Short launch commands for Flatpak and AppImage
 
