@@ -566,9 +566,9 @@ class SnapManager(SoftwareManager, SettingsController):
         return bool(self._refresh((pkg.name,), root_password, watcher, channel))
 
     def prepare(self, task_manager: TaskManager, root_password: Optional[str], internet_available: bool):
-        create_config = CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
-                                         task_icon_path=get_icon_path(), logger=self.logger)
-        create_config.start()
+        if self.context.initialize_backend_config:
+            CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
+                             task_icon_path=get_icon_path(), logger=self.logger).start()
 
     def _updates(self, client, installed, online):
         active = {(row['name'], row['id']): row for row in installed

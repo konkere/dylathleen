@@ -13,6 +13,7 @@ from dylathleen.context import generate_i18n, DEFAULT_I18N_KEY, new_qt_applicati
 from dylathleen.view.core import gems
 from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.core.downloader import AdaptableFileDownloader
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.prepare import PreparePanel
 from dylathleen.view.qt.settings import SettingsWindow
 from dylathleen.view.qt.window import ManageWindow
@@ -46,7 +47,8 @@ def new_manage_panel(app_args: Namespace, app_config: dict, logger: logging.Logg
                                  app_name=__app_name__,
                                  app_version=__version__,
                                  internet_checker=InternetChecker(offline=app_args.offline),
-                                 root_user=user.is_root())
+                                 root_user=user.is_root(),
+                                 initialize_backend_config=not get_profile().preview)
 
     managers = gems.load_managers(context=context, locale=i18n.current_key, config=app_config,
                                   default_locale=DEFAULT_I18N_KEY, logger=logger)

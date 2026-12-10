@@ -13,7 +13,7 @@ from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import dialog
 from dylathleen.view.qt.components import to_widget, new_spacer
 from dylathleen.view.qt.dialog import ConfirmationDialog
-from dylathleen.view.qt.qt_utils import centralize, dialog_work_area
+from dylathleen.view.qt.qt_utils import centralize, dialog_work_area, restore_preview_geometry, save_preview_geometry
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.thread import AsyncAction
 from dylathleen.view.util import util
@@ -50,6 +50,7 @@ class SettingsWindow(QWidget):
 
     def __init__(self, manager: SoftwareManager, i18n: I18n, window: QWidget, parent: Optional[QWidget] = None):
         super(SettingsWindow, self).__init__(parent=parent, flags=Qt.CustomizeWindowHint | Qt.WindowTitleHint)
+        self.setObjectName('settings_window')
         self.setWindowTitle(f"{i18n['settings'].capitalize()} ({get_profile().title})")
         self.setLayout(QVBoxLayout())
         self.manager = manager
@@ -63,6 +64,7 @@ class SettingsWindow(QWidget):
         self.thread_save_settings.signal_root_password.connect(self._ask_root_password)
         self.saving = False
         self._initial_width_pending = True
+        self._geometry_restored = False
 
         self.tab_group = to_widget(settings.component, i18n)
         self.tab_group.setObjectName('settings')
@@ -103,7 +105,9 @@ class SettingsWindow(QWidget):
         if self._initial_width_pending:
             self._initial_width_pending = False
             self._fit_initial_width()
-        centralize(self)
+            self._geometry_restored = restore_preview_geometry(self)
+        if not self._geometry_restored:
+            centralize(self)
 
     def _fit_initial_width(self):
         pages = [self.tab_group.widget(index) for index in range(self.tab_group.count())]
@@ -125,6 +129,7 @@ class SettingsWindow(QWidget):
         if self.saving:
             event.ignore()
             return
+        save_preview_geometry(self)
         if self.window and self.window.settings_window == self:
             self.deleteLater()
             self.window.settings_window = None

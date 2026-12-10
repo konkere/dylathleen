@@ -103,6 +103,8 @@ class ManageWindow(QWidget):
         super(ManageWindow, self).__init__()
         self.setObjectName('manage_window')
         self.setWindowTitle(get_profile().title)
+        self._geometry_pending = True
+        self._geometry_restored = False
         self.comp_manager = QtComponentsManager()
         self.i18n = i18n
         self.logger = logger
@@ -611,7 +613,11 @@ class ManageWindow(QWidget):
 
         self._screen_geometry = get_current_screen_geometry()
         self._update_size_limits()
-        qt_utils.centralize(self)
+        if self._geometry_pending:
+            self._geometry_pending = False
+            self._geometry_restored = qt_utils.restore_preview_geometry(self)
+        if not self._geometry_restored:
+            qt_utils.centralize(self)
 
     def verify_warnings(self):
         self.thread_warnings.start()
@@ -698,7 +704,8 @@ class ManageWindow(QWidget):
 
             if not self._maximized:
                 self._reorganize()
-                self.adjustSize()
+                if not self._geometry_restored:
+                    self.adjustSize()
 
     def event(self, e: QEvent) -> bool:
         res = super(ManageWindow, self).event(e)
@@ -709,7 +716,8 @@ class ManageWindow(QWidget):
                 self._screen_geometry = current_geometry
                 self._update_size_limits()
                 self._reorganize()
-                self.adjustSize()
+                if not self._geometry_restored:
+                    self.adjustSize()
 
         return res
 
@@ -1140,6 +1148,8 @@ class ManageWindow(QWidget):
                 self.comp_manager.set_component_visible(COMBO_TYPES, False)
 
     def _resize(self, accept_lower_width: bool = True):
+        if self._geometry_restored:
+            return
         table_width = self.table_apps.get_width()
         toolbar_width = self.toolbar_filters.sizeHint().width()
         topbar_width = self.toolbar_status.sizeHint().width()
@@ -1756,6 +1766,7 @@ class ManageWindow(QWidget):
             return
         # needs to be stopped to avoid a Qt exception/crash
         self.table_apps.stop_file_downloader(wait=True)
+        qt_utils.save_preview_geometry(self)
 
     @property
     def can_open_urls(self) -> bool:

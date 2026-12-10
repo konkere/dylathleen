@@ -425,8 +425,9 @@ class FlatpakManager(SoftwareManager, SettingsController):
         return action == SoftwareAction.DOWNGRADE and pkg.installation == 'system'
 
     def prepare(self, task_manager: TaskManager, root_password: Optional[str], internet_available: bool):
-        CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
-                         task_icon_path=get_icon_path(), logger=self.logger).start()
+        if self.context.initialize_backend_config:
+            CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
+                             task_icon_path=get_icon_path(), logger=self.logger).start()
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         updates = []

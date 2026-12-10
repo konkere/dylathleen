@@ -20,6 +20,7 @@ from dylathleen.daemon.client import configure_timer
 from dylathleen.commons.view_utils import new_select
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.downloader import AdaptableFileDownloader
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import translation
 
 
@@ -34,6 +35,7 @@ class GenericSettingsManager(SettingsController):
         self.logger = context.logger
         self.file_downloader = self.context.file_downloader
         self.configman = configman
+        self.preview = get_profile().preview
         self._settings_views: Optional[Dict[Type, List[SettingsView]]] = None
 
     def get_settings(self) -> TabGroupComponent:
@@ -91,7 +93,8 @@ class GenericSettingsManager(SettingsController):
 
         tabs.append(self._gen_general_settings(core_config))
         tabs.append(self._gen_interface_settings(core_config))
-        tabs.append(self._gen_tray_settings(core_config))
+        if not self.preview:
+            tabs.append(self._gen_tray_settings(core_config))
         tabs.append(self._gen_adv_settings(core_config))
 
         for tab in gem_tabs:
@@ -307,15 +310,22 @@ class GenericSettingsManager(SettingsController):
                                 opts=[(self.i18n['ask'].capitalize(), True, None),
                                       (self.i18n['no'].capitalize(), False, None)])
 
+        system_interval = None
         try:
             system_interval = system_minutes()
-            value = str(system_interval if system_interval is not None else self.configman.local_update_interval())
+            if system_interval is None:
+                interval_config = CoreConfigManager(stable=True) if self.preview else self.configman
+                value = str(interval_config.local_update_interval())
+            else:
+                value = str(system_interval)
         except (OSError, SubprocessError):
             self.logger.warning('Could not read the system update interval', exc_info=True)
             value = ''
         self._shown_update_interval = value
+        interval_tip = 'core.config.updates.interval.shared' if self.preview else 'core.config.updates.interval.tip'
         interval = TextInputComponent(label=self.i18n['core.config.updates.interval'],
-                                      tooltip=self.i18n['core.config.updates.interval.tip'],
+                                      tooltip=self.i18n[interval_tip],
+                                      read_only=self.preview and system_interval is None,
                                       only_int=True, id_='updates_interval',
                                       value=value)
         inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, inp_reboot, interval]
@@ -338,29 +348,31 @@ class GenericSettingsManager(SettingsController):
     def _save_settings(self, general: PanelComponent,
                        advanced: PanelComponent,
                        ui: PanelComponent,
-                       tray: PanelComponent,
+                       tray: Optional[PanelComponent],
                        gems_panel: PanelComponent) -> Tuple[bool, Optional[List[str]]]:
         core_config = self.configman.get_config()
 
         # general
         gen_form = general.get_component_by_idx(0, FormComponent)
         try:
-            interval = gen_form.get_component('updates_interval', TextInputComponent).get_int_value()
-        except ValueError:
-            interval = None
-        if not valid_minutes(interval):
-            return False, [self.i18n['core.config.updates.interval.invalid']]
-        try:
             system_interval = system_minutes()
         except (OSError, SubprocessError) as error:
             return False, [escape(str(error))]
-        actual_interval = self.configman.local_update_interval() if system_interval is None else system_interval
-        if str(interval) == self._shown_update_interval:
-            interval = actual_interval
-        elif interval != actual_interval and str(actual_interval) != self._shown_update_interval:
-            return False, [self.i18n['core.config.updates.interval.changed']]
-        if system_interval is None:
-            core_config['updates']['periodic_interval'] = interval
+        interval = system_interval
+        if not self.preview or system_interval is not None:
+            try:
+                interval = gen_form.get_component('updates_interval', TextInputComponent).get_int_value()
+            except ValueError:
+                interval = None
+            if not valid_minutes(interval):
+                return False, [self.i18n['core.config.updates.interval.invalid']]
+            actual_interval = self.configman.local_update_interval() if system_interval is None else system_interval
+            if str(interval) == self._shown_update_interval:
+                interval = actual_interval
+            elif interval != actual_interval and str(actual_interval) != self._shown_update_interval:
+                return False, [self.i18n['core.config.updates.interval.changed']]
+            if system_interval is None:
+                core_config['updates']['periodic_interval'] = interval
 
         locale = gen_form.get_component('locale', SingleSelectComponent).get_selected()
 
@@ -409,13 +421,12 @@ class GenericSettingsManager(SettingsController):
         core_config['disk']['trim']['after_upgrade'] = trim_after_upgrade
 
         # tray
-        tray_form = tray.get_component_by_idx(0, FormComponent)
-
-        def_icon_path = tray_form.get_component('def_icon', FileChooserComponent).file_path
-        core_config['ui']['tray']['default_icon'] = def_icon_path if def_icon_path else None
-
-        up_icon_path = tray_form.get_component('up_icon', FileChooserComponent).file_path
-        core_config['ui']['tray']['updates_icon'] = up_icon_path if up_icon_path else None
+        if tray is not None:
+            tray_form = tray.get_component_by_idx(0, FormComponent)
+            def_icon_path = tray_form.get_component('def_icon', FileChooserComponent).file_path
+            core_config['ui']['tray']['default_icon'] = def_icon_path or None
+            up_icon_path = tray_form.get_component('up_icon', FileChooserComponent).file_path
+            core_config['ui']['tray']['updates_icon'] = up_icon_path or None
 
         # ui
         ui_form = ui.get_component_by_idx(0, FormComponent)
@@ -497,7 +508,7 @@ class GenericSettingsManager(SettingsController):
         try:
             success, errors = self._save_settings(general=tabs.get_tab('core.gen').get_content(PanelComponent),
                                                   advanced=tabs.get_tab('core.adv').get_content(PanelComponent),
-                                                  tray=tabs.get_tab('core.tray').get_content(PanelComponent),
+                                                  tray=None if self.preview else tabs.get_tab('core.tray').get_content(PanelComponent),
                                                   ui=tabs.get_tab('core.ui').get_content(PanelComponent),
                                                   gems_panel=tabs.get_tab('core.types').get_content(PanelComponent))
             if errors:

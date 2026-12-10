@@ -1,10 +1,11 @@
 from bisect import bisect_left
 from typing import Optional, Union
 
-from PyQt5.QtCore import Qt, QRect, QPoint, QSize
+from PyQt5.QtCore import QByteArray, QSettings, Qt, QRect, QPoint, QSize
 from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtWidgets import QWidget, QApplication, QDesktopWidget
 
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import resource
 
 desktop: Optional[QDesktopWidget] = None
@@ -17,6 +18,23 @@ def centralize(widget: QWidget, align_top_left: bool = True):
 
     if align_top_left:
         widget.move(widget_frame.topLeft())
+
+
+def restore_preview_geometry(widget: QWidget) -> bool:
+    profile = get_profile()
+    if not profile.preview:
+        return False
+    settings = QSettings(str(profile.config_dir / 'windows.ini'), QSettings.IniFormat)
+    geometry = settings.value(widget.objectName(), type=QByteArray)
+    return bool(geometry and widget.restoreGeometry(geometry))
+
+
+def save_preview_geometry(widget: QWidget) -> None:
+    profile = get_profile()
+    if profile.preview:
+        settings = QSettings(str(profile.config_dir / 'windows.ini'), QSettings.IniFormat)
+        settings.setValue(widget.objectName(), widget.saveGeometry())
+        settings.sync()
 
 
 def load_icon(path: str, width: int, height: int = None) -> QIcon:
