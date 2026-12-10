@@ -1,5 +1,8 @@
 name: Publish DEB to Cloudsmith
+run-name: Cloudsmith DEB ${{ github.event.release.tag_name || inputs.release_tag }}
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -20,19 +23,24 @@ permissions:
 
 concurrency:
   group: cloudsmith-deb
+  queue: max
   cancel-in-progress: false
 
 jobs:
   release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.repository == 'konkere/dylathleen' &&
+      !github.event.release.draft && !github.event.release.prerelease)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       artifact: ${{ steps.release.outputs.artifact }}
       package: ${{ steps.release.outputs.package }}
-      previous: ${{ steps.release.outputs.previous }}
+      previous: ${{ steps.previous.outputs.package }}
     steps:
       - name: Require main for publishing
-        if: inputs.publish
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
         run: |
           if [[ "$GITHUB_REPOSITORY" != konkere/dylathleen || "$GITHUB_REF" != refs/heads/main ]]; then
             echo 'Run publishing from main in konkere/dylathleen.' >&2
@@ -41,34 +49,43 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify the selected GitHub release assets
+      - name: Verify the GitHub release DEB
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          PREVIOUS_RELEASE_TAG: ${{ inputs.previous_release_tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
           package=$(python3 packaging/cloudsmith-release.py fetch "$RELEASE_TAG" "$RUNNER_TEMP/cloudsmith/release")
-          previous=$(python3 packaging/cloudsmith-release.py fetch "$PREVIOUS_RELEASE_TAG" "$RUNNER_TEMP/cloudsmith/previous")
-          dpkg --compare-versions "$(dpkg-deb -f "$previous" Version)" lt "$(dpkg-deb -f "$package" Version)"
           digest=$(sha256sum "$package" | cut -d ' ' -f 1)
-          printf 'package=%s\nprevious=%s\nsha256=%s\nartifact=cloudsmith-debs-%s\n' \
-            "${package##*/}" "${previous##*/}" "$digest" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          printf 'package=%s\nsha256=%s\nartifact=cloudsmith-debs-%s\n' \
+            "${package##*/}" "$digest" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Verify the older DEB for the manual APT test
+        id: previous
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RELEASE_TAG: ${{ inputs.previous_release_tag }}
+          PACKAGE_NAME: ${{ steps.release.outputs.package }}
+        run: |
+          previous=$(python3 packaging/cloudsmith-release.py fetch "$PREVIOUS_RELEASE_TAG" "$RUNNER_TEMP/cloudsmith/previous")
+          package="$RUNNER_TEMP/cloudsmith/release/$PACKAGE_NAME"
+          dpkg --compare-versions "$(dpkg-deb -f "$previous" Version)" lt "$(dpkg-deb -f "$package" Version)"
+          printf 'package=%s\n' "${previous##*/}" >> "$GITHUB_OUTPUT"
       - name: Install Cloudsmith CLI
-        if: inputs.publish
+        if: github.event_name == 'release' || inputs.publish
         run: |
           python3 -m venv "$RUNNER_TEMP/cloudsmith-cli"
           "$RUNNER_TEMP/cloudsmith-cli/bin/pip" install --disable-pip-version-check cloudsmith-cli==1.32.2
           echo "$RUNNER_TEMP/cloudsmith-cli/bin" >> "$GITHUB_PATH"
       - name: Publish and compare the public download
-        if: inputs.publish
+        if: github.event_name == 'release' || inputs.publish
         env:
           CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
           PACKAGE_NAME: ${{ steps.release.outputs.package }}
           PACKAGE_SHA256: ${{ steps.release.outputs.sha256 }}
         run: python3 packaging/cloudsmith-release.py publish "$RUNNER_TEMP/cloudsmith/release/$PACKAGE_NAME" "$PACKAGE_SHA256"
       - uses: actions/upload-artifact@v4
-        if: inputs.publish
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
         with:
           name: ${{ steps.release.outputs.artifact }}
           path: ${{ runner.temp }}/cloudsmith/
@@ -76,6 +93,7 @@ jobs:
 
   apt:
     needs: release
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:

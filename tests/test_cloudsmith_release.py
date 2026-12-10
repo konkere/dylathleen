@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 
@@ -42,6 +43,8 @@ class CloudsmithReleaseTest(unittest.TestCase):
         for fields, reason in (
                 ({'draft': True}, 'published stable'),
                 ({'prerelease': True}, 'published stable'),
+                ({'published_at': None}, 'published stable'),
+                ({'assets': [dict(self.asset, name='dylathleen_0.7.4-1+local1_all.deb')]}, 'exactly one'),
                 ({'assets': [self.asset, self.asset]}, 'exactly one'),
                 ({'assets': [dict(self.asset, digest=None)]}, 'SHA-256 digest')):
             with self.subTest(fields=fields), patch.object(
@@ -50,6 +53,13 @@ class CloudsmithReleaseTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, reason):
                         release.fetch_release('v0.7.4', self.path.parent)
                     download.assert_not_called()
+
+    def test_candidate_tags_are_rejected_before_fetching_a_release(self):
+        for tag in ('v0.7.5-rc.1', 'v0.7.5+local1', 'test-0.7.5'):
+            with self.subTest(tag=tag), patch.object(release, 'api_json') as api_json:
+                with self.assertRaisesRegex(ValueError, 'Specify a stable release tag'):
+                    release.fetch_release(tag, self.path.parent)
+                api_json.assert_not_called()
 
     def test_release_rejects_a_download_with_the_wrong_digest(self):
         self.asset['digest'] = 'sha256:' + '0' * 64
@@ -84,6 +94,21 @@ class CloudsmithReleaseTest(unittest.TestCase):
         with patch.object(subprocess, 'run') as run:
             self.publish([[self.cloudsmith_package]])
         run.assert_not_called()
+
+    def test_cloudsmith_outage_fails_without_uploading(self):
+        error = HTTPError(release.CLOUDSMITH_API, 503, 'Service Unavailable', None, None)
+        with patch.object(subprocess, 'run') as run:
+            with self.assertRaisesRegex(OSError, '503'):
+                self.publish([error])
+        run.assert_not_called()
+
+    def test_retry_after_an_interrupted_upload_uses_the_package_that_arrived(self):
+        error = subprocess.CalledProcessError(1, 'cloudsmith push')
+        with patch.object(subprocess, 'run', side_effect=error) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.publish([[]])
+            self.publish([[self.cloudsmith_package]])
+        run.assert_called_once()
 
     def test_conflict_blocks_upload(self):
         conflict = {**self.cloudsmith_package, 'checksum_sha256': 'other digest', 'filename': 'other.deb'}

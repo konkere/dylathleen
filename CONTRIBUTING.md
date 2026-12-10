@@ -27,3 +27,13 @@ The way to go here is to ask yourself if the improvement would be useful for mor
 - `dylathleen/gems/appimage/resources/locale`
 - `dylathleen/gems/flatpak/resources/locale`
 - `dylathleen/gems/snap/resources/locale`
+
+# Publishing DEBs to Cloudsmith
+
+Publish a stable GitHub Release from a tag that contains the Cloudsmith workflow. Attach the DEB from the successful CI run before publishing the release. GitHub sends `release.published` to **Publish DEB to Cloudsmith**. The workflow checks the release state, tag, DEB metadata and GitHub asset SHA-256, then publishes one copy to `any-distro/any-version` and compares the public download byte for byte. Drafts, prereleases and candidate builds stay outside this path.
+
+Automatic and manual runs share the same publication queue. A Cloudsmith error fails the publication job in GitHub Actions. The GitHub Release remains available.
+
+To recover or publish an older stable release, open **Actions → Publish DEB to Cloudsmith → Run workflow** on `main`. Enter the release tag and an older stable tag for the APT upgrade test. Leave `publish` unchecked to verify the assets and signed APT indexes. Check it to publish or verify an existing copy, and run the five-system APT installation and upgrade checks. The workflow skips the upload when the stored SHA-256 matches and fails if the same version has different contents.
+
+If GitHub Release creation moves into a workflow that uses `GITHUB_TOKEN`, add a successful post-release step that explicitly dispatches this workflow with that token, `actions: write` permission, and the same manual inputs with `publish=true`. GitHub suppresses workflow runs from release events produced by `GITHUB_TOKEN` and permits explicit dispatches. [GitHub Actions trigger rules](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)
