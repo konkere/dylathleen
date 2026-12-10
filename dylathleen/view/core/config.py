@@ -3,14 +3,17 @@ from pathlib import Path
 from dylathleen.api.paths import CONFIG_DIR
 from dylathleen.commons.config import YAMLConfigManager, save_yaml_atomically
 from dylathleen.commons.update_schedule import DEFAULT_MINUTES, valid_minutes
+from dylathleen.view.core.profile import get_profile
 
 FILE_PATH = f'{CONFIG_DIR}/config.yml'
 
 
 class CoreConfigManager(YAMLConfigManager):
 
-    def __init__(self):
-        super(CoreConfigManager, self).__init__(config_file_path=FILE_PATH)
+    def __init__(self, *, stable=False):
+        profile = get_profile()
+        file_path = profile.config_dir / 'config.yml' if profile.preview and not stable else FILE_PATH
+        super(CoreConfigManager, self).__init__(config_file_path=str(file_path))
 
     @staticmethod
     def merge_config(base_config: dict, current_config: dict):

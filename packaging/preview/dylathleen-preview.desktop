@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dylath-Leen Preview
+Comment=Preview the Dylath-Leen desktop interface
+Comment[ru]=Предварительная версия интерфейса Dylath-Leen
+Exec=dylathleen-preview
+Icon=dylathleen-preview
+StartupWMClass=dylathleen-preview
+Categories=System;PackageManager;
+Terminal=false

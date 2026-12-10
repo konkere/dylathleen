@@ -17,6 +17,7 @@ from dylathleen.commons.regex import RE_URL
 from dylathleen.commons.util import sanitize_command_input
 from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled, upgrade_session
 from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.settings import GenericSettingsManager
 from dylathleen.view.core.update import check_for_update
 from dylathleen.view.util import resource
@@ -465,7 +466,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
 
         int_available = self.context.is_internet_available()
 
-        if int_available:
+        if int_available and not get_profile().preview:
             updates_msg = check_for_update(self.logger, self.http_client, self.i18n)
 
             if updates_msg:
@@ -577,7 +578,9 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         return res
 
     def reset(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        body = f"<p>{self.i18n['action.reset.body_1'].format(bold(self.context.app_name))}</p>" \
+        profile = get_profile()
+        name = profile.title if profile.preview else self.context.app_name
+        body = f"<p>{self.i18n['action.reset.body_1'].format(bold(name))}</p>" \
                f"<p>{self.i18n['action.reset.body_2']}</p>"
 
         if watcher.request_confirmation(title=self.i18n['action.reset'],

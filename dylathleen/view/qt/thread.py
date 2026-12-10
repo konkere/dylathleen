@@ -26,7 +26,6 @@ from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage, Custom
 from dylathleen.api.abstract.view import MessageType, MultipleSelectComponent, InputOption, TextComponent, \
     FormComponent, ViewComponent
 from dylathleen.api.exception import NoInternetException, OperationOutcomeUnknown
-from dylathleen.api.paths import LOGS_DIR
 from dylathleen.api.progress import OperationQueue, Outcome, Phase, Progress, ProgressEvent, package_key
 from dylathleen.commons.internet import InternetChecker
 from dylathleen.commons.regex import RE_URL
@@ -34,6 +33,7 @@ from dylathleen.commons.system import ProcessHandler, SimpleProcess
 from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled
 from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import commons
 from dylathleen.view.qt.commons import sort_packages, PackageFilters
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
@@ -185,12 +185,11 @@ class AsyncAction(QThread, ProcessWatcher):
 
 class UpgradeSelected(AsyncAction):
 
-    UPGRADE_LOGS_DIR = f'{LOGS_DIR}/upgrade'
-    SUMMARY_FILE = UPGRADE_LOGS_DIR + '/{}_summary.txt'
-
     def __init__(self, manager: SoftwareManager, internet_checker: InternetChecker, i18n: I18n,
                  parent_widget: QWidget, pkgs: List[PackageView] = None):
         super(UpgradeSelected, self).__init__(i18n=i18n)
+        self.UPGRADE_LOGS_DIR = str(get_profile().logs_dir / 'upgrade')
+        self.SUMMARY_FILE = self.UPGRADE_LOGS_DIR + '/{}_summary.txt'
         self.pkgs = pkgs
         self.manager = manager
         self.internet_checker = internet_checker

@@ -9,11 +9,11 @@ from PyQt5.QtGui import QIcon, QCursor, QCloseEvent, QShowEvent
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLabel, QSizePolicy, QTableWidget, QHeaderView, QPushButton, \
     QProgressBar, QPlainTextEdit, QToolButton, QHBoxLayout
 
-from dylathleen import DISPLAY_NAME
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.api.abstract.controller import SoftwareManager, SoftwareAction
 from dylathleen.api.abstract.handler import TaskManager
 from dylathleen.api import user
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.components import new_spacer, QCustomToolbar
 from dylathleen.view.qt.qt_utils import centralize, get_current_screen_geometry
 from dylathleen.view.qt.root import RootDialog
@@ -152,7 +152,7 @@ class PreparePanel(QWidget, TaskManager):
         self.context = context
         self.app_config = app_config
         self.manage_window = manage_window
-        self.setWindowTitle('{} ({})'.format(DISPLAY_NAME, self.i18n['prepare_panel.title.start'].lower()))
+        self.setWindowTitle('{} ({})'.format(get_profile().title, self.i18n['prepare_panel.title.start'].lower()))
 
         self.setLayout(QVBoxLayout())
         self.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)

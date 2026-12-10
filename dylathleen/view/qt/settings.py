@@ -6,10 +6,10 @@ from PyQt5.QtCore import Qt, QCoreApplication, QThread, pyqtSignal
 from PyQt5.QtGui import QCursor, QShowEvent
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QPushButton, QHBoxLayout, QApplication
 
-from dylathleen import DISPLAY_NAME
 from dylathleen.api.abstract.controller import SoftwareManager
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.view.core.controller import GenericSoftwareManager
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import dialog
 from dylathleen.view.qt.components import to_widget, new_spacer
 from dylathleen.view.qt.dialog import ConfirmationDialog
@@ -50,7 +50,7 @@ class SettingsWindow(QWidget):
 
     def __init__(self, manager: SoftwareManager, i18n: I18n, window: QWidget, parent: Optional[QWidget] = None):
         super(SettingsWindow, self).__init__(parent=parent, flags=Qt.CustomizeWindowHint | Qt.WindowTitleHint)
-        self.setWindowTitle(f"{i18n['settings'].capitalize()} ({DISPLAY_NAME})")
+        self.setWindowTitle(f"{i18n['settings'].capitalize()} ({get_profile().title})")
         self.setLayout(QVBoxLayout())
         self.manager = manager
         self.i18n = i18n

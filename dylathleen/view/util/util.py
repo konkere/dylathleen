@@ -9,10 +9,10 @@ from PyQt5.QtCore import QCoreApplication, QSize
 from PyQt5.QtGui import QIcon, QIconEngine
 from colorama import Fore
 
-from dylathleen import __app_name__
 from dylathleen.api.abstract.controller import SoftwareManager
 from dylathleen.api.paths import CONFIG_DIR, CACHE_DIR, TEMP_DIR
 from dylathleen.commons.system import run_cmd, notify_user as send_notification
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import resource
 
 
@@ -45,21 +45,24 @@ def notify_user(msg: str, icon_path: str = None):
     if not icon_id:
         icon_id = get_default_icon()[0]
 
-    send_notification(msg, __app_name__, icon_id)
+    send_notification(msg, get_profile().command, icon_id)
 
 
 def get_default_icon(system: bool = True) -> Tuple[str, QIcon]:
     path = resource.get_path('img/logo.svg')
     # Keep the theme name for notifications, but choose the artwork in Qt by size.
-    if system and QIcon.hasThemeIcon(__app_name__):
-        path = __app_name__
+    command = get_profile().command
+    if system and QIcon.hasThemeIcon(command):
+        path = command
     return path, QIcon(_TwilightIconEngine())
 
 
 def restart_app():
-    appimage_path = os.getenv('APPIMAGE')
-
-    restart_cmd = [appimage_path] if appimage_path else [sys.executable, *sys.argv]
+    if get_profile().preview:
+        restart_cmd = sys.argv[:]
+    else:
+        appimage_path = os.getenv('APPIMAGE')
+        restart_cmd = [appimage_path] if appimage_path else [sys.executable, *sys.argv]
 
     subprocess.Popen(restart_cmd)
     QCoreApplication.exit()
@@ -74,6 +77,14 @@ def get_distro():
 
 
 def clean_app_files(managers: List[SoftwareManager], logs: bool = True):
+    profile = get_profile()
+    if profile.preview:
+        for path in (profile.config_dir, profile.cache_dir):
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                pass
+        return
 
     if logs:
         print('[dylathleen] Cleaning configuration and cache files')

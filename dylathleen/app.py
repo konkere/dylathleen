@@ -7,9 +7,10 @@ import traceback
 import urllib3
 from PyQt5.QtCore import QCoreApplication, Qt
 
-from dylathleen import __app_name__, app_args
+from dylathleen import app_args
 from dylathleen.commons.polkit import tty_agent
 from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import logs
 
 
@@ -23,9 +24,17 @@ def main(tray: bool = False):
     faulthandler.enable()
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+    profile = get_profile()
     args = app_args.read()
+    if profile.preview:
+        if os.geteuid() == 0:
+            sys.exit(f'Run {profile.command} as a regular user.')
+        if args.reset:
+            from dylathleen.view.util.util import clean_app_files
+            clean_app_files([])
+            return
 
-    logger = logs.new_logger(__app_name__, bool(args.logs))
+    logger = logs.new_logger(profile.command, bool(args.logs))
 
     try:
         locale.setlocale(locale.LC_NUMERIC, '')

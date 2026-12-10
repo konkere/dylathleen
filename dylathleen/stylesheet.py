@@ -3,7 +3,7 @@ import os
 import re
 from typing import Optional, Dict, Tuple, Set
 
-from dylathleen.api.paths import USER_THEMES_DIR
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import resource
 from dylathleen.view.util.translation import I18n
 
@@ -114,7 +114,7 @@ def read_default_themes() -> Dict[str, str]:
 
 
 def read_user_themes() -> Dict[str, str]:
-    return {f: f for f in glob.glob('{}/**/*.qss'.format(USER_THEMES_DIR), recursive=True)}
+    return {f: f for f in glob.glob(f'{glob.escape(str(get_profile().themes_dir))}/**/*.qss', recursive=True)}
 
 
 def read_all_themes_metadata() -> Set[ThemeMetadata]:

@@ -1,0 +1,9 @@
+Package: dylathleen-preview
+Version: 0.7.4-1+preview1
+Architecture: all
+Section: admin
+Priority: optional
+Maintainer: Konkere <amorph@konkere.ru>
+Depends: dylathleen (>= 0.7.4-1), python3 (>= 3.10), python3-pyqt5, libqt5svg5, python3-dbus, python3-requests, python3-urllib3, python3-colorama, python3-yaml, python3-packaging, python3-gi, gir1.2-flatpak-1.0, flatpak (>= 1.12)
+Description: Local preview of the Dylath-Leen desktop interface
+ Installs alongside Dylath-Leen and uses its system service and package data.

@@ -3,8 +3,9 @@ from dylathleen.view.core.gems import SUPPORTED
 from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import QVBoxLayout, QDialog, QLabel, QWidget, QHBoxLayout, QSizePolicy, QApplication
 
-from dylathleen import __version__, DISPLAY_NAME, ROOT_DIR
+from dylathleen import ROOT_DIR
 from dylathleen.context import generate_i18n
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import resource
 
 PROJECT_URL = 'https://github.com/konkere/dylathleen'
@@ -16,7 +17,8 @@ class AboutDialog(QDialog):
     def __init__(self, app_config: dict):
         super(AboutDialog, self).__init__()
         i18n = generate_i18n(app_config, resource.get_path('locale/about'))
-        self.setWindowTitle('{} ({})'.format(i18n['about.title'].capitalize(), DISPLAY_NAME))
+        profile = get_profile()
+        self.setWindowTitle('{} ({})'.format(i18n['about.title'].capitalize(), profile.title))
         layout = QVBoxLayout()
         self.setLayout(layout)
 
@@ -33,11 +35,11 @@ class AboutDialog(QDialog):
         logo_container.layout().addWidget(label_logo)
         layout.addWidget(logo_container)
 
-        label_name = QLabel(DISPLAY_NAME)
+        label_name = QLabel(profile.title)
         label_name.setObjectName('app_name')
         layout.addWidget(label_name)
 
-        label_version = QLabel(i18n['about.version'].lower() + ' ' + __version__)
+        label_version = QLabel(i18n['about.version'].lower() + ' ' + profile.version)
         label_version.setObjectName('app_version')
         layout.addWidget(label_version)
 

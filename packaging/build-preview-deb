@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+revision=${1:-1}
+output_dir=${2:-dist/preview}
+case "$revision" in
+    *[!0-9]*|0*) printf '%s\n' 'Usage: packaging/build-preview-deb [positive revision] [output directory]' >&2; exit 2 ;;
+esac
+version="$(sed -n 's/^Version: //p' packaging/control)+preview$revision"
+umask 022
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1795132800}"
+
+lib="$stage/usr/lib/dylathleen-preview"
+mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$lib" "$output_dir"
+sed "s/^Version: .*/Version: $version/" packaging/preview/control > "$stage/DEBIAN/control"
+tar --exclude='__pycache__' --exclude='*.pyc' -cf "$stage/code.tar" dylathleen
+tar -xf "$stage/code.tar" -C "$lib"
+rm "$stage/code.tar"
+
+cat > "$stage/usr/bin/dylathleen-preview" <<LAUNCH
+#!/usr/bin/python3 -I
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, '/usr/lib/dylathleen-preview')
+from dylathleen.view.core.profile import activate_preview
+activate_preview('$version')
+from dylathleen.app import main
+main()
+LAUNCH
+chmod 755 "$stage/usr/bin/dylathleen-preview"
+
+install -Dm644 packaging/preview/dylathleen-preview.desktop "$stage/usr/share/applications/dylathleen-preview.desktop"
+icons="$stage/usr/share/icons/hicolor"
+install -Dm644 dylathleen/view/resources/img/logo.svg "$icons/scalable/apps/dylathleen-preview.svg"
+for size in 16 24 32 48 128; do
+    dimensions="${size}x${size}"
+    install -Dm644 "packaging/icons/dylathleen-$dimensions.png" "$icons/$dimensions/apps/dylathleen-preview.png"
+done
+install -Dm644 LICENSE "$stage/usr/share/doc/dylathleen-preview/copyright"
+
+find "$stage" -type d -exec chmod 755 {} +
+find "$lib" -type f -exec chmod 644 {} +
+find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+dpkg-deb --root-owner-group -Zxz --build "$stage" "$output_dir/"

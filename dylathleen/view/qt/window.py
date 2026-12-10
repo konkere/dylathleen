@@ -19,12 +19,12 @@ from dylathleen.api.abstract.controller import SoftwareManager, SoftwareAction
 from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
-from dylathleen.api.paths import LOGS_DIR
 from dylathleen.api.progress import StopMode
 from dylathleen.commons.html import bold
 from dylathleen.context import set_theme
 from dylathleen.stylesheet import read_all_themes_metadata, ThemeMetadata
 from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.tray_client import notify_tray
 from dylathleen.view.qt import dialog, commons, qt_utils
 from dylathleen.view.qt.about import AboutDialog
@@ -102,7 +102,7 @@ class ManageWindow(QWidget):
                  context: ApplicationContext, http_client: HttpClient, logger: logging.Logger, icon: QIcon):
         super(ManageWindow, self).__init__()
         self.setObjectName('manage_window')
-        self.setWindowTitle('Dylath-Leen')
+        self.setWindowTitle(get_profile().title)
         self.comp_manager = QtComponentsManager()
         self.i18n = i18n
         self.logger = logger
@@ -1176,8 +1176,8 @@ class ManageWindow(QWidget):
 
         self._append_queue_summary(res.get('queue'))
         if res.get('id'):
-            self._write_operation_logs('upgrade', custom_log_file=f"{UpgradeSelected.UPGRADE_LOGS_DIR}/{res['id']}.log")
-            sum_log_file = UpgradeSelected.SUMMARY_FILE.format(res['id'])
+            self._write_operation_logs('upgrade', custom_log_file=f"{self.thread_update.UPGRADE_LOGS_DIR}/{res['id']}.log")
+            sum_log_file = self.thread_update.SUMMARY_FILE.format(res['id'])
             summ_msg = '* ' + self.i18n['console.upgrade_summary'].format(path=f'"{sum_log_file}"')
             self.textarea_details.appendPlainText(summ_msg)
 
@@ -1442,7 +1442,7 @@ class ManageWindow(QWidget):
                 log_dir = os.path.dirname(custom_log_file)
                 log_file = custom_log_file
             else:
-                log_dir = f"{LOGS_DIR}/{type_}"
+                log_dir = f"{get_profile().logs_dir}/{type_}"
                 if pkg:
                     log_dir = f"{log_dir}/{pkg.model.get_type()}/{pkg.model.name}"
 
