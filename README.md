@@ -12,6 +12,50 @@ Refresh to list installed software, search by name, or filter the list by packag
 
 During bulk updates, the window shows separate progress bars for the current package and the overall queue. The title follows the active package or group. Transfer size and speed appear when the package manager reports them.
 
+### Optional Cloudsmith APT repository
+
+These instructions are for Ubuntu 22.04, 24.04 and 26.04, and Debian 12 and 13 on amd64. Use them once the first DEB appears in the [Cloudsmith repository](https://app.cloudsmith.com/konkere/r/dylathleen). The setup checks the repository key's fingerprint and uses `Signed-By` to scope trust to this APT source.
+
+```bash
+(
+    set -eu
+    . /etc/os-release
+    case "$ID:$VERSION_CODENAME:$(dpkg --print-architecture)" in
+        ubuntu:jammy:amd64|ubuntu:noble:amd64|ubuntu:resolute:amd64|debian:bookworm:amd64|debian:trixie:amd64) ;;
+        *) exit 1 ;;
+    esac
+
+    sudo apt-get update
+    sudo apt-get install ca-certificates curl gpg
+    keydir=$(mktemp -d)
+    trap 'rm -rf "$keydir"' EXIT
+    export GNUPGHOME="$keydir"
+    url=https://dl.cloudsmith.io/public/konkere/dylathleen
+    curl -fsSL "$url/gpg.key" -o "$keydir/cloudsmith.key"
+    gpg --batch --show-keys --with-colons "$keydir/cloudsmith.key" > "$keydir/key-info"
+    test "$(awk -F: '$1=="pub" {print $5}' "$keydir/key-info" | wc -l)" -eq 1
+    test "$(awk -F: '$1=="fpr" {print $10; exit}' "$keydir/key-info")" = F29DEDED8DD65CF6E6EA0A509766155A4B40E759
+    gpg --batch --dearmor -o "$keydir/cloudsmith.gpg" "$keydir/cloudsmith.key"
+    sudo install -D -m 0644 "$keydir/cloudsmith.gpg" /etc/apt/keyrings/dylathleen-cloudsmith.gpg
+    sudo tee /etc/apt/sources.list.d/dylathleen-cloudsmith.sources >/dev/null <<EOF
+Types: deb
+URIs: $url/deb/$ID
+Suites: $VERSION_CODENAME
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/dylathleen-cloudsmith.gpg
+EOF
+    sudo apt-get -o APT::Update::Error-Mode=any update
+    sudo apt-get install dylathleen
+)
+```
+
+To update, run `sudo apt-get update` and `sudo apt-get install --only-upgrade dylathleen`. If deb-get originally installed Dylath-Leen, APT can upgrade the same package in place. Use APT for subsequent Dylath-Leen updates and reinstalls so a deb-get recipe pointing at an older release cannot reinstall that version.
+
+[![OSS hosting by Cloudsmith](https://img.shields.io/badge/OSS%20hosting%20by-cloudsmith-blue?logo=cloudsmith&style=flat-square)](https://cloudsmith.com)
+
+Cloudsmith provides free hosting for the Dylath-Leen package repository.
+
 ## AppImage
 
 Search uses a local SQLite snapshot of [AppImageHub](https://appimage.github.io/). The last good snapshot is searchable offline. Each installed x86-64 AppImage tracks its own publisher, release channel and filename rule independently of the catalogue. GitHub releases are fetched on demand. You can set `DYLATHLEEN_GITHUB_TOKEN` in the launching environment to increase the GitHub API allowance. The token is sent only to `api.github.com`.

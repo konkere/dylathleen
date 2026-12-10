@@ -14,6 +14,50 @@ A harbor for Linux applications.
 
 Для Snap нужен работающий snapd, для поиска Flatpak — настроенный репозиторий. Целевые платформы — Ubuntu 22.04/24.04/26.04 и Debian 12/13. [История разработки](docs/iteration-1.md)
 
+### Дополнительный APT-репозиторий Cloudsmith
+
+Инструкция предназначена для Ubuntu 22.04, 24.04 и 26.04, а также Debian 12 и 13 на amd64. Используйте её после появления первого DEB в [репозитории Cloudsmith](https://app.cloudsmith.com/konkere/r/dylathleen). Команды проверяют отпечаток ключа репозитория и ограничивают область доверия этим источником через `Signed-By`.
+
+```bash
+(
+    set -eu
+    . /etc/os-release
+    case "$ID:$VERSION_CODENAME:$(dpkg --print-architecture)" in
+        ubuntu:jammy:amd64|ubuntu:noble:amd64|ubuntu:resolute:amd64|debian:bookworm:amd64|debian:trixie:amd64) ;;
+        *) exit 1 ;;
+    esac
+
+    sudo apt-get update
+    sudo apt-get install ca-certificates curl gpg
+    keydir=$(mktemp -d)
+    trap 'rm -rf "$keydir"' EXIT
+    export GNUPGHOME="$keydir"
+    url=https://dl.cloudsmith.io/public/konkere/dylathleen
+    curl -fsSL "$url/gpg.key" -o "$keydir/cloudsmith.key"
+    gpg --batch --show-keys --with-colons "$keydir/cloudsmith.key" > "$keydir/key-info"
+    test "$(awk -F: '$1=="pub" {print $5}' "$keydir/key-info" | wc -l)" -eq 1
+    test "$(awk -F: '$1=="fpr" {print $10; exit}' "$keydir/key-info")" = F29DEDED8DD65CF6E6EA0A509766155A4B40E759
+    gpg --batch --dearmor -o "$keydir/cloudsmith.gpg" "$keydir/cloudsmith.key"
+    sudo install -D -m 0644 "$keydir/cloudsmith.gpg" /etc/apt/keyrings/dylathleen-cloudsmith.gpg
+    sudo tee /etc/apt/sources.list.d/dylathleen-cloudsmith.sources >/dev/null <<EOF
+Types: deb
+URIs: $url/deb/$ID
+Suites: $VERSION_CODENAME
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/dylathleen-cloudsmith.gpg
+EOF
+    sudo apt-get -o APT::Update::Error-Mode=any update
+    sudo apt-get install dylathleen
+)
+```
+
+Для обновления выполните `sudo apt-get update` и `sudo apt-get install --only-upgrade dylathleen`. Если Dylath-Leen был установлен через deb-get, APT обновит тот же пакет на месте. После перехода используйте APT для обновления и переустановки Dylath-Leen, чтобы рецепт deb-get со ссылкой на более ранний релиз не переустановил старую версию.
+
+[![OSS hosting by Cloudsmith](https://img.shields.io/badge/OSS%20hosting%20by-cloudsmith-blue?logo=cloudsmith&style=flat-square)](https://cloudsmith.com)
+
+Cloudsmith бесплатно предоставляет хостинг репозитория пакетов Dylath-Leen.
+
 ## AppImage
 
 Поиск использует локальный снимок каталога AppImageHub в SQLite. Последний успешно полученный снимок доступен без сети. Каждая установленная AppImage для x86-64 хранит свой источник, канал и правило выбора файла независимо от каталога. Релизы GitHub запрашиваются по мере необходимости. Токен в переменной окружения `DYLATHLEEN_GITHUB_TOKEN` увеличивает лимит запросов и передаётся только `api.github.com`. [AppImageHub](https://appimage.github.io/)

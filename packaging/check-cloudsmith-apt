@@ -1,0 +1,122 @@
+#!/bin/sh
+# Run as root inside a disposable amd64 Debian or Ubuntu container.
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+
+test "$#" -eq 0 || test "$#" -eq 2
+# shellcheck disable=SC1091
+. /etc/os-release
+case "$ID:$VERSION_CODENAME:$(dpkg --print-architecture)" in
+    ubuntu:jammy:amd64|ubuntu:noble:amd64|ubuntu:resolute:amd64|debian:bookworm:amd64|debian:trixie:amd64) ;;
+    *) echo "Unsupported test platform: $ID $VERSION_CODENAME" >&2; exit 1 ;;
+esac
+
+base=${CLOUDSMITH_APT_BASE_URL:-https://dl.cloudsmith.io/public/konkere/dylathleen}
+fingerprint=${CLOUDSMITH_APT_FINGERPRINT:-F29DEDED8DD65CF6E6EA0A509766155A4B40E759}
+keyring=/etc/apt/keyrings/dylathleen-cloudsmith.gpg
+source=/etc/apt/sources.list.d/dylathleen-cloudsmith.sources
+workdir=$(mktemp -d)
+trap 'rm -rf "$workdir"' EXIT
+
+update_indexes() {
+    apt-get -q -o APT::Update::Error-Mode=any update
+}
+
+installed_version() {
+    dpkg-query -W -f='${Version}' dylathleen
+}
+
+install_with_debget() {
+    previous=$1
+    previous_version=$(dpkg-deb -f "$previous" Version)
+    previous_digest=$(sha256sum "$previous" | cut -d ' ' -f 1)
+    previous_tag=v${previous_version%-*}
+
+    curl -fsSL --retry 4 \
+        https://github.com/wimpysworld/deb-get/releases/download/0.4.8/deb-get_0.4.8_all.deb \
+        -o "$workdir/deb-get_0.4.8_all.deb"
+    printf '%s  %s\n' ac935331b0126fe1179d4f6d1110a5b1e254d488d338b2fd14ab2ab453fceaf6 \
+        "$workdir/deb-get_0.4.8_all.deb" | sha256sum -c
+
+    # Seed a local catalogue so the upstream maintainer script needs no live recipe refresh.
+    install -d /etc/deb-get/01-main.d /etc/deb-get/99-local.d
+    printf 'file:///unused\ndylathleen\n' > /etc/deb-get/01-main.repo
+    cat > /etc/deb-get/99-local.d/dylathleen <<EOF
+DEFVER=1
+PRETTY_NAME="Dylath-Leen"
+SUMMARY="Dylath-Leen release fixture"
+WEBSITE=https://github.com/konkere/dylathleen
+ARCHS_SUPPORTED=amd64
+VERSION_PUBLISHED=$previous_version
+URL=https://github.com/konkere/dylathleen/releases/download/$previous_tag/${previous##*/}
+post_download() {
+    printf '%s  %s\\n' '$previous_digest' "\$CACHE_DIR/\$FILE" | sha256sum -c
+}
+EOF
+    cp /etc/deb-get/99-local.d/dylathleen /etc/deb-get/01-main.d/dylathleen
+    apt-get -qy --no-install-recommends install "$workdir/deb-get_0.4.8_all.deb"
+    DISABLE_APT=y deb-get install dylathleen
+    test "$(installed_version)" = "$previous_version"
+    grep -Fx 'dylathleen 1 direct' /etc/deb-get/installed
+    cp /etc/deb-get/installed "$workdir/deb-get-installed"
+    test ! -e "$source"
+    test ! -e "$keyring"
+}
+
+test ! -e "$source"
+test ! -e "$keyring"
+update_indexes
+apt-get -qy --no-install-recommends install ca-certificates curl gpg
+chmod 755 "$workdir"
+if [ "$#" -eq 2 ]; then
+    release=$(realpath "$1")
+    install_with_debget "$(realpath "$2")"
+fi
+
+curl -fsSL --retry 4 "$base/gpg.key" -o "$workdir/cloudsmith.key"
+export GNUPGHOME="$workdir/gnupg"
+install -d -m 700 "$GNUPGHOME"
+gpg --batch --show-keys --with-colons "$workdir/cloudsmith.key" > "$workdir/key-info"
+test "$(awk -F: '$1=="pub" {print $5}' "$workdir/key-info" | wc -l)" -eq 1
+test "$(awk -F: '$1=="fpr" {print $10; exit}' "$workdir/key-info")" = "$fingerprint"
+gpg --batch --dearmor -o "$workdir/cloudsmith.gpg" "$workdir/cloudsmith.key"
+install -D -m 0644 "$workdir/cloudsmith.gpg" "$keyring"
+cat > "$source" <<EOF
+Types: deb
+URIs: $base/deb/$ID
+Suites: $VERSION_CODENAME
+Components: main
+Architectures: amd64
+Signed-By: $keyring
+EOF
+
+update_indexes
+echo "Signed APT indexes accepted for $ID $VERSION_CODENAME"
+if [ "$#" -eq 0 ]; then
+    exit 0
+fi
+
+version=$(dpkg-deb -f "$release" Version)
+dpkg --compare-versions "$version" gt "$previous_version"
+install -d -o _apt "$workdir/download"
+cd "$workdir/download"
+uri=$(apt-get --print-uris download "dylathleen=$version" | awk -F "'" 'NR == 1 {print $2}')
+case "$uri" in
+    "$base"/deb/*) ;;
+    *) echo "Expected a package URI from Cloudsmith, got $uri" >&2; exit 1 ;;
+esac
+apt-get -q download "dylathleen=$version"
+cmp "$release" dylathleen_*_all.deb
+
+apt-get -qy --no-install-recommends --only-upgrade install "dylathleen=$version"
+test "$(installed_version)" = "$version"
+cmp "$workdir/deb-get-installed" /etc/deb-get/installed
+DISABLE_APT=y deb-get install dylathleen
+test "$(installed_version)" = "$version"
+cmp "$workdir/deb-get-installed" /etc/deb-get/installed
+
+apt-get -qy purge dylathleen
+apt-get -qy --no-install-recommends install "dylathleen=$version"
+test "$(installed_version)" = "$version"
+dylathleen --version
+echo "Cloudsmith APT download, upgrade from deb-get and fresh install verified for $ID $VERSION_CODENAME"
