@@ -16,7 +16,7 @@ A harbor for Linux applications.
 
 ### Дополнительный APT-репозиторий Cloudsmith
 
-Инструкция предназначена для Ubuntu 22.04, 24.04 и 26.04, а также Debian 12 и 13 на amd64. Используйте её после появления первого DEB в [репозитории Cloudsmith](https://app.cloudsmith.com/konkere/r/dylathleen). Команды проверяют отпечаток ключа репозитория и ограничивают область доверия этим источником через `Signed-By`.
+Инструкция предназначена для Ubuntu 22.04, 24.04 и 26.04, а также Debian 12 и 13 на amd64. Команды проверяют отпечаток ключа репозитория и ограничивают область доверия этим источником через `Signed-By`.
 
 ```bash
 (
@@ -56,7 +56,7 @@ EOF
 
 [![OSS hosting by Cloudsmith](https://img.shields.io/badge/OSS%20hosting%20by-cloudsmith-blue?logo=cloudsmith&style=flat-square)](https://cloudsmith.com)
 
-Cloudsmith бесплатно предоставляет хостинг репозитория пакетов Dylath-Leen.
+Cloudsmith бесплатно предоставляет хостинг [репозитория пакетов Dylath-Leen](https://app.cloudsmith.com/konkere/r/dylathleen).
 
 ## AppImage
 

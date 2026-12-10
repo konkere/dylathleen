@@ -14,7 +14,7 @@ During bulk updates, the window shows separate progress bars for the current pac
 
 ### Optional Cloudsmith APT repository
 
-These instructions are for Ubuntu 22.04, 24.04 and 26.04, and Debian 12 and 13 on amd64. Use them once the first DEB appears in the [Cloudsmith repository](https://app.cloudsmith.com/konkere/r/dylathleen). The setup checks the repository key's fingerprint and uses `Signed-By` to scope trust to this APT source.
+These instructions are for Ubuntu 22.04, 24.04 and 26.04, and Debian 12 and 13 on amd64. The setup checks the repository key's fingerprint and uses `Signed-By` to scope trust to this APT source.
 
 ```bash
 (
@@ -54,7 +54,7 @@ To update, run `sudo apt-get update` and `sudo apt-get install --only-upgrade dy
 
 [![OSS hosting by Cloudsmith](https://img.shields.io/badge/OSS%20hosting%20by-cloudsmith-blue?logo=cloudsmith&style=flat-square)](https://cloudsmith.com)
 
-Cloudsmith provides free hosting for the Dylath-Leen package repository.
+Cloudsmith provides free hosting for the [Dylath-Leen package repository](https://app.cloudsmith.com/konkere/r/dylathleen).
 
 ## AppImage
 
