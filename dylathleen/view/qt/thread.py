@@ -34,10 +34,9 @@ from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
-from dylathleen.view.qt import commons
-from dylathleen.view.qt.commons import sort_packages, PackageFilters
+from dylathleen.view.qt.commons import sort_packages
+from dylathleen.view.qt.package_list import PackageFilters, select_packages
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
-from dylathleen.view.qt.view_index import query_packages
 from dylathleen.view.qt.view_model import PackageView, PackageViewStatus
 from dylathleen.view.util.translation import I18n
 
@@ -860,39 +859,20 @@ class LaunchPackage(AsyncAction):
 
 class ApplyFilters(AsyncAction):
 
-    signal_table = pyqtSignal(list)
-
-    def __init__(self, i18n: I18n, logger: Logger, filters: Optional[PackageFilters] = None,
-                 pkgs: Optional[List[PackageView]] = None, index: Optional[dict] = None):
+    def __init__(self, i18n: I18n, logger: Logger):
         super(ApplyFilters, self).__init__(i18n=i18n)
         self.logger = logger
-        self.index = index
-        self.filters = filters
-        self.pkgs = pkgs
-        self.wait_table_update = False
-
-    def stop_waiting(self):
-        self.wait_table_update = False
+        self.filters: Optional[PackageFilters] = None
+        self.pkgs: List[PackageView] = []
 
     def run(self):
-        if self.filters is not None:
-            if self.filters.anything or not self.pkgs:
-                sorted_pkgs = self.pkgs or []
-            else:
-                ti = time.time()
-                sort_term = (self.filters.name or self.filters.search or "").lower()  # improves displayed matches when no name typed
-                matched_pkgs = query_packages(index=self.index, filters=self.filters)
-                sorted_pkgs = commons.sort_packages(pkgs=matched_pkgs, word=sort_term)
-                tf = time.time()
-                self.logger.info(f"Took {tf - ti:.9f} seconds to filter and sort packages")
+        if self.filters is None:
+            return
 
-            self.wait_table_update = True
-            self.signal_table.emit(sorted_pkgs)
-
-            while self.wait_table_update:
-                super(ApplyFilters, self).msleep(1)
-
-        self.notify_finished()
+        start = time.monotonic()
+        selection = select_packages(self.pkgs, self.filters)
+        self.logger.info(f"Took {time.monotonic() - start:.9f} seconds to filter and sort packages")
+        self.notify_finished(selection)
 
 
 class CustomAction(AsyncAction):

@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QTableWidget, QWidget
+from PyQt5.QtWidgets import QApplication, QPushButton, QTableWidget, QWidget
 
 from dylathleen.api.abstract.controller import SearchResult
 from dylathleen.gems.appimage.model import AppImage
@@ -63,6 +63,15 @@ class PackageListTest(TestCase):
         self.window.input_name.set_text(text)
         self.window.input_name.search_button.click()
         self.wait_for_action()
+
+    def search_catalogue(self, word, installed=(), new=()):
+        result = SearchResult(installed=list(installed), new=list(new), total=len(installed) + len(new))
+        with patch.object(self.window.manager, 'search', return_value=result) as search, \
+                patch.object(self.window.manager, 'get_managed_types', return_value={AppImage, SnapApplication}):
+            self.window.search_bar.set_text(word)
+            self.window.search_bar.search_button.click()
+            self.wait_for_action()
+            search.assert_called_once_with(words=word, disk_loader=None, limit=-1)
 
     def test_repeated_inventory_filters_reset_page_and_update_the_range(self):
         window = self.window
@@ -138,16 +147,88 @@ class PackageListTest(TestCase):
         window = self.window
         window.display_limit = 2
         exact, prefix, substring, other = (AppImage(name=name) for name in ('Beta', 'Beta tool', 'A beta', 'Another'))
-        result = SearchResult(installed=[], new=[other, substring, prefix, exact], total=4)
-        with patch.object(window.manager, 'search', return_value=result), \
-                patch.object(window.manager, 'get_managed_types', return_value={AppImage}):
-            window.search_bar.set_text('beta')
-            window.search_bar.search_button.click()
-            self.wait_for_action()
+        self.search_catalogue('beta', new=[other, substring, prefix, exact])
 
         self.assertEqual([exact, prefix], [row.model for row in window.pkgs])
         window.next_page.click()
         self.assertEqual([substring, other], [row.model for row in window.pkgs])
+
+    def test_repeated_search_filters_preserve_relevance_and_mixed_result_controls(self):
+        window = self.window
+        window.display_limit = 2
+        exact = SnapApplication(id='beta', name='Beta', installed=True, app=True, verified_publisher=True)
+        exact.update = True
+        prefix = AppImage(name='Beta tool')
+        substring = SnapApplication(id='a-beta', name='A beta', installed=True, app=True)
+        other = AppImage(name='Another')
+        # A cached inventory of the same size must not make a mixed result look installed.
+        self.refresh_installed([exact, substring, AppImage(name='Local', installed=True),
+                                AppImage(name='Extra', installed=True)])
+        self.search_catalogue('beta', installed=[substring, exact], new=[other, prefix])
+        update_column = window.table_apps.COL_NUMBER - 1
+        self.assertTrue(window.table_apps.isColumnHidden(update_column))
+        window.next_page.click()
+
+        window.check_installed.click()
+        self.wait_for_action()
+        self.assertEqual('1–2 of 2', window.label_displayed.text())
+        self.assertEqual([exact, substring], [row.model for row in window.pkgs])
+        self.assertTrue(window.table_apps.isColumnHidden(update_column))
+
+        window.check_verified.click()
+        self.wait_for_action()
+        self.assertEqual('1–1 of 1', window.label_displayed.text())
+        self.assertIs(window.pkgs[0].model, exact)
+        window.check_verified.click()
+        self.wait_for_action()
+        self.filter_name('  A BETA  ')
+        self.assertEqual('1–1 of 1', window.label_displayed.text())
+        self.assertIs(window.pkgs[0].model, substring)
+
+        self.filter_name('missing')
+        self.assertEqual('0', window.label_displayed.text())
+        self.assertTrue(window.comp_manager.is_visible(BT_INSTALLED))
+
+        self.filter_name('')
+        window.check_installed.click()
+        self.wait_for_action()
+        self.assertEqual('1–2 of 4', window.label_displayed.text())
+        self.assertEqual([exact, prefix], [row.model for row in window.pkgs])
+        window.next_page.click()
+        self.assertEqual([substring, other], [row.model for row in window.pkgs])
+
+        window.findChild(QPushButton, 'bt_installed').click()
+        self.wait_for_action()
+        self.assertTrue(window.check_updates.isChecked())
+        self.assertEqual('1–1 of 1', window.label_displayed.text())
+        window.check_updates.click()
+        self.wait_for_action()
+        self.assertEqual('1–2 of 4', window.label_displayed.text())
+        self.assertEqual(['A beta', 'Beta'], [row.name for row in window.pkgs])
+        self.filter_name('missing')
+        self.assertEqual('0', window.label_displayed.text())
+        self.filter_name('')
+        self.assertEqual(['A beta', 'Beta'], [row.name for row in window.pkgs])
+
+    def test_search_only_applies_updates_filter_when_selected(self):
+        window = self.window
+        updated = FlatpakApplication(id='org.example.Beta', name='Beta', installed=True, update=True)
+        current = AppImage(name='Beta tool', installed=True)
+        self.search_catalogue('beta', installed=[current, updated])
+        self.assertEqual('1–2 of 2', window.label_displayed.text())
+        self.assertTrue(window.check_updates.isVisible())
+        self.assertFalse(window.check_updates.isChecked())
+
+        self.filter_name('beta')
+        self.assertEqual('1–2 of 2', window.label_displayed.text())
+        self.assertFalse(window.table_apps.isColumnHidden(window.table_apps.COL_NUMBER - 1))
+        window.check_updates.click()
+        self.wait_for_action()
+        self.assertEqual('1–1 of 1', window.label_displayed.text())
+        self.assertIs(window.pkgs[0].model, updated)
+        window.check_updates.click()
+        self.wait_for_action()
+        self.assertEqual([updated, current], [row.model for row in window.pkgs])
 
     def test_empty_inventory_and_empty_search_keep_navigation_available(self):
         manager = self.window.manager

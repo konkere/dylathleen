@@ -1,26 +1,7 @@
-from typing import List, Dict, Any, NamedTuple, Optional, Union, Iterable
+from typing import List, Dict, Any, Optional, TypeVar, Iterable
 
 from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.view.qt.view_model import PackageView
-
-
-class PackageFilters(NamedTuple):
-    """
-    It represents the manage window selected filters
-    """
-
-    name: Optional[str]
-    only_apps: bool
-    only_installed: bool
-    only_updates: bool
-    only_verified: bool
-    search: Optional[str]  # initial search term
-    type: str
-
-    @property
-    def anything(self) -> bool:
-        return not self.only_installed and not self.only_updates and not self.only_apps \
-            and not self.only_verified and not self.name and self.type == "any"
 
 
 def new_pkgs_info() -> Dict[str, Any]:
@@ -30,11 +11,9 @@ def new_pkgs_info() -> Dict[str, Any]:
             'updates': 0,
             'app_updates': 0,
             'napp_updates': 0,
-            'pkgs_displayed': [],
             'not_installed': 0,
             'installed': 0,
-            'verified': 0,
-            'pkgs': []}  # total packages
+            'verified': 0}
 
 
 def update_info(pkgv: PackageView, pkgs_info: Dict[str, Any]):
@@ -56,56 +35,20 @@ def update_info(pkgv: PackageView, pkgs_info: Dict[str, Any]):
 
         pkgs_info['updates'] += 1
 
-    pkgs_info['pkgs'].append(pkgv)
-
     if pkgv.model.installed:
         pkgs_info['installed'] += 1
     else:
         pkgs_info['not_installed'] += 1
 
 
-def apply_filters(pkg: PackageView, filters: PackageFilters, info: dict):
-    if not is_package_hidden(pkg, filters):
-        info['pkgs_displayed'].append(pkg)
+Package = TypeVar('Package', SoftwarePackage, PackageView)
 
 
-def sum_updates_displayed(info: dict) -> int:
-    updates = 0
-    if info['pkgs_displayed']:
-        for p in info['pkgs_displayed']:
-            if p.model.update and not p.model.is_update_ignored():
-                updates += 1
-
-    return updates
-
-
-def is_package_hidden(pkg: PackageView, filters: PackageFilters) -> bool:
-    hidden = filters.only_installed and not pkg.model.installed
-
-    if not hidden and filters.only_apps:
-        hidden = pkg.model.installed and not pkg.model.is_application()
-
-    if not hidden and filters.only_updates:
-        hidden = not pkg.model.update or pkg.model.is_update_ignored()
-
-    if not hidden and filters.only_verified:
-        hidden = not pkg.model.is_trustable()
-
-    if not hidden and filters.type is not None and filters.type != "any":
-        hidden = pkg.model.get_type() != filters.type
-
-    if not hidden and filters.name:
-        hidden = filters.name.lower() not in pkg.name.lower()
-
-    return hidden
-
-
-def _by_name(pkg: Union[SoftwarePackage, PackageView]):
+def _by_name(pkg: Package):
     return pkg.name.lower()
 
 
-def sort_packages(pkgs: Iterable[Union[SoftwarePackage, PackageView]], word: Optional[str],
-                  limit: int = 0) -> List[SoftwarePackage]:
+def sort_packages(pkgs: Iterable[Package], word: Optional[str], limit: int = 0) -> List[Package]:
     exact, starts_with, contains, others = [], [], [], []
 
     if not word:

@@ -4,7 +4,7 @@ import os.path
 import shutil
 import time
 from pathlib import Path
-from typing import List, Type, Set, Tuple, Optional, Dict, Any
+from typing import List, Type, Set, Tuple, Optional
 
 from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect
 from PyQt5.QtGui import QIcon, QWindowStateChangeEvent, QCursor, QCloseEvent, QShowEvent
@@ -26,16 +26,16 @@ from dylathleen.stylesheet import read_all_themes_metadata, ThemeMetadata
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.tray_client import notify_tray
-from dylathleen.view.qt import dialog, commons, qt_utils
+from dylathleen.view.qt import dialog, qt_utils
 from dylathleen.view.qt.about import AboutDialog
 from dylathleen.view.qt.apps_table import PackagesTable
-from dylathleen.view.qt.commons import sum_updates_displayed, PackageFilters
 from dylathleen.view.qt.components import new_spacer, IconButton, QtComponentsManager, to_widget, QSearchBar, \
     QCustomMenuAction, QCustomToolbar
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
-from dylathleen.view.qt.package_list import merge_installed_packages, paginate_packages
+from dylathleen.view.qt.package_list import (PackageFilters, PackageSelection, merge_installed_packages,
+                                             paginate_packages, select_packages, summarize_packages)
 from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.root import RootDialog
@@ -47,7 +47,6 @@ from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPac
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
     IgnorePackageUpdates, SaveTheme, StartAsyncAction
-from dylathleen.view.qt.view_index import add_to_index, new_package_index
 from dylathleen.view.qt.view_model import PackageView, PackageViewStatus
 from dylathleen.view.util import util, resource
 from dylathleen.view.util.translation import I18n
@@ -96,7 +95,6 @@ GROUP_LOWER_BTS = 5
 
 class ManageWindow(QWidget):
     signal_user_res = pyqtSignal(bool)
-    signal_table_update = pyqtSignal()
     signal_stop_notifying = pyqtSignal()
 
     def __init__(self, i18n: I18n, icon_cache: MemoryCache, manager: SoftwareManager, config: dict,
@@ -115,7 +113,6 @@ class ManageWindow(QWidget):
         self.pkgs = []  # packages current loaded in the table
         self.pkgs_available = []  # all packages loaded in memory
         self.pkgs_installed = []  # cached installed packages
-        self.pkg_idx: Optional[Dict[str, Any]] = None  # all packages available indexed by the available filters
         self.page_index = 0
         self.matched_packages = []
         self.display_limit = config['ui']['table']['max_displayed'] or 0
@@ -365,8 +362,6 @@ class ManageWindow(QWidget):
 
         self.thread_apply_filters = ApplyFilters(i18n=i18n, logger=logger)
         self.thread_apply_filters.signal_finished.connect(self._finish_apply_filters)
-        self.thread_apply_filters.signal_table.connect(self._update_table_and_upgrades)
-        self.signal_table_update.connect(self.thread_apply_filters.stop_waiting)
 
         self.thread_install = InstallPackage(manager=self.manager, icon_cache=self.icon_cache, i18n=self.i18n)
         self._bind_async_action(self.thread_install, finished_call=self._finish_install)
@@ -457,7 +452,6 @@ class ManageWindow(QWidget):
         self.thread_load_installed.signal_loaded.connect(self._finish_loading_installed)
         self._register_groups()
         self._screen_geometry: Optional[QRect] = None
-        self.searched_term: Optional[str] = None  # last searched term
         self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
 
         qt_utils.centralize(self)
@@ -526,28 +520,18 @@ class ManageWindow(QWidget):
         self.comp_manager.set_component_read_only(INP_NAME, True)
 
         self.thread_apply_filters.pkgs = self.pkgs_available
-        self.thread_apply_filters.index = self.pkg_idx
         self.thread_apply_filters.filters = self._gen_filters()
         self.thread_apply_filters.start()
         self.setFocus(Qt.NoFocusReason)
-
-    def _finish_apply_filters(self):
-        self._finish_action(ACTION_APPLY_FILTERS)
-        self.update_bt_upgrade()
-        self._resize()
 
     def stop_notifying_package_states(self):
         if self.thread_notify_pkgs_ready.isRunning():
             self.signal_stop_notifying.emit()
             self.thread_notify_pkgs_ready.wait(1000)
 
-    def _update_table_and_upgrades(self, packages_displayed: List[PackageView]):
-        # generating a mocked info to keep compatibility with '_update_table' inputs.
-        # 'not_installed' is only used for a quick check and does not require an exact number (only 0 or 1)
-        info = {"pkgs_displayed": packages_displayed,
-                "not_installed": 1 if len(self.pkgs_installed) != len(self.pkgs_available) else 0}
-
-        self._update_table(pkgs_info=info, signal=True)
+    def _finish_apply_filters(self, selection: PackageSelection):
+        self.thread_apply_filters.wait()
+        self._update_table(selection)
 
         if self.pkgs:
             self._update_state_when_pkgs_ready()
@@ -556,6 +540,10 @@ class ManageWindow(QWidget):
             self.thread_notify_pkgs_ready.pkgs = self.pkgs
             self.thread_notify_pkgs_ready.work = True
             self.thread_notify_pkgs_ready.start()
+
+        self._finish_action(ACTION_APPLY_FILTERS)
+        self.update_bt_upgrade(selection.installed_only)
+        self._resize()
 
     def _bind_async_action(self, action: AsyncAction, finished_call, only_finished: bool = False) -> AsyncAction:
         action.signal_finished.connect(finished_call)
@@ -851,7 +839,6 @@ class ManageWindow(QWidget):
             self.update_custom_actions()
             self._show_console_checkbox_if_output()
             self._update_installed_filter()
-            self._update_index()
             self.begin_apply_filters(keep_page=True)
             self.table_apps.change_headers_policy(policy=QHeaderView.Stretch, maximized=self._maximized)
             self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
@@ -868,13 +855,6 @@ class ManageWindow(QWidget):
         if self.pkgs:
             for new_idx, pkgv in enumerate(self.pkgs):  # updating the package indexes
                 pkgv.table_index = new_idx
-
-    def _update_index(self):
-        if self.pkgs_available:
-            idx = new_package_index()
-            for pkgv in self.pkgs_available:
-                add_to_index(pkgv, idx)
-            self.pkg_idx = idx
 
     def begin_launch_package(self, pkg: PackageView):
         self._begin_action(action_label=self.i18n['manage_window.status.running_app'].format(pkg.model.name),
@@ -906,18 +886,10 @@ class ManageWindow(QWidget):
             self.table_apps.change_headers_policy()
             self._resize(accept_lower_width=len(self.pkgs) > 0)
 
-    def _update_table(self, pkgs_info: dict, signal: bool = False):
-        self.matched_packages = pkgs_info["pkgs_displayed"]
-
-        if pkgs_info["not_installed"] == 0:
-            update_check = sum_updates_displayed(pkgs_info) > 0
-        else:
-            update_check = False
-
-        self._page_update_check = update_check
+    def _update_table(self, selection: PackageSelection):
+        self.matched_packages = selection.packages
+        self._page_update_check = selection.show_update_checks
         self._render_page()
-        if signal:
-            self.signal_table_update.emit()
 
     def _change_page(self, step: int):
         self.stop_notifying_package_states()
@@ -945,64 +917,42 @@ class ManageWindow(QWidget):
             self.table_apps.change_headers_policy()
             self._resize(accept_lower_width=len(self.pkgs) > 0)
 
-    def update_bt_upgrade(self, pkgs_info: dict = None):
-        show_bt_upgrade = False
-
-        if not self.search_performed and (not pkgs_info or pkgs_info['not_installed'] == 0):
-            for pkg in (pkgs_info['pkgs_displayed'] if pkgs_info else self.matched_packages):
-                if not pkg.model.is_update_ignored() and pkg.update_checked:
-                    show_bt_upgrade = True
-                    break
-
+    def update_bt_upgrade(self, installed_only: bool = True):
+        show_bt_upgrade = not self.search_performed and installed_only and any(
+            not pkg.model.is_update_ignored() and pkg.update_checked for pkg in self.matched_packages)
         self.comp_manager.set_component_visible(BT_UPGRADE, show_bt_upgrade)
 
         if show_bt_upgrade:
             self._reorganize()
 
-    def change_update_state(self, pkgs_info: dict, trigger_filters: bool = True, keep_selected: bool = False):
-        self.update_bt_upgrade(pkgs_info)
+    def _update_updates_filter(self, pkgs_info: dict, keep_selected: bool, ignore_updates: bool):
+        available = pkgs_info['updates'] > 0 and pkgs_info['not_installed'] == 0
+        self.comp_manager.set_component_visible(CHECK_UPDATES, available)
 
-        if pkgs_info['updates'] > 0:
-            if pkgs_info['not_installed'] == 0:
-                if not self.comp_manager.is_visible(CHECK_UPDATES):
-                    self.comp_manager.set_component_visible(CHECK_UPDATES, True)
+        if not available or ignore_updates:
+            self._set_filter_checkbox(self.check_updates, False, 'filter_updates')
+        elif not keep_selected:
+            self._set_filter_checkbox(self.check_updates, True, 'filter_updates')
 
-                if not self.filter_updates and not keep_selected:
-                    self._change_checkbox(self.check_updates, True, 'filter_updates', trigger_filters)
+        if pkgs_info['napp_updates'] > 0 and self.filter_only_apps and not keep_selected:
+            self._set_filter_checkbox(self.check_apps, False, 'filter_only_apps')
 
-            if pkgs_info['napp_updates'] > 0 and self.filter_only_apps and not keep_selected:
-                self._change_checkbox(self.check_apps, False, 'filter_only_apps', trigger_filters)
-        else:
-            if not keep_selected:
-                self._change_checkbox(self.check_updates, False, 'filter_updates', trigger_filters)
-
-            self.comp_manager.set_component_visible(CHECK_UPDATES, False)
-
-    def _change_checkbox(self, checkbox: QCheckBox, checked: bool, attr: str = None, trigger: bool = True):
-        if not trigger:
-            checkbox.blockSignals(True)
-
+    def _set_filter_checkbox(self, checkbox: QCheckBox, checked: bool, attr: str):
+        was_blocked = checkbox.blockSignals(True)
         checkbox.setChecked(checked)
-
-        if not trigger:
-            setattr(self, attr, checked)
-            checkbox.blockSignals(False)
+        setattr(self, attr, checked)
+        checkbox.blockSignals(was_blocked)
 
     def _gen_filters(self, ignore_updates: bool = False) -> PackageFilters:
-        return PackageFilters(name=self.input_name.text().strip(),
+        return PackageFilters(name=self.input_name.text(),
                               only_apps=False if self.search_performed else self.filter_only_apps,
                               only_verified=self.filter_only_verified,
                               only_updates=False if ignore_updates else self.filter_updates,
                               only_installed=self.filter_installed,
-                              search=self.searched_term,
                               type=self.type_filter)
 
     def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool, types: Optional[Set[type]] = None, ignore_updates: bool = False, keep_filters: bool = False):
         self.input_name.set_text('')
-        pkgs_info = commons.new_pkgs_info()
-        pkg_idx = new_package_index()
-        filters = self._gen_filters(ignore_updates=ignore_updates)
-
         if new_pkgs is None:
             packages = self.pkgs_installed
         else:
@@ -1010,34 +960,31 @@ class ManageWindow(QWidget):
             if as_installed:
                 packages = merge_installed_packages(self.pkgs_installed, packages, types)
 
-        for pkgv in packages:
-            commons.update_info(pkgv, pkgs_info)
-            add_to_index(pkgv, pkg_idx)
-            commons.apply_filters(pkgv, filters, pkgs_info)
+        pkgs_info = summarize_packages(packages)
+        keep_selected = keep_filters and bool(select_packages(
+            packages, self._gen_filters(ignore_updates=ignore_updates)).packages)
 
         if not keep_filters:
             has_apps = pkgs_info['apps_count'] > 0
             self.check_apps.setCheckable(has_apps)
-            self._change_checkbox(self.check_apps, has_apps, 'filter_only_apps', trigger=False)
+            self._set_filter_checkbox(self.check_apps, has_apps, 'filter_only_apps')
 
         self._update_verified_filter(verified_available=pkgs_info['verified'] > 0, keep_state=keep_filters)
-        self.change_update_state(pkgs_info=pkgs_info, trigger_filters=False, keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
-        self._update_type_filters(pkgs_info['available_types'], keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
-        self._apply_filters(pkgs_info, ignore_updates=ignore_updates)
-        self.change_update_state(pkgs_info=pkgs_info, trigger_filters=False, keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
-
-        self.pkgs_available = pkgs_info['pkgs']
-        self.pkg_idx = pkg_idx
-
-        if as_installed:
-            self.pkgs_installed = pkgs_info['pkgs']
-
-        if not keep_filters:
-            self.page_index = 0
+        self._update_updates_filter(pkgs_info, keep_selected, ignore_updates)
+        self._update_type_filters(pkgs_info['available_types'], keep_selected=keep_selected)
         self._update_installed_filter(installed_available=pkgs_info['installed'] > 0,
                                       keep_state=keep_filters,
                                       hide=as_installed)
-        self._update_table(pkgs_info=pkgs_info)
+
+        self.pkgs_available = list(packages)
+        if as_installed:
+            self.pkgs_installed = self.pkgs_available
+
+        if not keep_filters:
+            self.page_index = 0
+        selection = select_packages(packages, self._gen_filters())
+        self._update_table(selection)
+        self.update_bt_upgrade(selection.installed_only)
 
         if new_pkgs:
             self.stop_notifying_package_states()
@@ -1064,7 +1011,7 @@ class ManageWindow(QWidget):
                         break
 
         if not keep_state or not has_installed:
-            self._change_checkbox(self.check_installed, False, 'filter_installed', trigger=False)
+            self._set_filter_checkbox(self.check_installed, False, 'filter_installed')
 
         if hide:
             self.comp_manager.set_component_visible(CHECK_INSTALLED, False)
@@ -1080,15 +1027,9 @@ class ManageWindow(QWidget):
                 has_verified = next((True for p in self.pkgs_available if p.model.is_trustable()), False)
 
         if not keep_state or not has_verified:
-            self._change_checkbox(self.check_verified, False, 'filter_only_verified', trigger=False)
+            self._set_filter_checkbox(self.check_verified, False, 'filter_only_verified')
 
         self.comp_manager.set_component_visible(CHECK_VERIFIED, has_verified)
-
-    def _apply_filters(self, pkgs_info: dict, ignore_updates: bool):
-        pkgs_info['pkgs_displayed'] = []
-        filters = self._gen_filters(ignore_updates=ignore_updates)
-        for pkgv in pkgs_info['pkgs']:
-            commons.apply_filters(pkgv, filters, pkgs_info)
 
     def _clean_combo_types(self):
         if self.combo_filter_type.count() > 1:
@@ -1378,7 +1319,6 @@ class ManageWindow(QWidget):
             label = f"{self.i18n['manage_window.status.searching']} {word if word else ''}"
             self._begin_action(action_label=label, action_id=ACTION_SEARCH)
             self.comp_manager.set_components_visible(False)
-            self.searched_term = word
             self.thread_search.word = word
             self.thread_search.start()
 
@@ -1537,7 +1477,6 @@ class ManageWindow(QWidget):
 
             self.update_custom_actions()
             self._update_installed_filter(installed_available=True, keep_state=True)
-            self._update_index()
             self.begin_apply_filters(keep_page=True)
             self.table_apps.change_headers_policy(policy=QHeaderView.Stretch, maximized=self._maximized)
             self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
@@ -1677,8 +1616,6 @@ class ManageWindow(QWidget):
                         if pkg == res['pkg']:
                             pkg.update_model(res['pkg'].model)
                             break
-
-            self._update_index()
 
             dialog.show_message(title=self.i18n['success'].capitalize(),
                                 body=self.i18n['action.{}.success'.format(res['action'])].format(bold(res['pkg'].model.name)),
