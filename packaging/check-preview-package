@@ -1,0 +1,103 @@
+#!/bin/bash
+# Run in a disposable Ubuntu 22.04 container with Xvfb, Openbox and desktop test utilities.
+set -euo pipefail
+if [[ ${DYLATHLEEN_TEST_CONTAINER:-} != 1 || $(id -u) != 0 || $# != 4 ]]; then
+    printf '%s\n' 'Usage in a disposable container as root: check-preview-package STABLE PREVIEW PREVIEW_UPDATE STABLE_UPDATE' >&2
+    exit 2
+fi
+
+stable=$(realpath "$1")
+preview=$(realpath "$2")
+preview_update=$(realpath "$3")
+stable_update=$(realpath "$4")
+stable_version=$(dpkg-deb -f "$stable" Version)
+preview_version=$(dpkg-deb -f "$preview" Version)
+preview_update_version=$(dpkg-deb -f "$preview_update" Version)
+stable_update_version=$(dpkg-deb -f "$stable_update" Version)
+dpkg --compare-versions "$preview_update_version" gt "$preview_version"
+dpkg --compare-versions "$stable_update_version" gt "$stable_version"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for package in "$stable" "$preview" "$preview_update" "$stable_update"; do
+    dpkg-deb --fsys-tarfile "$package" | tar -tf - | sed -n '\@/$@!p' | sort > "$work/${package##*/}.files"
+done
+for candidate in "$preview" "$preview_update"; do
+    while IFS= read -r file; do
+        case "$file" in
+            ./usr/bin/dylathleen-preview|./usr/lib/dylathleen-preview/*|./usr/share/doc/dylathleen-preview/*) ;;
+            ./usr/share/applications/dylathleen-preview.desktop|./usr/share/icons/hicolor/*/apps/dylathleen-preview.*) ;;
+            *) printf 'Unexpected Preview file: %s\n' "$file" >&2; exit 1 ;;
+        esac
+    done < "$work/${candidate##*/}.files"
+    [[ $(dpkg-deb -f "$candidate" Depends) == *'dylathleen (>= '* ]]
+    for field in Conflicts Replaces Provides; do
+        test -z "$(dpkg-deb -f "$candidate" "$field")"
+    done
+    dpkg-deb -e "$candidate" "$work/${candidate##*/}.control"
+    for script in preinst postinst prerm postrm; do
+        test ! -e "$work/${candidate##*/}.control/$script"
+    done
+    for release in "$stable" "$stable_update"; do
+        comm -12 "$work/${release##*/}.files" "$work/${candidate##*/}.files" > "$work/overlap"
+        if [[ -s $work/overlap ]]; then
+            cat "$work/overlap" >&2
+            exit 1
+        fi
+    done
+done
+
+export DEBIAN_FRONTEND=noninteractive
+stable_checksums() {
+    dpkg-query -L dylathleen | while IFS= read -r file; do
+        if [[ -f $file ]]; then
+            printf '%s\0' "$file"
+        fi
+    done | xargs -0 sha256sum
+}
+
+apt-get -qy --allow-downgrades --no-install-recommends install "$stable"
+test "$(dpkg-query -W -f='${Version}' dylathleen)" = "$stable_version"
+stable_checksums > "$work/stable-files.sha256"
+apt-get -qy --allow-downgrades --no-install-recommends install "$preview"
+test "$(dpkg-query -W -f='${Version}' dylathleen-preview)" = "$preview_version"
+desktop-file-validate /usr/share/applications/dylathleen{,-preview}.desktop
+id -u tester >/dev/null 2>&1 || useradd -m tester
+mkdir -p /run/dbus
+dbus-uuidgen --ensure
+if [[ ! -S /run/dbus/system_bus_socket ]]; then
+    dbus-daemon --system --fork --nopidfile --nosyslog
+fi
+
+inventory() {
+    runuser -u tester -- dbus-send --system --print-reply --reply-timeout=10000 \
+        --dest=ru.konkere.DylathLeen1 /ru/konkere/DylathLeen1 ru.konkere.DylathLeen1.GetInventory
+}
+inventory
+runuser -u tester -- xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- "$(dirname "$0")/check-preview-x11"
+
+stable_config=/home/tester/.config/dylathleen/config.yml
+preview_config=/home/tester/.config/dylathleen-preview/config.yml
+sha256sum "$stable_config" "$preview_config" > "$work/settings.sha256"
+apt-get -qy --no-install-recommends install "$preview_update"
+test "$(dpkg-query -W -f='${Version}' dylathleen)" = "$stable_version"
+test "$(dpkg-query -W -f='${Version}' dylathleen-preview)" = "$preview_update_version"
+stable_checksums | cmp "$work/stable-files.sha256" -
+apt-get -qy --no-install-recommends install "$stable_update"
+test "$(dpkg-query -W -f='${Version}' dylathleen)" = "$stable_update_version"
+test "$(dpkg-query -W -f='${Version}' dylathleen-preview)" = "$preview_update_version"
+test "$(dylathleen-preview --version)" = "dylathleen-preview $preview_update_version"
+inventory
+stable_checksums > "$work/stable-update-files.sha256"
+
+dpkg --remove dylathleen-preview
+test ! -e /usr/bin/dylathleen-preview
+dpkg -i "$preview_update"
+dpkg --purge dylathleen-preview
+test ! -e /usr/bin/dylathleen-preview
+test ! -e /usr/share/applications/dylathleen-preview.desktop
+sha256sum -c "$work/settings.sha256"
+stable_checksums | cmp "$work/stable-update-files.sha256" -
+dylathleen --version
+inventory
+printf '%s\n' 'Co-installation and independent package upgrades, removal and purge passed.'

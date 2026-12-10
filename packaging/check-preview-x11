@@ -1,0 +1,99 @@
+#!/bin/bash
+set -euo pipefail
+if [[ ${DYLATHLEEN_TEST_CONTAINER:-} != 1 || $(id -u) == 0 || -z ${DISPLAY:-} ]]; then
+    printf '%s\n' 'Run as an ordinary user in an X11 session in a disposable container.' >&2
+    exit 2
+fi
+
+work=$(mktemp -d)
+export XDG_RUNTIME_DIR="$work/runtime"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+cleanup() {
+    if [[ $? != 0 ]]; then
+        tail -n 25 "$work"/*.log >&2
+    fi
+    jobs -pr | xargs -r kill 2>/dev/null || true
+}
+trap cleanup EXIT
+openbox > "$work/openbox.log" 2>&1 &
+printf '%s\n' 'panel_items = S' 'systray = 1' > "$work/tint2rc"
+tint2 -c "$work/tint2rc" > "$work/tint2.log" 2>&1 &
+
+find_window() {
+    timeout 30 xdotool search --sync --onlyvisible --name "$1" | sed -n '1p'
+}
+
+close_window() {
+    wmctrl -i -c "$(printf '0x%x' "$1")"
+    for _ in {1..100}; do
+        if ! kill -0 "$2" 2>/dev/null; then
+            wait "$2"
+            return
+        fi
+        sleep .1
+    done
+    printf '%s\n' "Window $1 did not close" >&2
+    return 1
+}
+
+stable_config="$HOME/.config/dylathleen/config.yml"
+preview_config="$HOME/.config/dylathleen-preview/config.yml"
+preview_cache="$HOME/.cache/dylathleen-preview"
+mkdir -p "$HOME/.cache/dylathleen" "$HOME/.config/dylathleen" "$(dirname "$preview_config")"
+printf '%s\n' 'locale: en' 'ui:' '  theme: light' > "$stable_config"
+printf '%s\n' 'locale: en' 'ui:' '  theme: knight' > "$preview_config"
+printf '%s\n' 'fixture' > "$HOME/.cache/dylathleen/stable-fixture"
+touch "$HOME/.cache/dylathleen/notify_tray"
+dylathleen-tray > "$work/tray.log" 2>&1 &
+tray_pid=$!
+
+dylathleen --offline --logs > "$work/stable.log" 2>&1 &
+stable_pid=$!
+dylathleen-preview --offline --logs > "$work/preview.log" 2>&1 &
+preview_pid=$!
+stable_window=$(find_window '^Dylath-Leen$')
+preview_window=$(find_window '^Dylath-Leen Preview$')
+test "$stable_window" != "$preview_window"
+xprop -id "$stable_window" WM_CLASS _NET_WM_PID | tee "$work/stable.properties"
+xprop -id "$preview_window" WM_CLASS _NET_WM_PID | tee "$work/preview.properties"
+grep -q '"dylathleen", "Dylath-Leen"' "$work/stable.properties"
+grep -q '"dylathleen-preview", "Dylath-Leen Preview"' "$work/preview.properties"
+grep -q "= $stable_pid\$" "$work/stable.properties"
+grep -q "= $preview_pid\$" "$work/preview.properties"
+grep -q '/style/light/light.qss' "$work/stable.log"
+grep -q '/style/knight/knight.qss' "$work/preview.log"
+cp "$stable_config" "$work/stable-config"
+
+wmctrl -i -r "$(printf '0x%x' "$preview_window")" -e 0,305,185,1040,550
+sleep .5
+close_window "$preview_window" "$preview_pid"
+grep -q '^manage_window=' "$(dirname "$preview_config")/windows.ini"
+dylathleen-preview --offline --logs > "$work/preview-reopen.log" 2>&1 &
+preview_pid=$!
+preview_window=$(find_window '^Dylath-Leen Preview$')
+sleep .5
+xdotool getwindowgeometry "$preview_window" | grep 'Geometry: 1040x550'
+close_window "$preview_window" "$preview_pid"
+
+dylathleen-preview --offline --settings > "$work/preview-settings.log" 2>&1 &
+settings_pid=$!
+settings_window=$(find_window '^Settings \(Dylath-Leen Preview\)$')
+close_window "$settings_window" "$settings_pid"
+grep -q '^settings_window=' "$(dirname "$preview_config")/windows.ini"
+
+mkdir -p "$preview_cache"
+touch "$preview_cache/fixture"
+dylathleen-preview --reset
+test ! -e "$preview_config"
+test ! -e "$preview_cache"
+cmp "$stable_config" "$work/stable-config"
+test -f "$HOME/.cache/dylathleen/stable-fixture"
+kill -0 "$stable_pid" "$tray_pid"
+test ! -e "$HOME/.cache/dylathleen/notify_tray"
+close_window "$stable_window" "$stable_pid"
+
+dylathleen-preview --offline > "$work/preview-after-reset.log" 2>&1 &
+preview_pid=$!
+preview_window=$(find_window '^Dylath-Leen Preview$')
+close_window "$preview_window" "$preview_pid"
+printf '%s\n' 'Simultaneous X11 windows, stable tray, separate themes, geometry and Preview reset passed.'
