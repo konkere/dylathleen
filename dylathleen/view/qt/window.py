@@ -35,6 +35,7 @@ from dylathleen.view.qt.components import new_spacer, IconButton, QtComponentsMa
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
+from dylathleen.view.qt.package_list import merge_installed_packages
 from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.root import RootDialog
@@ -1005,31 +1006,17 @@ class ManageWindow(QWidget):
         pkg_idx = new_package_index()
         filters = self._gen_filters(ignore_updates=ignore_updates)
 
-        if new_pkgs is not None:
-            old_installed = None
-
+        if new_pkgs is None:
+            packages = self.pkgs_installed
+        else:
+            packages = [PackageView(model=pkg, i18n=self.i18n) for pkg in new_pkgs]
             if as_installed:
-                old_installed = self.pkgs_installed
-                self.pkgs_installed = []
+                packages = merge_installed_packages(self.pkgs_installed, packages, types)
 
-            for pkg in new_pkgs:
-                pkgv = PackageView(model=pkg, i18n=self.i18n)
-                commons.update_info(pkgv, pkgs_info)
-                add_to_index(pkgv, pkg_idx)
-                commons.apply_filters(pkgv, filters, pkgs_info)
-
-            if old_installed and types:
-                for pkgv in old_installed:
-                    if pkgv.model.__class__ not in types:
-                        commons.update_info(pkgv, pkgs_info)
-                        add_to_index(pkgv, pkg_idx)
-                        commons.apply_filters(pkgv, filters, pkgs_info)
-
-        else:  # use installed
-            for pkgv in self.pkgs_installed:
-                commons.update_info(pkgv, pkgs_info)
-                add_to_index(pkgv, pkg_idx)
-                commons.apply_filters(pkgv, filters, pkgs_info)
+        for pkgv in packages:
+            commons.update_info(pkgv, pkgs_info)
+            add_to_index(pkgv, pkg_idx)
+            commons.apply_filters(pkgv, filters, pkgs_info)
 
         if not keep_filters:
             has_apps = pkgs_info['apps_count'] > 0

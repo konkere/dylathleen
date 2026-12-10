@@ -49,6 +49,70 @@ class PackageListTest(TestCase):
             QTest.qWait(10)
         self.assertTrue(self.window.operation_progress.isHidden())
 
+    def refresh_installed(self, packages, pkg_types=None):
+        manager = self.window.manager
+        result = SearchResult(installed=packages, new=None, total=len(packages))
+        with patch.object(manager, 'read_installed', return_value=result) as read, \
+                patch.object(manager, 'get_managed_types', return_value={AppImage, FlatpakApplication}):
+            self.window.begin_refresh_packages(pkg_types=pkg_types)
+            self.wait_for_action()
+            read.assert_called_once()
+            self.assertEqual(pkg_types, read.call_args.kwargs['pkg_types'])
+
+    def test_partial_refresh_keeps_inventory_in_name_order_across_pages(self):
+        window = self.window
+        window.display_limit = 2
+        alpha, gamma = (AppImage(name=name, installed=True) for name in ('alpha', 'Gamma'))
+        system, user = (FlatpakApplication(id='org.example.Beta', name='Beta', installed=True,
+                                          installation=scope, version='1')
+                        for scope in ('system', 'user'))
+        self.refresh_installed([system, gamma, alpha, user])
+        first_row, *_, last_row = window.pkgs_installed
+        self.assertIs(first_row.model, alpha)
+        self.assertIs(last_row.model, gamma)
+
+        updated_system, updated_user = (FlatpakApplication(id=pkg.id, name=pkg.name, installed=True,
+                                                          installation=pkg.installation, version='2')
+                                        for pkg in (system, user))
+        self.refresh_installed([updated_system, updated_user], pkg_types={FlatpakApplication})
+
+        self.assertEqual('1–2 of 4', window.label_displayed.text())
+        self.assertIs(window.pkgs[0], first_row)
+        self.assertIs(window.pkgs[1].model, updated_system)
+        window.next_page.click()
+        self.assertEqual('3–4 of 4', window.label_displayed.text())
+        self.assertIs(window.pkgs[0].model, updated_user)
+        self.assertIs(window.pkgs[1], last_row)
+
+    def test_partial_refresh_with_no_packages_only_clears_the_requested_type(self):
+        window = self.window
+        image = AppImage(name='Alpha', installed=True)
+        flatpak = FlatpakApplication(id='org.example.Beta', name='Beta', installed=True)
+        self.refresh_installed([image, flatpak])
+
+        self.refresh_installed([], pkg_types={FlatpakApplication})
+
+        self.assertEqual([image], [row.model for row in window.matched_packages])
+        self.assertEqual(-1, window.combo_filter_type.findData('flatpak'))
+        self.refresh_installed([])
+        self.assertEqual([], window.pkgs_installed)
+        self.assertEqual(0, window.table_apps.rowCount())
+
+    def test_inventory_ordering_preserves_search_relevance_before_pagination(self):
+        window = self.window
+        window.display_limit = 2
+        exact, prefix, substring, other = (AppImage(name=name) for name in ('Beta', 'Beta tool', 'A beta', 'Another'))
+        result = SearchResult(installed=[], new=[other, substring, prefix, exact], total=4)
+        with patch.object(window.manager, 'search', return_value=result), \
+                patch.object(window.manager, 'get_managed_types', return_value={AppImage}):
+            window.search_bar.set_text('beta')
+            window.search_bar.search_button.click()
+            self.wait_for_action()
+
+        self.assertEqual([exact, prefix], [row.model for row in window.pkgs])
+        window.next_page.click()
+        self.assertEqual([substring, other], [row.model for row in window.pkgs])
+
     def test_empty_inventory_and_empty_search_keep_navigation_available(self):
         manager = self.window.manager
         components = self.window.comp_manager
