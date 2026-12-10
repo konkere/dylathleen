@@ -59,6 +59,42 @@ class PackageListTest(TestCase):
             read.assert_called_once()
             self.assertEqual(pkg_types, read.call_args.kwargs['pkg_types'])
 
+    def filter_name(self, text):
+        self.window.input_name.set_text(text)
+        self.window.input_name.search_button.click()
+        self.wait_for_action()
+
+    def test_repeated_inventory_filters_reset_page_and_update_the_range(self):
+        window = self.window
+        window.display_limit = 2
+        packages = [AppImage(name=name, installed=True)
+                    for name in ('Alpha tool', 'Beta tool', 'Gamma', 'Toolbox')]
+        self.refresh_installed(packages)
+        self.assertEqual('1–2 of 4', window.label_displayed.text())
+        self.assertFalse(window.previous_page.isEnabled())
+        window.next_page.click()
+        self.assertEqual('3–4 of 4', window.label_displayed.text())
+        self.assertTrue(window.previous_page.isEnabled())
+        self.assertFalse(window.next_page.isEnabled())
+
+        self.filter_name('  TOOL  ')
+        self.assertEqual('1–2 of 3', window.label_displayed.text())
+        self.assertEqual([packages[3], packages[0]], [row.model for row in window.pkgs])
+        window.next_page.click()
+        self.assertEqual('3–3 of 3', window.label_displayed.text())
+        self.assertIs(window.pkgs[0].model, packages[1])
+
+        self.filter_name('missing')
+        self.assertEqual('0', window.label_displayed.text())
+        self.assertEqual(0, window.table_apps.rowCount())
+        self.assertTrue(window.previous_page.isHidden())
+        self.assertTrue(window.next_page.isHidden())
+
+        self.filter_name('')
+        self.assertEqual('1–2 of 4', window.label_displayed.text())
+        self.assertEqual(packages[:2], [row.model for row in window.pkgs])
+        self.assertFalse(window.next_page.isHidden())
+
     def test_partial_refresh_keeps_inventory_in_name_order_across_pages(self):
         window = self.window
         window.display_limit = 2

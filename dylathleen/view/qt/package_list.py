@@ -1,4 +1,4 @@
-from typing import List, Optional, Set, Type
+from typing import List, NamedTuple, Optional, Set, Type
 
 from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.view.qt.view_model import PackageView
@@ -13,3 +13,22 @@ def merge_installed_packages(current: List[PackageView], refreshed: List[Package
 
     packages.sort(key=lambda row: row.name.lower())
     return packages
+
+
+class PackagePage(NamedTuple):
+    packages: List[PackageView]
+    index: int
+    last_index: int
+    first_item: int
+    last_item: int
+    total: int
+
+
+def paginate_packages(packages: List[PackageView], index: int, limit: int) -> PackagePage:
+    total = len(packages)
+    size = limit if limit > 0 else max(total, 1)
+    last_index = max(0, (total - 1) // size)
+    index = max(0, min(index, last_index))
+    start = index * size
+    end = min(start + size, total)
+    return PackagePage(packages[start:end], index, last_index, start + 1 if total else 0, end, total)

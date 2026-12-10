@@ -35,7 +35,7 @@ from dylathleen.view.qt.components import new_spacer, IconButton, QtComponentsMa
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
-from dylathleen.view.qt.package_list import merge_installed_packages
+from dylathleen.view.qt.package_list import merge_installed_packages, paginate_packages
 from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.root import RootDialog
@@ -928,20 +928,17 @@ class ManageWindow(QWidget):
         self.thread_notify_pkgs_ready.start()
 
     def _render_page(self):
-        total = len(self.matched_packages)
-        size = self.display_limit if self.display_limit > 0 else max(total, 1)
-        last_page = max(0, (total - 1) // size)
-        self.page_index = max(0, min(self.page_index, last_page))
-        start = self.page_index * size
-        self.pkgs = self.matched_packages[start:start + size]
+        page = paginate_packages(self.matched_packages, self.page_index, self.display_limit)
+        self.page_index = page.index
+        self.pkgs = page.packages
         self.table_apps.stop_file_downloader()
         self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check)
         self.pager.show()
-        self.previous_page.setVisible(last_page > 0)
-        self.next_page.setVisible(last_page > 0)
-        self.previous_page.setEnabled(self.page_index > 0)
-        self.next_page.setEnabled(self.page_index < last_page)
-        label = self.i18n['pagination.range'].format(start + 1, start + len(self.pkgs), total) if total else '0'
+        self.previous_page.setVisible(page.last_index > 0)
+        self.next_page.setVisible(page.last_index > 0)
+        self.previous_page.setEnabled(page.index > 0)
+        self.next_page.setEnabled(page.index < page.last_index)
+        label = self.i18n['pagination.range'].format(page.first_item, page.last_item, page.total) if page.total else '0'
         self.label_displayed.setText(label)
         if not self._maximized:
             self.table_apps.change_headers_policy(QHeaderView.Stretch)
