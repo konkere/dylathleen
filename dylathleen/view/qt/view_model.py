@@ -1,4 +1,5 @@
 from enum import Enum
+from typing import NamedTuple
 
 from dylathleen.api.abstract.model import SoftwarePackage, PackageStatus
 from dylathleen.view.util.translation import I18n
@@ -9,6 +10,21 @@ class PackageViewStatus(Enum):
     READY = 1
 
 
+class PackageKey(NamedTuple):
+    model_type: type[SoftwarePackage]
+    identity: tuple
+
+
+def package_view_key(model: SoftwarePackage) -> PackageKey | None:
+    identity_provider = getattr(model, 'get_view_identity', None)
+    if identity_provider is None:
+        identity = (model.id,) if model.id else None
+    else:
+        identity = identity_provider()
+
+    return PackageKey(type(model), identity) if identity is not None else None
+
+
 def get_type_label(type_: str, gem: str, i18n: I18n) -> str:
     type_label = 'gem.{}.type.{}.label'.format(gem, type_.lower())
     return i18n.get(type_label, type_.capitalize()).strip()
@@ -16,10 +32,8 @@ def get_type_label(type_: str, gem: str, i18n: I18n) -> str:
 
 class PackageView:
 
-    def __init__(self, model: SoftwarePackage, i18n: I18n):
-        self.model = None
-        self.update_checked = None
-        self.status = None
+    def __init__(self, model: SoftwarePackage, i18n: I18n, excluded_updates: set[PackageKey] | None = None):
+        self._excluded_updates = set() if excluded_updates is None else excluded_updates
         self.update_model(model)
         self.table_index = -1
         self.i18n = i18n
@@ -29,8 +43,21 @@ class PackageView:
 
     def update_model(self, model: SoftwarePackage):
         self.model = model
-        self.update_checked = model.can_be_updated() and model.update and not model.is_update_ignored()
+        # Rows without a stable identity can only be tracked within this view.
+        self.key = package_view_key(model) or PackageKey(type(model), (object(),))
         self.status = PackageViewStatus.LOADING if model.status == PackageStatus.LOADING_DATA else PackageViewStatus.READY
+
+    @property
+    def update_checked(self) -> bool:
+        return (self.model.can_be_updated() and self.model.update and not self.model.is_update_ignored()
+                and self.key not in self._excluded_updates)
+
+    @update_checked.setter
+    def update_checked(self, checked: bool):
+        if checked:
+            self._excluded_updates.discard(self.key)
+        else:
+            self._excluded_updates.add(self.key)
 
     @property
     def name(self) -> str:

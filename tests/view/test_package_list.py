@@ -1,5 +1,6 @@
 import logging
 from argparse import Namespace
+from copy import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -20,7 +21,8 @@ from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.manage import new_manage_panel
 from dylathleen.view.core.config import CoreConfigManager
-from dylathleen.view.qt.apps_table import PackagesTable
+from dylathleen.view.qt.apps_table import PackagesTable, UpgradeToggleButton
+from dylathleen.view.qt.view_model import package_view_key
 from dylathleen.view.qt.window import BT_INSTALLED, BT_REFRESH, SEARCH_BAR
 from dylathleen.view.util.translation import get_locale_keys
 
@@ -63,6 +65,90 @@ class PackageListTest(TestCase):
         self.window.input_name.set_text(text)
         self.window.input_name.search_button.click()
         self.wait_for_action()
+
+    def update_toggle(self, row=0):
+        table = self.window.table_apps
+        return table.cellWidget(row, table.COL_NUMBER - 1).findChild(UpgradeToggleButton)
+
+    def test_package_keys_distinguish_backend_installations_and_variants(self):
+        i18n = self.window.i18n
+        bin_user = BinApplication('/usr/bin/same', {'version': '1'}, False, i18n)
+        bin_system = BinApplication('/usr/bin/same', {'version': '1'}, True, i18n)
+        deb = DebGetApplication('same', None, ('1', 'installed'), 'github', None, {})
+        snap = SnapApplication(id='same', name='same', installed=True, version='1')
+        snap_instance = SnapApplication(id='same', name='same_other', installed=True, version='1')
+        flatpak = FlatpakApplication(id='same', name='same', branch='stable', arch='x86_64', origin='flathub')
+        image = AppImage(name='same', installed=True, install_id='same', install_dir='/old/same')
+        catalogue_image = AppImage(name='same', catalogue_id='same')
+
+        models = [bin_user, bin_system, deb, snap, snap_instance, flatpak, image, catalogue_image]
+        self.assertEqual(len(models), len({package_view_key(model) for model in models}))
+        for field, value in (('branch', 'beta'), ('arch', 'aarch64'), ('origin', 'other'),
+                             ('runtime', True), ('partial', True), ('update_component', True)):
+            with self.subTest(field=field):
+                variant = copy(flatpak)
+                setattr(variant, field, value)
+                self.assertNotEqual(package_view_key(flatpak), package_view_key(variant))
+
+        moved_image = AppImage(name='renamed', installed=True, install_id='same', install_dir='/new/same')
+        self.assertEqual(package_view_key(image), package_view_key(moved_image))
+        storeless_snap = SnapApplication(name='same', installed=True, version='2')
+        self.assertEqual(package_view_key(snap), package_view_key(storeless_snap))
+        self.assertIsNone(package_view_key(AppImage(name='same', installed=True)))
+
+    def test_update_marks_survive_pages_filters_and_refreshed_flatpak_scopes(self):
+        window = self.window
+        window.display_limit = 1
+
+        def flatpak(scope, version):
+            return FlatpakApplication(id='org.example.Same', name='Same', installed=True, update=True,
+                                      installation=scope, branch='stable', arch='x86_64', origin='flathub',
+                                      version=version)
+
+        system, user = flatpak('system', '1'), flatpak('user', '1')
+        self.refresh_installed([system, user])
+        self.update_toggle().click()
+        self.assertFalse(window.pkgs[0].update_checked)
+        window.next_page.click()
+        self.assertIs(window.pkgs[0].model, user)
+        self.assertTrue(window.pkgs[0].update_checked)
+
+        self.filter_name('missing')
+        self.assertEqual('0', window.label_displayed.text())
+        self.filter_name('')
+        self.assertIs(window.pkgs[0].model, system)
+        self.assertFalse(window.pkgs[0].update_checked)
+
+        updated_user, updated_system = flatpak('user', '2'), flatpak('system', '2')
+        self.refresh_installed([updated_user, updated_system], pkg_types={FlatpakApplication})
+        self.assertIs(window.pkgs[0].model, updated_user)
+        self.assertTrue(window.pkgs[0].update_checked)
+        window.next_page.click()
+        self.assertIs(window.pkgs[0].model, updated_system)
+        self.assertFalse(window.pkgs[0].update_checked)
+        self.assertTrue(self.update_toggle().isChecked())
+        self.update_toggle().click()
+        self.assertTrue(window.pkgs[0].update_checked)
+
+    def test_update_marks_survive_an_unavailable_update_and_expire_on_removal(self):
+        def image(install_id, update=True):
+            package = AppImage(name='Same', installed=True, install_id=install_id)
+            package.update = update
+            return package
+
+        window = self.window
+        original, other = image('original'), image('other')
+        self.refresh_installed([original, other])
+        self.update_toggle().click()
+
+        self.refresh_installed([image('original', update=False), other], pkg_types={AppImage})
+        self.assertEqual([other], [view.model for view in window.pkgs])
+        self.refresh_installed([image('original'), other])
+        self.assertEqual([False, True], [view.update_checked for view in window.pkgs])
+
+        self.refresh_installed([other], pkg_types={AppImage})
+        self.refresh_installed([image('original'), other])
+        self.assertEqual([True, True], [view.update_checked for view in window.pkgs])
 
     def search_catalogue(self, word, installed=(), new=()):
         result = SearchResult(installed=list(installed), new=list(new), total=len(installed) + len(new))

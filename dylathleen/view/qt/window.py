@@ -47,7 +47,7 @@ from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPac
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
     IgnorePackageUpdates, SaveTheme, StartAsyncAction
-from dylathleen.view.qt.view_model import PackageView, PackageViewStatus
+from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus, package_view_key
 from dylathleen.view.util import util, resource
 from dylathleen.view.util.translation import I18n
 
@@ -113,6 +113,7 @@ class ManageWindow(QWidget):
         self.pkgs = []  # packages current loaded in the table
         self.pkgs_available = []  # all packages loaded in memory
         self.pkgs_installed = []  # cached installed packages
+        self._excluded_updates: Set[PackageKey] = set()
         self.page_index = 0
         self.matched_packages = []
         self.display_limit = config['ui']['table']['max_displayed'] or 0
@@ -799,6 +800,7 @@ class ManageWindow(QWidget):
                 return
 
             if res['removed']:
+                self._excluded_updates.difference_update(map(package_view_key, res['removed']))
                 screen_width = get_current_screen_geometry(self).width()
                 for list_idx, pkg_list in enumerate((self.pkgs_available, self.pkgs, self.pkgs_installed)):
                     if pkg_list:
@@ -956,9 +958,14 @@ class ManageWindow(QWidget):
         if new_pkgs is None:
             packages = self.pkgs_installed
         else:
-            packages = [PackageView(model=pkg, i18n=self.i18n) for pkg in new_pkgs]
+            packages = [PackageView(pkg, self.i18n, self._excluded_updates) for pkg in new_pkgs]
             if as_installed:
                 packages = merge_installed_packages(self.pkgs_installed, packages, types)
+                if self._excluded_updates:
+                    installed_keys = {pkg.key for pkg in packages if pkg.model.installed}
+                    missing_keys = self._excluded_updates - installed_keys
+                    self._excluded_updates.difference_update(key for key in missing_keys
+                                                             if not types or key.model_type in types)
 
         pkgs_info = summarize_packages(packages)
         keep_selected = keep_filters and bool(select_packages(
@@ -1458,6 +1465,7 @@ class ManageWindow(QWidget):
                 self.update_bt_upgrade()
 
             # updating installed packages
+            self._excluded_updates.difference_update(map(package_view_key, res['removed'] or ()))
             if res['removed'] and self.pkgs_installed:
                 to_remove = []
                 for idx, installed in enumerate(self.pkgs_installed):
@@ -1473,7 +1481,7 @@ class ManageWindow(QWidget):
 
             if res['installed']:
                 for idx, model in enumerate(res['installed']):
-                    self.pkgs_installed.insert(idx, PackageView(model, self.i18n))
+                    self.pkgs_installed.insert(idx, PackageView(model, self.i18n, self._excluded_updates))
 
             self.update_custom_actions()
             self._update_installed_filter(installed_available=True, keep_state=True)

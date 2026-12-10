@@ -85,7 +85,9 @@ class UpgradeToggleButton(QToolButton):
             self.setProperty('enabled', 'false')
 
         if not checked:
-            self.click()
+            self.setChecked(True)
+            if clickable:
+                self.setProperty('toggled', 'false')
 
         if clickable:
             self.setToolTip('{} {}'.format(i18n['manage_window.apps_table.upgrade_toggle.tooltip'],

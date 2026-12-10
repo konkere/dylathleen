@@ -175,6 +175,10 @@ class SoftwarePackage(ABC):
         """
         return self.installed and self.update
 
+    def get_view_identity(self) -> tuple | None:
+        """Return the fields that identify a package across list snapshots."""
+        return (self.id,) if self.id else None
+
     def get_disk_icon_path(self):
         path = self.get_disk_cache_path()
         if path:

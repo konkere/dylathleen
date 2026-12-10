@@ -144,6 +144,11 @@ class FlatpakApplication(SoftwarePackage):
     def get_update_ignore_key(self) -> str:
         return '{}:{}:{}'.format(self.installation, self.id, self.branch)
 
+    def get_view_identity(self) -> tuple | None:
+        if self.id:
+            return (self.id, self.installation, self.branch, self.arch, self.origin,
+                    self.runtime, self.partial, self.update_component, self.base_id)
+
     def __eq__(self, other):
         if isinstance(other, FlatpakApplication):
             return self.id == other.id and self.installation == other.installation and self.branch == other.branch \

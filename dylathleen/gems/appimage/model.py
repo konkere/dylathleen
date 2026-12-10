@@ -223,6 +223,14 @@ class AppImage(SoftwarePackage):
     def is_update_ignored(self) -> bool:
         return self.updates_ignored
 
+    def get_view_identity(self) -> tuple | None:
+        if self.install_id:
+            return 'installation', self.install_id
+        if self.install_dir:
+            return 'directory', self.install_dir
+        if self.catalogue_id:
+            return 'catalogue', self.catalogue_id
+
     def __eq__(self, other):
         if isinstance(other, AppImage):
             return (self.id, self.installed, self.install_dir, self.local_file_path) == (
