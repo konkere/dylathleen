@@ -523,7 +523,8 @@ class RefreshApps(AsyncAction):
             self.notify_finished({'installed': res.installed, 'total': res.total, 'types': refreshed_types})
         except Exception:
             traceback.print_exc()
-            self.notify_finished({'installed': [], 'total': 0, 'types': set()})
+            # A failed read cannot establish that the previously installed packages disappeared.
+            self.notify_finished({'installed': None, 'total': 0, 'types': None})
         finally:
             self.pkg_types = None
             self.after_transaction = False

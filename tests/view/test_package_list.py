@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QPushButton, QTableWidget, QWidget
 
@@ -149,6 +150,94 @@ class PackageListTest(TestCase):
         self.refresh_installed([other], pkg_types={AppImage})
         self.refresh_installed([image('original'), other])
         self.assertEqual([True, True], [view.update_checked for view in window.pkgs])
+
+    def test_active_row_returns_after_paging_and_filtering_independently_of_marks(self):
+        window = self.window
+        table = window.table_apps
+        window.display_limit = 1
+        alpha = FlatpakApplication(id='org.example.Alpha', name='Alpha', installed=True, update=True)
+        beta = FlatpakApplication(id='org.example.Beta', name='Beta', installed=True, update=True)
+        self.refresh_installed([alpha, beta])
+
+        name_cell = table.visualRect(table.model().index(0, 1))
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=name_cell.center())
+        self.assertEqual(0, table.currentRow())
+        self.update_toggle().click()
+        self.assertFalse(window.pkgs[0].update_checked)
+        self.assertEqual(0, table.currentRow())
+
+        window.next_page.click()
+        self.assertEqual(-1, table.currentRow())
+        self.assertTrue(window.pkgs[0].update_checked)
+        window.previous_page.click()
+        self.assertEqual(0, table.currentRow())
+        self.assertEqual(1, table.currentColumn())
+
+        self.filter_name('beta')
+        self.assertEqual(-1, table.currentRow())
+        self.filter_name('missing')
+        self.assertEqual(-1, table.currentRow())
+        self.filter_name('')
+        self.assertEqual(0, table.currentRow())
+        self.assertIs(window.pkgs[table.currentRow()].model, alpha)
+        self.assertTrue(table.selectionModel().isSelected(table.currentIndex()))
+        self.assertFalse(window.pkgs[0].update_checked)
+
+        self.search_catalogue('beta', installed=[beta])
+        self.assertEqual(-1, table.currentRow())
+        window.findChild(QPushButton, 'bt_installed').click()
+        self.wait_for_action()
+        self.assertEqual(0, table.currentRow())
+        self.assertIs(window.pkgs[0].model, alpha)
+        self.assertFalse(window.pkgs[0].update_checked)
+
+        table.clearSelection()
+        self.filter_name('')
+        self.assertEqual(-1, table.currentRow())
+
+    def test_active_row_tracks_flatpak_scope_across_snapshots(self):
+        def flatpak(scope, version):
+            return FlatpakApplication(id='org.example.Same', name='Same', installed=True,
+                                      installation=scope, branch='stable', arch='x86_64', version=version)
+
+        window = self.window
+        table = window.table_apps
+        system, user = flatpak('system', '1'), flatpak('user', '1')
+        self.refresh_installed([system, user])
+        table.selectRow(0)
+
+        refreshed_user, refreshed_system = flatpak('user', '2'), flatpak('system', '2')
+        self.refresh_installed([refreshed_user, refreshed_system], pkg_types={FlatpakApplication})
+        self.assertEqual(1, table.currentRow())
+        self.assertIs(window.pkgs[1].model, refreshed_system)
+
+        final_system, final_user = flatpak('system', '3'), flatpak('user', '3')
+        self.refresh_installed([final_system, final_user])
+        self.assertEqual(0, table.currentRow())
+        self.assertIs(window.pkgs[0].model, final_system)
+
+        self.refresh_installed([final_user], pkg_types={FlatpakApplication})
+        self.assertEqual(-1, table.currentRow())
+        self.refresh_installed([final_system, final_user])
+        self.assertEqual(-1, table.currentRow())
+
+    def test_failed_inventory_read_keeps_active_row_and_manual_update_mark(self):
+        window = self.window
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True, update=True)
+        self.refresh_installed([app])
+        window.table_apps.selectRow(0)
+        self.update_toggle().click()
+
+        with patch.object(window.manager, 'read_installed', side_effect=OSError('inventory unavailable')), \
+                patch.object(window.manager, 'get_managed_types', return_value={FlatpakApplication}), \
+                patch('dylathleen.view.qt.thread.traceback.print_exc') as report_error:
+            window.begin_refresh_packages(pkg_types={FlatpakApplication})
+            self.wait_for_action()
+            report_error.assert_called_once()
+
+        self.assertEqual(0, window.table_apps.currentRow())
+        self.assertIs(window.pkgs[0].model, app)
+        self.assertFalse(window.pkgs[0].update_checked)
 
     def search_catalogue(self, word, installed=(), new=()):
         result = SearchResult(installed=list(installed), new=list(new), total=len(installed) + len(new))

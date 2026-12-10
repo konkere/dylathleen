@@ -3,10 +3,11 @@ import operator
 import os.path
 import shutil
 import time
+from itertools import chain
 from pathlib import Path
 from typing import List, Type, Set, Tuple, Optional
 
-from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect
+from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect, QSignalBlocker
 from PyQt5.QtGui import QIcon, QWindowStateChangeEvent, QCursor, QCloseEvent, QShowEvent
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QHeaderView, QToolBar, \
     QLabel, QPlainTextEdit, QPushButton, QComboBox, QApplication, QListView, QSizePolicy, \
@@ -831,8 +832,9 @@ class ManageWindow(QWidget):
                                 del pkg_list[pkg_idx - decrement]
 
                             if list_idx == 1:  # updates the rows if the current list represents the displayed packages:
-                                for decrement, idx in enumerate(removed_idxs):
-                                    self.table_apps.removeRow(idx - decrement)
+                                with QSignalBlocker(self.table_apps):
+                                    for decrement, idx in enumerate(removed_idxs):
+                                        self.table_apps.removeRow(idx - decrement)
 
                                 self._update_table_indexes()
 
@@ -889,6 +891,7 @@ class ManageWindow(QWidget):
             self._resize(accept_lower_width=len(self.pkgs) > 0)
 
     def _update_table(self, selection: PackageSelection):
+        self.table_apps.retain_active_package(chain(self.pkgs_available, self.pkgs_installed))
         self.matched_packages = selection.packages
         self._page_update_check = selection.show_update_checks
         self._render_page()

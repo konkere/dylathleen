@@ -4,9 +4,9 @@ from functools import reduce
 from html import escape
 from logging import Logger
 from threading import Lock
-from typing import List, Optional, Dict
+from typing import Dict, Iterable, List, Optional
 
-from PyQt5.QtCore import Qt, QSize
+from PyQt5.QtCore import Qt, QSize, QSignalBlocker
 from PyQt5.QtGui import QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QTableWidget, QTableView, QMenu, QToolButton, QWidget, \
     QHeaderView, QMessageBox, QLabel, QHBoxLayout, QToolBar, QSizePolicy
@@ -20,7 +20,7 @@ from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustom
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.thread import URLFileDownloader
-from dylathleen.view.qt.view_model import PackageView
+from dylathleen.view.qt.view_model import PackageKey, PackageView
 from dylathleen.view.util.translation import I18n
 
 
@@ -134,6 +134,10 @@ class PackagesTable(QTableWidget):
         self.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.horizontalHeader().setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
         self.setSelectionBehavior(QTableView.SelectRows)
+        self._active_key: Optional[PackageKey] = None
+        self._active_column = 1
+        self.currentCellChanged.connect(self._remember_active_package)
+        self.itemSelectionChanged.connect(self._remember_active_package)
         headers = ('name', 'version', 'description', 'publisher', 'type',
                    'table.packages.installation', 'table.packages.actions', 'updates')
         self.setHorizontalHeaderLabels(['', *(self.i18n[key].capitalize() for key in headers)])
@@ -150,6 +154,21 @@ class PackagesTable(QTableWidget):
         self.setRowHeight(80, 80)
         self.cache_type_icon = {}
         self.cache_default_icon: Dict[str, QIcon] = dict()
+
+    def _remember_active_package(self):
+        current = self.currentIndex()
+        if current.isValid() and self.selectionModel().isSelected(current):
+            toolbar = self.cellWidget(current.row(), self.ACTIONS_COLUMN)
+            if toolbar is not None:
+                self._active_key = toolbar.package_view.key
+                self._active_column = current.column()
+                return
+
+        self._active_key = None
+
+    def retain_active_package(self, packages: Iterable[PackageView]):
+        if self._active_key is not None and not any(pkg.key == self._active_key for pkg in packages):
+            self._active_key = None
 
     def has_any_settings(self, pkg: PackageView):
         return pkg.model.has_history() or \
@@ -321,19 +340,25 @@ class PackagesTable(QTableWidget):
                                                               only_icon=True)
 
     def update_packages(self, pkgs: List[PackageView], update_check_enabled: bool = True):
-        self.setRowCount(0)  # removes the overwrite effect when updates the table
-        self.setEnabled(True)
+        # Rebuilding cells also clears Qt's selection. Preserve the active key until
+        # a user changes the selection or the package leaves the underlying list.
+        with QSignalBlocker(self):
+            self.setRowCount(0)
+            self.setEnabled(True)
+            self.setColumnHidden(self.COL_NUMBER - 1, not (pkgs and update_check_enabled))
 
-        self.setColumnHidden(self.COL_NUMBER - 1, not (pkgs and update_check_enabled))
+            if not pkgs:
+                return
 
-        if pkgs:
             screen_width = get_current_screen_geometry(self.parent()).width()
             self.setRowCount(len(pkgs))
-
             file_downloader_defined = False
+            active_row = -1
 
             for idx, pkg in enumerate(pkgs):
                 pkg.table_index = idx
+                if active_row < 0 and pkg.key == self._active_key:
+                    active_row = idx
 
                 if self.download_icons and pkg.model.status == PackageStatus.READY and pkg.model.icon_url \
                         and RE_URL.match(pkg.model.icon_url):
@@ -346,6 +371,9 @@ class PackagesTable(QTableWidget):
                 self._update_row(pkg, screen_width, update_check_enabled)
 
             self.scrollToTop()
+            if active_row >= 0:
+                column = 1 if self.isColumnHidden(self._active_column) else self._active_column
+                self.setCurrentCell(active_row, column)
 
     def _update_row(self, pkg: PackageView, screen_width: int,
                     update_check_enabled: bool = True, change_update_col: bool = True):
