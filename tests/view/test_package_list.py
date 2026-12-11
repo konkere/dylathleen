@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import QApplication, QPushButton, QTableWidget, QWidget
 
 from dylathleen.api.abstract.controller import SearchResult, TransactionResult
 from dylathleen.api.abstract.model import CustomSoftwareAction
-from dylathleen.api.progress import Outcome
+from dylathleen.api.progress import Outcome, QueueProgress
 from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.model import BinApplication
@@ -240,6 +240,47 @@ class PackageListTest(TestCase):
 
         self.assertEqual(0, window.table_apps.currentRow())
         self.assertIs(window.pkgs[0].model, app)
+        self.assertFalse(window.pkgs[0].update_checked)
+
+    def test_partial_upgrade_refresh_retains_failed_and_unattempted_inventories(self):
+        window = self.window
+        image = AppImage(name='Alpha', install_id='alpha', installed=True, version='1')
+        refreshed = AppImage(name='Alpha', install_id='alpha', installed=True, version='2')
+        flatpak = FlatpakApplication(id='org.example.Beta', name='Beta', installed=True, update=True)
+        snap = SnapApplication(name='zulu', installed=True)
+        self.refresh_installed([image, flatpak, snap])
+        window.table_apps.selectRow(0)
+        self.update_toggle().click()
+
+        manager = window.manager
+        image_backend = Mock()
+        image_backend.read_installed_after_transaction.return_value = SearchResult([refreshed], None, 1)
+        flatpak_backend = Mock()
+        flatpak_backend.read_installed_after_transaction.side_effect = OSError('inventory unavailable')
+        snap_backend = Mock()
+        pkg_types = {AppImage, FlatpakApplication}
+
+        with (patch.object(manager, 'managers', [image_backend, flatpak_backend, snap_backend]),
+              patch.dict(manager.map, {AppImage: image_backend, FlatpakApplication: flatpak_backend,
+                                       SnapApplication: snap_backend}),
+              patch.object(manager, '_can_work', return_value=True),
+              patch.object(manager.context, 'is_internet_available', return_value=False),
+              patch.object(manager.logger, 'exception') as report_error,
+              patch.object(window, 'update_custom_actions'),
+              patch('dylathleen.view.qt.window.notify_tray')):
+            window._finish_upgrade_selected({'success': False, 'types': pkg_types, 'cancelled': True,
+                                             'queue': QueueProgress(3, succeeded=1, cancelled=1)})
+            self.wait_for_action()
+
+        image_backend.read_installed_after_transaction.assert_called_once()
+        flatpak_backend.read_installed_after_transaction.assert_called_once()
+        snap_backend.read_installed_after_transaction.assert_not_called()
+        report_error.assert_called_once()
+        self.assertIs(refreshed, window.pkgs_installed[0].model)
+        self.assertIs(flatpak, window.pkgs_installed[1].model)
+        self.assertIs(snap, window.pkgs_installed[2].model)
+        self.assertIs(flatpak, window.pkgs[window.table_apps.currentRow()].model)
+        self.assertEqual(0, window.table_apps.currentRow())
         self.assertFalse(window.pkgs[0].update_checked)
 
     def search_catalogue(self, word, installed=(), new=()):

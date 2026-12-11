@@ -73,8 +73,8 @@ class ConfirmationDialogTest(TestCase):
                 requirements = UpgradeRequirements([], [], [UpgradeRequirement(pkg) for pkg in rows], [])
                 manager = Mock(get_upgrade_requirements=Mock(return_value=requirements),
                                system_upgrade_targets=Mock(return_value={'deb-get': ['sunflower', 'turbojedi']}))
-                worker = UpgradeSelected(manager, Mock(is_available=lambda: True), i18n, parent,
-                                         [PackageView(pkg, i18n) for pkg in rows])
+                worker = UpgradeSelected(manager, Mock(is_available=lambda: True), i18n, parent)
+                worker.prepare_packages(PackageView(pkg, i18n) for pkg in rows)
                 requests = []
                 worker.signal_confirmation.connect(lambda request: (requests.append(request), worker.confirm(False)))
                 with patch.object(CoreConfigManager, 'get_config', CoreConfigManager.get_default_config):

@@ -1,5 +1,6 @@
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from threading import Thread
 from typing import List, Set, Type, Tuple, Dict, Optional, Generator
@@ -162,8 +163,8 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
     def _get_package_lower_name(self, pkg: SoftwarePackage):
         return pkg.name.lower()
 
-    def _fill_read_installed(self, man: SoftwareManager, disk_loader: DiskCacheLoader, internet_available: bool,
-                             output: List[SearchResult], after_transaction: bool):
+    def _read_manager_inventory(self, man: SoftwareManager, disk_loader: DiskCacheLoader,
+                                internet_available: bool, after_transaction: bool) -> SearchResult:
         mti = time.time()
         if after_transaction:
             man_res = man.read_installed_after_transaction(disk_loader, internet_available)
@@ -172,7 +173,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                                          limit=-1, only_apps=False)
         mtf = time.time()
         self.logger.info(f'{man.__class__.__name__} took {mtf - mti:.4f} seconds')
-        output.append(man_res)
+        return man_res
 
     def read_installed(self, disk_loader: DiskCacheLoader = None, limit: int = -1, only_apps: bool = False,
                        pkg_types: Set[Type[SoftwarePackage]] = None, internet_available: bool = None,
@@ -180,61 +181,47 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         ti = time.time()
         self._wait_to_be_ready()
 
-        res = SearchResult([], None, 0)
-
-        disk_loader = None
+        requested = {self.map.get(pkg_type) for pkg_type in pkg_types} if pkg_types else None
+        managers = [man for man in self.managers if (requested is None or man in requested) and self._can_work(man)]
+        if not managers:
+            return SearchResult([], None, 0)
 
         net_available = self.context.is_internet_available()
-        read_threads = list()
-        results = list()
+        disk_loader = self.disk_loader_factory.new()
+        disk_loader.start()
+        installed, completed = [], set()
+        total = 0
+        try:
+            with ThreadPoolExecutor(max_workers=len(managers)) as pool:
+                reads = {man: pool.submit(self._read_manager_inventory, man, disk_loader,
+                                          net_available, after_transaction) for man in managers}
+                for man, read in reads.items():
+                    try:
+                        result = read.result()
+                    except Exception:
+                        self.logger.exception('Could not read the inventory from %s', type(man).__name__)
+                        continue
 
-        if not pkg_types:  # any type
-            for man in self.managers:
-                if self._can_work(man):
-                    if not disk_loader:
-                        disk_loader = self.disk_loader_factory.new()
-                        disk_loader.start()
-
-                    t = Thread(target=self._fill_read_installed,
-                               args=(man, disk_loader, net_available, results, after_transaction),
-                               daemon=True)
-                    t.start()
-                    read_threads.append(t)
-        else:
-            man_already_used = []
-
-            for t in pkg_types:
-                man = self.map.get(t)
-                if man and (man not in man_already_used) and self._can_work(man):
-
-                    if not disk_loader:
-                        disk_loader = self.disk_loader_factory.new()
-                        disk_loader.start()
-
-                    t = Thread(target=self._fill_read_installed,
-                               args=(man, disk_loader, net_available, results, after_transaction),
-                               daemon=True)
-                    t.start()
-                    read_threads.append(t)
-
-        for t in read_threads:
-            t.join()
-
-        if disk_loader:
+                    if result is not None and result.installed is not None:
+                        completed.add(man)
+                        installed.extend(result.installed)
+                        total += result.total
+        finally:
             disk_loader.stop_working()
             disk_loader.join()
 
-        for result in results:
-            if result.installed:
-                res.installed.extend(result.installed)
-                res.total += result.total
-
-        if res.installed:
-            res.installed.sort(key=self._get_package_lower_name)
+        refreshed_types = None
+        if len(completed) != len(managers):
+            refreshed_types = {pkg_type for pkg_type, man in self.map.items()
+                               if man in completed and (not pkg_types or pkg_type in pkg_types)}
+            refreshed_types.update(map(type, installed))
+            if not refreshed_types:
+                return SearchResult(None, None, 0, refreshed_types=refreshed_types)
 
         tf = time.time()
         self.logger.info(f'Took {tf - ti:.2f} seconds')
-        return res
+        installed.sort(key=self._get_package_lower_name)
+        return SearchResult(installed, None, total, refreshed_types=refreshed_types)
 
     def downgrade(self, app: SoftwarePackage, root_password: Optional[str], handler: ProcessWatcher) -> bool:
         man = self._get_manager_for(app)

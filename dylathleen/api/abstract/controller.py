@@ -26,15 +26,18 @@ class UpdateCheckStatus:
 
 class SearchResult:
 
-    def __init__(self, installed: Optional[List[P]], new: Optional[List[P]], total: int):
+    def __init__(self, installed: Optional[List[P]], new: Optional[List[P]], total: int,
+                 *, refreshed_types: Optional[Set[Type[SoftwarePackage]]] = None):
         """
         :param installed: already installed packages
         :param new: new packages found
         :param total: total number of applications actually found
+        :param refreshed_types: types read successfully in an incomplete inventory refresh
         """
         self.installed = installed
         self.new = new
         self.total = total
+        self.refreshed_types = refreshed_types
 
     def update_total(self):
         total = 0

@@ -517,8 +517,8 @@ class RefreshApps(AsyncAction):
         try:
             res = self.manager.read_installed(pkg_types=self.pkg_types, disk_loader=None, only_apps=False,
                                               internet_available=True, limit=-1, after_transaction=self.after_transaction)
-            refreshed_types = None
-            if self.pkg_types:
+            refreshed_types = res.refreshed_types
+            if refreshed_types is None and self.pkg_types:
                 # The requested types are refreshed even when their new inventory is empty.
                 refreshed_types = self.pkg_types.union(type(pkg) for pkg in (res.installed or ()))
 
