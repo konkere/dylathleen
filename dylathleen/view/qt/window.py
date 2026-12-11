@@ -38,6 +38,7 @@ from dylathleen.view.qt.package_actions import package_cancel_label
 from dylathleen.view.qt.package_list import (ALL_PACKAGE_TYPES, PackageFilters, PackageSelection, apply_installed_changes,
                                              apply_search_changes, merge_installed_packages, paginate_packages,
                                              select_packages, summarize_packages)
+from dylathleen.view.qt.package_table_delegate import ElidedLabel
 from dylathleen.view.qt.package_type_list import PackageTypeList
 from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
@@ -182,8 +183,10 @@ class ManageWindow(QWidget):
         heading_row = QHBoxLayout()
         heading_row.setSpacing(16)
         content_layout.addLayout(heading_row)
-        heading = QLabel(i18n['manage_window.workspace.heading'])
+        heading = ElidedLabel(i18n['manage_window.workspace.heading'])
         heading.setObjectName('workspace_heading')
+        # The search field keeps its placeholder first. The heading yields its width and elides.
+        heading.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         heading_row.addWidget(heading, 3)
         self.search_bar = QSearchBar(search_callback=self.search)
         self.search_bar.setObjectName('catalogue_search')

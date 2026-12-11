@@ -30,7 +30,7 @@ from dylathleen.manage import new_manage_panel
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt import qt_utils
 from dylathleen.view.qt.apps_table import PackagesTable
-from dylathleen.view.qt.package_table_delegate import UpgradeToggleButton
+from dylathleen.view.qt.package_table_delegate import ElidedLabel, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel
 from dylathleen.view.qt.view_model import PackageView, package_view_key
 from dylathleen.view.qt.window import BT_INSTALLED, BT_REFRESH, SEARCH_BAR
@@ -98,12 +98,23 @@ class PackageListTest(TestCase):
         refresh.setText(translation['manage_window.bt.refresh.text'])
         window.bt_upgrade.setText(translation['manage_window.bt.upgrade.text'])
         window.input_name.set_placeholder(translation['manage_window.name_filter.placeholder'])
+        window.search_bar.set_placeholder(translation['manage_window.catalogue_search'])
+        window.findChild(QLabel, 'workspace_heading').setText(translation['manage_window.workspace.heading'])
+        window.view_button.setText(translation['manage_window.view'])
 
         packages = [
             AppImage(name='Local image', installed=True, install_id='local', i18n=window.i18n),
             FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, update=True, version='1'),
         ]
         window.resize(1280, 620)
+        QTest.qWait(20)
+        heading = window.findChild(ElidedLabel, 'workspace_heading')
+        self.assertEqual(heading.text(), heading.displayed_text())
+        search, view = window.search_bar, window.view_button
+        self.assertEqual(search.mapTo(window, search.rect().center()).y(),
+                         view.mapTo(window, view.rect().center()).y())
+        self.assertLess(search.mapTo(window, search.rect().topRight()).x(),
+                        view.mapTo(window, view.rect().topLeft()).x())
         self.refresh_installed(packages)
         self.assertTrue(window.navigator.isAncestorOf(window.installed_button))
         self.assertTrue(window.workspace.isAncestorOf(window.pager))
@@ -111,16 +122,26 @@ class PackageListTest(TestCase):
         # A filter and an action share a row at a wide size. At a narrow size the action group wraps.
         wide_offset = refresh.mapTo(window, refresh.rect().center()).y() - window.input_name.mapTo(
             window, window.input_name.rect().center()).y()
-        window.resize(640, 480)
+        for size in (QSize(640, 420), QSize(window.minimumSizeHint().width(), 420)):
+            with self.subTest(size=size):
+                window.resize(size)
+                QTest.qWait(20)
+                # Each search field keeps its whole placeholder instead of sharing the deficit with the heading.
+                for search in (window.input_name, window.search_bar):
+                    self.assertGreaterEqual(search.width(), search.sizeHint().width())
+                    field = search.inp_search
+                    self.assertGreaterEqual(field.contentsRect().width(),
+                                            field.fontMetrics().horizontalAdvance(field.placeholderText()))
+
+        # The heading yields its width and elides in the narrowest window the layout allows.
+        self.assertNotEqual(heading.text(), heading.displayed_text())
+        window.resize(640, 420)
         QTest.qWait(20)
         narrow_offset = refresh.mapTo(window, refresh.rect().center()).y() - window.input_name.mapTo(
             window, window.input_name.rect().center()).y()
         self.assertGreater(narrow_offset, wide_offset + refresh.height() // 2)
-        field = window.input_name.inp_search
-        self.assertGreaterEqual(field.contentsRect().width(),
-                                field.fontMetrics().horizontalAdvance(field.placeholderText()))
 
-        for button in (window.installed_button, refresh, window.bt_upgrade):
+        for button in (window.installed_button, refresh, window.bt_upgrade, window.view_button):
             option = QStyleOptionButton()
             button.initStyleOption(option)
             content = button.style().subElementRect(QStyle.SE_PushButtonContents, option, button)

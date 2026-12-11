@@ -3,7 +3,7 @@ import traceback
 from pathlib import Path
 from typing import Tuple, Dict, Optional, Set, Union
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtGui import QIcon, QIntValidator, QCursor, QFocusEvent
 from PyQt5.QtWidgets import QRadioButton, QGroupBox, QCheckBox, QComboBox, QGridLayout, QWidget, \
     QLabel, QSizePolicy, QLineEdit, QToolButton, QHBoxLayout, QFormLayout, QFileDialog, QTabWidget, QVBoxLayout, \
@@ -1240,13 +1240,20 @@ class QSearchBar(QWidget):
         self.inp_search.setPlaceholderText(placeholder)
         self.updateGeometry()
 
-    def sizeHint(self):
-        size = super().sizeHint()
+    def _placeholder_width(self) -> int:
         field = self.inp_search
         text_width = field.fontMetrics().horizontalAdvance(field.placeholderText())
-        extra_width = max(0, text_width + field.minimumSizeHint().width() - field.sizeHint().width())
-        size.setWidth(size.width() + extra_width)
+        return max(0, text_width + field.minimumSizeHint().width() - field.sizeHint().width())
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(size.width() + self._placeholder_width())
         return size
+
+    def minimumSizeHint(self):
+        # The field keeps its whole placeholder wherever the surrounding layout has room for it.
+        size = super().minimumSizeHint()
+        return QSize(max(size.width(), self.sizeHint().width()), size.height())
 
     def _set_focus_in(self):
         self.search_button.setProperty('focused', 'true')
