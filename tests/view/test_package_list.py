@@ -9,6 +9,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyleOptionViewItem, QToolButton, QWidget
 
@@ -199,9 +200,10 @@ class PackageListTest(TestCase):
         self.refresh_installed([app])
         table.setFocus()
         table.selectRow(0)
-        index = table.model().index(0, PackageColumn.ACTIONS)
+        index = table.model().index(0, PackageColumn.LAUNCH)
         run = table.indexWidget(index).findChild(QToolButton, 'app_run')
         self.assertTrue(run.accessibleName())
+        self.assertFalse(run.icon().pixmap(run.iconSize()).isNull())
         for _ in range(25):
             focused = self.qt.focusWidget()
             if focused is run or focused is None:
@@ -216,6 +218,77 @@ class PackageListTest(TestCase):
             QTest.keyClick(run, Qt.Key_Space)
             launch.assert_called_once_with(pkg)
 
+    def test_application_icons_and_actions_are_separate_for_all_backends(self):
+        table = self.window.table_apps
+        image = AppImage(name='Image', installed=True, version='1', i18n=self.window.i18n)
+        image.icon_path = image.get_type_icon_path()
+        models = [image,
+                  FlatpakApplication(id='org.example.App', name='App', installed=True, version='2'),
+                  SnapApplication(id='sample', name='Snap', installed=True, version='3'),
+                  BinApplication('/usr/bin/sample', {'version': '4'}, False, self.window.i18n),
+                  DebGetApplication('deb', None, ('5', 'installed'), 'github', None, {})]
+        views = [PackageView(model, self.window.i18n) for model in models]
+        table.update_packages(views)
+        header = table.horizontalHeader()
+        self.assertEqual(header.visualIndex(PackageColumn.NAME) - 1, header.visualIndex(PackageColumn.LAUNCH))
+        for maximized in (False, True):
+            table.change_headers_policy(maximized=maximized)
+            self.assertEqual(table.ICON_COLUMN_WIDTH, table.columnWidth(PackageColumn.ICON))
+            self.assertEqual(table.LAUNCH_COLUMN_WIDTH, table.columnWidth(PackageColumn.LAUNCH))
+        table.change_headers_policy()
+        placeholders, type_images = [], []
+        for row, model in enumerate(models):
+            with self.subTest(backend=model.get_type()):
+                def cell(column):
+                    return table.indexWidget(table.model().index(row, column))
+
+                placeholders.append(cell(PackageColumn.ICON).pixmap().toImage())
+                type_label = cell(PackageColumn.TYPE)
+                type_images.append(type_label.pixmap().toImage())
+                self.assertIn(views[row].get_type_label(), type_label.toolTip())
+                version = cell(PackageColumn.VERSION).findChild(QLabel, 'app_version')
+                self.assertEqual(model.version, version.text())
+                self.assertIsNone(cell(PackageColumn.ACTIONS).findChild(QToolButton, 'app_run'))
+                self.assertIsNotNone(cell(PackageColumn.ACTIONS).findChild(QToolButton, 'app_info'))
+                self.assertIsNotNone(cell(PackageColumn.INSTALLATION).findChild(QToolButton, 'bt_uninstall'))
+                if model.can_be_run():
+                    run = cell(PackageColumn.LAUNCH).findChild(QToolButton, 'app_run')
+                    with patch.object(self.window, 'begin_launch_package') as launch:
+                        QTest.mouseClick(run, Qt.LeftButton)
+                    launch.assert_called_once_with(views[row])
+                else:
+                    self.assertIsNone(cell(PackageColumn.LAUNCH))
+        self.assertTrue(all(not icon.isNull() and icon == placeholders[0] for icon in placeholders))
+        self.assertTrue(all(icon != placeholders[0] for icon in type_images))
+
+    def test_available_application_icons_keep_a_small_footprint_with_a_fallback(self):
+        table = self.window.table_apps
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'icon.png'
+            pixmap = QPixmap(96, 48)
+            pixmap.fill(Qt.red)
+            self.assertTrue(pixmap.save(str(path)))
+            url = 'https://example.invalid/icon.png'
+            image = AppImage(name='Image', icon_path=str(path), installed=True, i18n=self.window.i18n)
+            flatpak = FlatpakApplication(id='org.example.App', name='App', installed=True)
+            flatpak.icon_url = url
+            table.icon_cache.add(url, {'icon': QIcon(pixmap), 'bytes': None})
+            views = [PackageView(model, self.window.i18n) for model in (image, flatpak)]
+            table.update_packages(views)
+
+            def rendered_icon(row):
+                index = table.model().index(row, PackageColumn.ICON)
+                return table.indexWidget(index).pixmap().toImage()
+
+            for row in (0, 1):
+                icon = rendered_icon(row)
+                self.assertLessEqual(icon.width() / icon.devicePixelRatio(), table.DEFAULT_ICON_SIZE.width())
+                self.assertEqual(Qt.red, icon.pixelColor(icon.width() // 2, icon.height() // 2))
+            path.write_bytes(b'broken image')
+            table.update_package(views[0])
+            self.assertNotEqual(rendered_icon(0), rendered_icon(1))
+            self.assertFalse(rendered_icon(0).isNull())
+
     def test_runtime_controls_keep_their_tooltips_and_dispatch(self):
         window = self.window
         table = window.table_apps
@@ -227,6 +300,7 @@ class PackageListTest(TestCase):
 
         version = table.indexWidget(table.model().index(0, PackageColumn.VERSION))
         details = table.indexWidget(table.model().index(0, PackageColumn.DESCRIPTION))
+        self.assertIsNone(table.indexWidget(table.model().index(0, PackageColumn.LAUNCH)))
         pin = version.findChild(QToolButton, 'flatpak_pin')
         usage = details.findChild(QToolButton, 'flatpak_runtime_apps')
         self.assertIn('24.08', version.findChild(QLabel, 'app_version').text())
@@ -281,7 +355,7 @@ class PackageListTest(TestCase):
         beta = FlatpakApplication(id='org.example.Beta', name='Beta', installed=True, update=True)
         self.refresh_installed([alpha, beta])
 
-        name_cell = table.visualRect(table.model().index(0, 1))
+        name_cell = table.visualRect(table.model().index(0, PackageColumn.NAME))
         QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=name_cell.center())
         self.assertEqual(0, table.currentIndex().row())
         self.update_toggle().click()
@@ -293,7 +367,7 @@ class PackageListTest(TestCase):
         self.assertTrue(window.pkgs[0].update_checked)
         window.previous_page.click()
         self.assertEqual(0, table.currentIndex().row())
-        self.assertEqual(1, table.currentIndex().column())
+        self.assertEqual(PackageColumn.NAME, table.currentIndex().column())
 
         self.filter_name('beta')
         self.assertEqual(-1, table.currentIndex().row())

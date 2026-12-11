@@ -244,15 +244,6 @@ PackagesTable QLabel:disabled[publisher_known = "false"]{
     color: @disabled.color;
 }
 
-PackagesTable IconButton#app_run {
-    qproperty-icon: url("@style_dir/img/app_play.svg");
-    qproperty-iconSize: 12px 12px;
-}
-
-PackagesTable IconButton#app_run[_enabled = "false"] {
-    qproperty-icon: url("@style_dir/img/app_play_disabled.svg");
-}
-
 PackagesTable IconButton#app_actions {
     qproperty-icon: url("@style_dir/img/menu.svg");
     qproperty-iconSize: 14px 14px;

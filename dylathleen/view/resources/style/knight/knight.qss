@@ -311,14 +311,6 @@ QPushButton#bt_installed {
     qproperty-icon: url("@style_dir/img/installed.svg");
 }
 
-ManageWindow PackagesTable IconButton#app_run {
-    qproperty-icon: url("@style_dir/img/app_play.svg");
-}
-
-ManageWindow PackagesTable IconButton#app_run[_enabled = "false"] {
-    qproperty-icon: url("@style_dir/img/app_play_disabled.svg");
-}
-
 ManageWindow IconButton#themes {
     qproperty-icon: url("@style_dir/img/themes.svg");
 }

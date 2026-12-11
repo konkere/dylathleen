@@ -10,14 +10,15 @@ from dylathleen.view.qt.view_model import PackageView
 
 class PackageColumn(IntEnum):
     ICON = 0
-    NAME = 1
-    VERSION = 2
-    DESCRIPTION = 3
-    PUBLISHER = 4
-    TYPE = 5
-    INSTALLATION = 6
-    ACTIONS = 7
-    UPDATES = 8
+    LAUNCH = 1
+    NAME = 2
+    VERSION = 3
+    DESCRIPTION = 4
+    PUBLISHER = 5
+    TYPE = 6
+    INSTALLATION = 7
+    ACTIONS = 8
+    UPDATES = 9
 
 
 def is_installed_runtime(pkg: PackageView) -> bool:
@@ -41,7 +42,7 @@ class PackageTableModel(QAbstractTableModel):
         self._show_update_checks = False
         headers = ('name', 'version', 'description', 'publisher', 'type',
                    'table.packages.installation', 'table.packages.actions', 'updates')
-        self._headers = ('', *(i18n[key].capitalize() for key in headers))
+        self._headers = ('', '', *(i18n[key].capitalize() for key in headers))
 
     def set_packages(self, packages, show_update_checks):
         self.beginResetModel()
@@ -65,8 +66,14 @@ class PackageTableModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(self._headers)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
-        if orientation == Qt.Horizontal and role == Qt.DisplayRole and 0 <= section < len(self._headers):
-            return self._headers[section]
+        if orientation == Qt.Horizontal:
+            if role == Qt.DisplayRole and 0 <= section < len(self._headers):
+                return self._headers[section]
+            if role in (Qt.ToolTipRole, Qt.AccessibleTextRole):
+                if section == PackageColumn.ICON:
+                    return self.i18n['table.packages.icon']
+                if section == PackageColumn.LAUNCH:
+                    return self.i18n['table.packages.launch']
         return super().headerData(section, orientation, role)
 
     def data(self, index, role=Qt.DisplayRole):
@@ -95,6 +102,9 @@ class PackageTableModel(QAbstractTableModel):
             if column == PackageColumn.TYPE:
                 return pkg.get_type_label()
         elif role == Qt.ToolTipRole:
+            if column == PackageColumn.LAUNCH and model.installed and not model.can_be_run():
+                reason = model.get_launch_disabled_reason() or 'icon_button.tooltip.disabled'
+                return self.i18n[reason]
             if column == PackageColumn.NAME:
                 label = self.i18n['app.name'].lower()
                 return f'{label}: {model.get_name_tooltip()}' if model.get_display_name().strip() else label

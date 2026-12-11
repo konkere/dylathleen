@@ -20,6 +20,7 @@ from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableMo
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
+from dylathleen.view.util import resource
 
 
 class RuntimePinButton(QToolButton):
@@ -68,6 +69,8 @@ class RuntimePinButton(QToolButton):
 
 class PackagesTable(QTableView):
     DEFAULT_ICON_SIZE = QSize(16, 16)
+    ICON_COLUMN_WIDTH = 24
+    LAUNCH_COLUMN_WIDTH = 28
 
     def __init__(self, parent: QWidget, icon_cache: MemoryCache, download_icons: bool, logger: Logger):
         super().__init__(parent)
@@ -85,11 +88,17 @@ class PackagesTable(QTableView):
         self.screen_width = get_current_screen_geometry(self).width()
         self.setShowGrid(False)
         self.verticalHeader().setVisible(False)
-        self.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.horizontalHeader().setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
+        header = self.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
+        header.setMinimumSectionSize(self.ICON_COLUMN_WIDTH)
+        for column, width in ((PackageColumn.ICON, self.ICON_COLUMN_WIDTH),
+                              (PackageColumn.LAUNCH, self.LAUNCH_COLUMN_WIDTH)):
+            header.setSectionResizeMode(column, QHeaderView.Fixed)
+            header.resizeSection(column, width)
         self.setSelectionBehavior(QTableView.SelectRows)
         self._active_key: Optional[PackageKey] = None
-        self._active_column = 1
+        self._active_column = PackageColumn.NAME
         self.selectionModel().currentChanged.connect(self._remember_active_package)
         self.selectionModel().selectionChanged.connect(self._remember_active_package)
         self.hideColumn(PackageColumn.UPDATES)
@@ -101,7 +110,8 @@ class PackagesTable(QTableView):
         self._icon_downloaders: set[URLFileDownloader] = set()
         self.icon_cache = icon_cache
         self.cache_type_icon = {}
-        self.cache_default_icon = {}
+        self._placeholder_icon = QIcon(resource.get_path('img/application-placeholder.svg'))
+        self._launch_icon = QIcon(resource.get_path('img/lucide/play.svg'))
 
     def _remember_active_package(self):
         current = self.currentIndex()
@@ -351,6 +361,9 @@ class PackagesTable(QTableView):
         column = index.column()
         if column == PackageColumn.NAME:
             return False
+        if column == PackageColumn.LAUNCH:
+            pkg = index.data(PackageTableModel.PackageRole)
+            return pkg is not None and pkg.model.installed and pkg.model.can_be_run()
         if column == PackageColumn.DESCRIPTION:
             pkg = index.data(PackageTableModel.PackageRole)
             return pkg is not None and is_installed_runtime(pkg)
@@ -363,6 +376,8 @@ class PackagesTable(QTableView):
         pkg = index.data(PackageTableModel.PackageRole)
         if column == PackageColumn.ICON:
             return self._icon_widget(pkg)
+        if column == PackageColumn.LAUNCH:
+            return self._launch_widget(pkg)
         if column == PackageColumn.VERSION:
             return self._version_widget(pkg)
         if column == PackageColumn.DESCRIPTION:
@@ -548,55 +563,52 @@ class PackagesTable(QTableView):
         item.setToolTip(tooltip)
         return item
 
-    def _read_default_icon(self, pkgv: PackageView):
-        icon_path = pkgv.model.get_default_icon_path()
-        icon = self.cache_default_icon.get(icon_path)
+    def _read_application_icon(self, pkg: PackageView):
+        model = pkg.model
+        if model.installed and model.supports_disk_cache():
+            path = model.get_disk_icon_path()
+            if path and path not in (model.get_default_icon_path(), model.get_type_icon_path()):
+                icon = self._read_cached_icon(path, model.icon_url)
+                if icon is not None:
+                    return icon
 
-        if not icon:
-            icon = QIcon(icon_path)
-            self.cache_default_icon[icon_path] = icon
+        icon_data = self.icon_cache.get(model.icon_url) if model.icon_url else None
+        return icon_data['icon'] if icon_data else self._placeholder_icon
 
+    def _read_cached_icon(self, path, url):
+        icon_bytes = None
+        if os.path.isabs(path):
+            try:
+                if not os.path.isfile(path):
+                    return None
+                with open(path, 'rb') as f:
+                    icon_bytes = f.read()
+            except OSError:
+                return None
+            pixmap = QPixmap()
+            if not pixmap.loadFromData(icon_bytes):
+                return None
+            icon = QIcon(pixmap)
+        else:
+            icon = QIcon.fromTheme(path)
+            if icon.isNull():
+                return None
+
+        if url:
+            self.icon_cache.add_non_existing(url, {'icon': icon, 'bytes': icon_bytes})
         return icon
 
     def _icon_widget(self, pkg: PackageView):
-        icon_path = pkg.model.get_disk_icon_path()
-        if pkg.model.installed and pkg.model.supports_disk_cache() and icon_path:
-            if icon_path.startswith('/'):
-                if os.path.isfile(icon_path):
-                    with open(icon_path, 'rb') as f:
-                        icon_bytes = f.read()
-                        pixmap = QPixmap()
-                        pixmap.loadFromData(icon_bytes)
-                        icon = QIcon(pixmap)
-                        self.icon_cache.add_non_existing(pkg.model.icon_url, {'icon': icon, 'bytes': icon_bytes})
-                else:
-                    icon = self._read_default_icon(pkg)
-            else:
-                try:
-                    icon = QIcon.fromTheme(icon_path)
-
-                    if icon.isNull():
-                        icon = self._read_default_icon(pkg)
-                    elif pkg.model.icon_url:
-                        self.icon_cache.add_non_existing(pkg.model.icon_url, {'icon': icon, 'bytes': None})
-
-                except Exception:
-                    icon = self._read_default_icon(pkg)
-
-        elif not pkg.model.icon_url:
-            icon = self._read_default_icon(pkg)
-        else:
-            icon_data = self.icon_cache.get(pkg.model.icon_url)
-            icon = icon_data['icon'] if icon_data else self._read_default_icon(pkg)
-
-        col_icon = QLabel()
-        col_icon.setProperty('icon', 'true')
-        col_icon.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
-        self._update_icon(col_icon, icon)
-        return col_icon
+        label = QLabel()
+        label.setAlignment(Qt.AlignCenter)
+        self._update_icon(label, self._read_application_icon(pkg))
+        return label
 
     def _update_icon(self, label: QLabel, icon: QIcon):
-        label.setPixmap(icon.pixmap(self._get_icon_size(icon)))
+        pixmap = icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE)
+        if pixmap.isNull():
+            pixmap = self._placeholder_icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE)
+        label.setPixmap(pixmap)
 
     def _get_icon_size(self, icon: QIcon) -> QSize:
         sizes = icon.availableSizes()
@@ -687,28 +699,26 @@ class PackagesTable(QTableView):
 
         return item
 
+    def _launch_widget(self, pkg: PackageView):
+        button = QToolButton()
+        button.setObjectName('app_run')
+        button.setIcon(self._launch_icon)
+        button.setIconSize(self.DEFAULT_ICON_SIZE)
+        button.setFixedSize(24, 24)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setFocusPolicy(Qt.StrongFocus)
+        button.setToolTip(self.i18n['action.run.tooltip'])
+        button.setAccessibleName(f"{self.i18n['table.packages.launch']} — {pkg.name}")
+        button.clicked.connect(lambda: self.window.begin_launch_package(pkg))
+
+        toolbar = QCustomToolbar(alignment=Qt.AlignCenter)
+        toolbar.add_widget(button)
+        return toolbar
+
     def _actions_widget(self, pkg: PackageView):
         toolbar = QCustomToolbar()
         toolbar.setObjectName('app_actions')
         toolbar.add_space()
-
-        if pkg.model.installed:
-            def run():
-                self.window.begin_launch_package(pkg)
-
-            bt = IconButton(i18n=self.i18n, action=run, tooltip=self.i18n['action.run.tooltip'])
-            bt.setObjectName('app_run')
-            bt.setAccessibleName(self.i18n['action.run.tooltip'])
-            bt.setFocusPolicy(Qt.StrongFocus)
-
-            if not pkg.model.can_be_run():
-                bt.setEnabled(False)
-                bt.setProperty('_enabled', 'false')
-                reason = pkg.model.get_launch_disabled_reason()
-                if reason:
-                    bt.setToolTip(self.i18n[reason])
-
-            toolbar.layout().addWidget(bt)
 
         settings = self.has_any_settings(pkg)
 
@@ -754,6 +764,8 @@ class PackagesTable(QTableView):
     def change_headers_policy(self, policy: QHeaderView = QHeaderView.ResizeToContents, maximized: bool = False):
         header_horizontal = self.horizontalHeader()
         for i in PackageColumn:
+            if i in (PackageColumn.ICON, PackageColumn.LAUNCH):
+                continue
             if maximized:
                 if i == PackageColumn.DESCRIPTION:
                     header_horizontal.setSectionResizeMode(i, QHeaderView.Stretch)

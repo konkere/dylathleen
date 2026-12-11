@@ -300,6 +300,11 @@ PackagesTable QLabel[icon = "true"]  {
     margin-top: 7px;
 }
 
+PackagesTable QToolButton#app_run {
+    padding: 2px;
+    margin: 0;
+}
+
 PackagesTable QToolButton#flatpak_pin {
     min-width: 24px;
     max-width: 24px;

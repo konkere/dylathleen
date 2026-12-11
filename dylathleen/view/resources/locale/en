@@ -337,6 +337,8 @@ pagination.range={}–{} of {}
 
 table.packages.installation=Install
 table.packages.actions=Actions
+table.packages.icon=Application icon
+table.packages.launch=Launch
 app_files=File location
 launch_command=Launch command
 

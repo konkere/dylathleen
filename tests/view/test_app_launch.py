@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from PyQt5.QtCore import QPoint
+from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtGui import QContextMenuEvent
 from PyQt5.QtWidgets import QApplication, QComboBox, QToolButton, QWidget
 
@@ -116,10 +116,9 @@ class LaunchViewTest(TestCase):
         self.launcher.populate(pkg, DesktopCatalogue(()), {}, managed_path=program)
         view = PackageView(pkg, self.i18n)
         table.update_packages([view])
-        index = table.model().index(0, PackageColumn.ACTIONS)
-        button = table.indexWidget(index).findChild(QToolButton, 'app_run')
-        self.assertFalse(button.isEnabled())
-        self.assertEqual(button.toolTip(), self.i18n['launch.unknown'])
+        index = table.model().index(0, PackageColumn.LAUNCH)
+        self.assertIsNone(table.indexWidget(index))
+        self.assertEqual(index.data(Qt.ToolTipRole), self.i18n['launch.unknown'])
         local = QPoint(0, 0)
         event = QContextMenuEvent(QContextMenuEvent.Mouse, local, QPoint(10, 10))
         with patch.object(table, 'show_pkg_actions') as menu:
@@ -130,3 +129,4 @@ class LaunchViewTest(TestCase):
         table.update_package(view)
         button = table.indexWidget(index).findChild(QToolButton, 'app_run')
         self.assertTrue(button.isEnabled())
+        self.assertIsNone(index.data(Qt.ToolTipRole))

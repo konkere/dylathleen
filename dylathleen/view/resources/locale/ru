@@ -337,6 +337,8 @@ pagination.range={}–{} из {}
 
 table.packages.installation=Установка
 table.packages.actions=Действия
+table.packages.icon=Значок приложения
+table.packages.launch=Запуск
 app_files=Расположение файлов
 launch_command=Команда запуска
 
