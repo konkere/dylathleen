@@ -17,6 +17,7 @@ from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustom
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
+from dylathleen.view.qt.package_type_list import package_type_icon
 from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
 from dylathleen.view.util import resource
@@ -395,7 +396,7 @@ class PackagesTable(QTableView):
         if column == PackageColumn.PUBLISHER:
             return self._publisher_widget(pkg)
         if column == PackageColumn.TYPE:
-            return self._type_widget(pkg)
+            return self._type_widget(pkg, index)
         if column == PackageColumn.INSTALLATION:
             return self._installation_widget(pkg)
         if column == PackageColumn.ACTIONS:
@@ -475,20 +476,19 @@ class PackagesTable(QTableView):
         toolbar.add_space()
         return toolbar
 
-    def _type_widget(self, pkg: PackageView):
-        icon_data = self.cache_type_icon.get(pkg.model.get_type())
-
-        if icon_data is None:
-            icon = QIcon(pkg.model.get_type_icon_path())
-            pixmap = icon.pixmap(self._get_icon_size(icon))
-            icon_data = {'px': pixmap, 'tip': '{}: {}'.format(self.i18n['type'], pkg.get_type_label())}
-            self.cache_type_icon[pkg.model.get_type()] = icon_data
+    def _type_widget(self, pkg: PackageView, index):
+        package_type = pkg.model.get_type()
+        icon = self.cache_type_icon.get(package_type)
+        if icon is None:
+            icon = package_type_icon(package_type, pkg.model.get_type_icon_path())
+            self.cache_type_icon[package_type] = icon
 
         col_type_icon = QLabel()
         col_type_icon.setProperty('icon', 'true')
         col_type_icon.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
-        col_type_icon.setPixmap(icon_data['px'])
-        col_type_icon.setToolTip(icon_data['tip'])
+        col_type_icon.setPixmap(icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE))
+        col_type_icon.setAccessibleName(index.data(Qt.AccessibleTextRole))
+        col_type_icon.setToolTip(index.data(Qt.ToolTipRole))
         return col_type_icon
 
     def _version_widget(self, pkg: PackageView):
@@ -610,10 +610,6 @@ class PackagesTable(QTableView):
         if pixmap.isNull():
             pixmap = self._placeholder_icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE)
         label.setPixmap(pixmap)
-
-    def _get_icon_size(self, icon: QIcon) -> QSize:
-        sizes = icon.availableSizes()
-        return sizes[-1] if sizes else self.DEFAULT_ICON_SIZE
 
     def _runtime_widget(self, pkg, description, tooltip):
         model = pkg.model

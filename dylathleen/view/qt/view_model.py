@@ -27,7 +27,7 @@ def package_view_key(model: SoftwarePackage) -> PackageKey | None:
 
 def get_type_label(type_: str, gem: str, i18n: I18n) -> str:
     type_label = 'gem.{}.type.{}.label'.format(gem, type_.lower())
-    return i18n.get(type_label, type_.capitalize()).strip()
+    return i18n.get(type_label, type_[:1].upper() + type_[1:]).strip()
 
 
 class PackageView:

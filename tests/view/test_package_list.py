@@ -75,6 +75,14 @@ class PackageListTest(TestCase):
         self.window.input_name.search_button.click()
         self.wait_for_action()
 
+    def select_type(self, package_type):
+        types = self.window.type_navigator
+        item = next(types.item(row) for row in range(types.count()) if types.item(row).data(Qt.UserRole) == package_type)
+        QTest.mouseClick(types.viewport(), Qt.LeftButton, pos=types.visualItemRect(item).center())
+        self.wait_for_action()
+        self.assertIs(item, types.currentItem())
+        return item
+
     def update_toggle(self, row=0):
         table = self.window.table_apps
         return table.indexWidget(table.model().index(row, PackageColumn.UPDATES)).findChild(UpgradeToggleButton)
@@ -164,7 +172,7 @@ class PackageListTest(TestCase):
             AppImage(name='Local image', installed=True, install_id='local', i18n=window.i18n),
             FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, version='1'),
         ])
-        self.assertTrue(window.navigator.isAncestorOf(window.combo_filter_type))
+        self.assertTrue(window.navigator.isAncestorOf(window.type_navigator))
         window.resize(800, 600)
         index = table.model().index(0, PackageColumn.NAME)
         table.setCurrentIndex(index)
@@ -441,6 +449,7 @@ class PackageListTest(TestCase):
                 type_label = cell(PackageColumn.TYPE)
                 type_images.append(type_label.pixmap().toImage())
                 self.assertIn(views[row].get_type_label(), type_label.toolTip())
+                self.assertEqual(views[row].get_type_label(), type_label.accessibleName())
                 version = cell(PackageColumn.VERSION).findChild(QLabel, 'app_version')
                 self.assertEqual(model.version, version.text())
                 self.assertIsNone(cell(PackageColumn.ACTIONS).findChild(QToolButton, 'app_run'))
@@ -879,11 +888,15 @@ class PackageListTest(TestCase):
         image = AppImage(name='Alpha', installed=True)
         flatpak = FlatpakApplication(id='org.example.Beta', name='Beta', installed=True)
         self.refresh_installed([image, flatpak])
+        self.select_type('flatpak')
 
         self.refresh_installed([], pkg_types={FlatpakApplication})
 
         self.assertEqual([image], [row.model for row in window.matched_packages])
-        self.assertEqual(-1, window.combo_filter_type.findData('flatpak'))
+        types = window.type_navigator
+        self.assertEqual(['any', image.get_type()], [types.item(row).data(Qt.UserRole) for row in range(types.count())])
+        self.assertEqual('any', types.currentItem().data(Qt.UserRole))
+        self.assertFalse(types.isVisible())
         self.refresh_installed([])
         self.assertEqual([], window.pkgs_installed)
         self.assertEqual(0, window.table_apps.model().rowCount())
@@ -1019,23 +1032,76 @@ class PackageListTest(TestCase):
         runtime = FlatpakApplication(id='org.example.Runtime', name='Runtime', installed=True, runtime=True)
         window.update_pkgs(packages + [runtime], as_installed=True)
 
-        combo = window.combo_filter_type
+        types = window.type_navigator
+        self.assertEqual(['All types', 'Flatpak', 'Snap', 'AppImage', 'deb-get', 'bin'],
+                         [types.item(row).text() for row in range(types.count())])
         for pkg in packages:
             with self.subTest(manager=pkg.get_type()):
-                index = combo.findData(pkg.get_type())
-                self.assertGreaterEqual(index, 0)
-                combo.setCurrentIndex(index)
-                combo.activated[int].emit(index)
-                self.wait_for_action()
+                item = self.select_type(pkg.get_type())
                 self.assertEqual([pkg], [row.model for row in window.pkgs])
+                self.assertEqual(item.text(), item.toolTip())
+                self.assertEqual(item.text(), item.data(Qt.AccessibleTextRole))
+                table = window.table_apps
+                index = table.model().index(0, PackageColumn.TYPE)
+                self.assertEqual(item.text(), index.data(Qt.AccessibleTextRole))
+                self.assertEqual(item.icon().pixmap(window.windowHandle(), types.iconSize()).toImage(),
+                                 table.indexWidget(index).pixmap().toImage())
 
-        index = combo.findData('flatpak')
-        combo.setCurrentIndex(index)
-        combo.activated[int].emit(index)
+        self.qt.setActiveWindow(window)
+        types.setFocus()
+        QTest.keyClick(types, Qt.Key_Home)
         self.wait_for_action()
+        self.assertEqual('any', types.currentItem().data(Qt.UserRole))
+        self.assertTrue(types.hasFocus())
+        QTest.keyClick(types, Qt.Key_Down)
+        self.wait_for_action()
+        self.assertEqual('flatpak', types.currentItem().data(Qt.UserRole))
+        self.assertTrue(types.hasFocus())
+        QTest.mouseClick(types.viewport(), Qt.LeftButton, Qt.ControlModifier,
+                         types.visualItemRect(types.currentItem()).center())
+        self.assertEqual([types.currentItem()], types.selectedItems())
+
+        self.filter_name('missing')
+        self.assertEqual([], window.pkgs)
+        self.assertEqual('0', window.label_displayed.text())
+        self.assertTrue(types.isVisible())
+        self.assertEqual('flatpak', types.currentItem().data(Qt.UserRole))
+        self.filter_name('')
         window.check_apps.setChecked(False)
         self.wait_for_action()
         self.assertEqual({packages[1].id, runtime.id}, {row.model.id for row in window.pkgs})
+
+    def test_type_navigator_filters_catalogue_pages_and_returns_to_installed(self):
+        window = self.window
+        window.display_limit = 1
+        installed_image = AppImage(name='Local image', installed=True, install_id='local')
+        first = FlatpakApplication(id='org.example.Editor', name='Editor', installed=True)
+        second = FlatpakApplication(id='org.example.Brush', name='Brush')
+        snap = SnapApplication(id='paint', name='Paint', app=True)
+        self.refresh_installed([installed_image, first])
+        self.select_type(installed_image.get_type())
+
+        self.search_catalogue('paint', installed=[first], new=[second, snap])
+        types = window.type_navigator
+        self.assertEqual(['any', 'flatpak', 'snap'], [types.item(row).data(Qt.UserRole) for row in range(types.count())])
+        self.assertEqual('any', types.currentItem().data(Qt.UserRole))
+        self.select_type('flatpak')
+        self.assertEqual([second], [row.model for row in window.pkgs])
+        self.assertEqual('1–1 of 2', window.label_displayed.text())
+        window.next_page.click()
+        self.assertEqual([first], [row.model for row in window.pkgs])
+        self.assertEqual('2–2 of 2', window.label_displayed.text())
+        window.check_installed.click()
+        self.wait_for_action()
+        self.assertEqual([first], [row.model for row in window.pkgs])
+        self.assertEqual('1–1 of 1', window.label_displayed.text())
+        self.assertEqual('flatpak', types.currentItem().data(Qt.UserRole))
+
+        window.installed_button.click()
+        self.wait_for_action()
+        self.assertEqual('any', types.currentItem().data(Qt.UserRole))
+        self.assertEqual([first, installed_image], [row.model for row in window.matched_packages])
+        self.assertEqual('1–1 of 2', window.label_displayed.text())
 
     def test_legacy_core_config_preserves_active_values(self):
         with TemporaryDirectory() as directory:

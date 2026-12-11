@@ -1,0 +1,65 @@
+from PyQt5.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt
+from PyQt5.QtGui import QIcon
+from PyQt5.QtWidgets import QListWidget, QListWidgetItem, QSizePolicy
+
+from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES
+from dylathleen.view.util import resource
+
+
+BACKEND_GLYPHS = {
+    'flatpak': 'boxes',
+    'snap': 'origami',
+    'AppImage': 'briefcase-business',
+    'debget': 'package',
+    'bin': 'square-terminal',
+}
+
+
+def package_type_icon(package_type: str, fallback_path: str) -> QIcon:
+    glyph = BACKEND_GLYPHS.get(package_type)
+    return QIcon(resource.get_path(f'img/lucide/{glyph}.svg') if glyph else fallback_path)
+
+
+class PackageTypeList(QListWidget):
+    def __init__(self, all_label: str, accessible_name: str):
+        super().__init__()
+        self.setObjectName('type_navigator')
+        self.setAccessibleName(accessible_name)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setIconSize(QSize(16, 16))
+        self.setUniformItemSizes(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._all_label = all_label
+        self._available_types = None
+
+    def sizeHint(self):
+        return QSize(self.sizeHintForColumn(0), max(0, self.sizeHintForRow(0)) * self.count())
+
+    def selectionCommand(self, index, event=None):
+        # A filter always has one active item, including with modifier keys held.
+        return QItemSelectionModel.ClearAndSelect if index.isValid() else QItemSelectionModel.NoUpdate
+
+    def set_types(self, available_types: dict, selected: str):
+        with QSignalBlocker(self):
+            if available_types != self._available_types:
+                self.clear()
+                self._add_type(ALL_PACKAGE_TYPES, self._all_label, QIcon(resource.get_path('img/workspace/filter.svg')))
+                # The navigation order follows the layout, independent of catalogue result order.
+                order = dict.fromkeys(BACKEND_GLYPHS) | available_types
+                for package_type, info in order.items():
+                    if info is not None:
+                        self._add_type(package_type, info['label'], package_type_icon(package_type, info['icon']))
+                self._available_types = available_types
+                self.updateGeometry()
+
+            for row in range(self.count()):
+                if self.item(row).data(Qt.UserRole) == selected:
+                    self.setCurrentRow(row)
+                    break
+
+    def _add_type(self, package_type: str, label: str, icon: QIcon):
+        item = QListWidgetItem(icon, label, self)
+        item.setData(Qt.UserRole, package_type)
+        item.setData(Qt.AccessibleTextRole, label)
+        item.setToolTip(label)

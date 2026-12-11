@@ -9,7 +9,7 @@ from typing import List, Type, Set, Tuple, Optional
 from PyQt5.QtCore import Qt, pyqtSignal, QRect, QSize
 from PyQt5.QtGui import QIcon, QCursor, QCloseEvent, QShowEvent
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QAction, \
-    QLabel, QPlainTextEdit, QPushButton, QComboBox, QApplication, QListView, QSizePolicy, \
+    QLabel, QPlainTextEdit, QPushButton, QApplication, QSizePolicy, \
     QMenu, QHBoxLayout, QToolButton, QSpacerItem
 
 from dylathleen.api import user
@@ -35,9 +35,10 @@ from dylathleen.view.qt.flow_layout import FlowLayout
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
 from dylathleen.view.qt.package_actions import package_cancel_label
-from dylathleen.view.qt.package_list import (PackageFilters, PackageSelection, apply_installed_changes,
+from dylathleen.view.qt.package_list import (ALL_PACKAGE_TYPES, PackageFilters, PackageSelection, apply_installed_changes,
                                              apply_search_changes, merge_installed_packages, paginate_packages,
                                              select_packages, summarize_packages)
+from dylathleen.view.qt.package_type_list import PackageTypeList
 from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.root import RootDialog
@@ -79,7 +80,7 @@ BT_UPGRADE = 5
 CHECK_INSTALLED = 6
 CHECK_UPDATES = 7
 CHECK_APPS = 8
-COMBO_TYPES = 9
+TYPE_NAVIGATOR = 9
 CHECK_VERIFIED = 10
 INP_NAME = 12
 CHECK_DETAILS = 13
@@ -230,17 +231,9 @@ class ManageWindow(QWidget):
         self.check_verified.stateChanged.connect(self._handle_filter_only_verified)
         self.comp_manager.register_component(CHECK_VERIFIED, self.check_verified)
 
-        self.any_type_filter = 'any'
-        self.cache_type_filter_icons = {}
-        self.combo_filter_type = QComboBox()
-        self.combo_filter_type.setObjectName('combo_types')
-        self.combo_filter_type.setCursor(QCursor(Qt.PointingHandCursor))
-        self.combo_filter_type.setView(QListView())
-        self.combo_filter_type.view().setCursor(QCursor(Qt.PointingHandCursor))
-        self.combo_filter_type.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.combo_filter_type.activated.connect(self._handle_type_filter)
-        self.combo_filter_type.addItem(i18n['manage_window.navigator.all_formats'], self.any_type_filter)
-        self.combo_filter_type.setAccessibleName(i18n['type'].capitalize())
+        self.type_navigator = PackageTypeList(i18n['manage_window.navigator.all_types'],
+                                              i18n['manage_window.navigator.formats'])
+        self.type_navigator.currentItemChanged.connect(self._handle_type_filter)
         formats = QWidget()
         formats.setObjectName('navigator_formats')
         formats_layout = QVBoxLayout(formats)
@@ -248,12 +241,13 @@ class ManageWindow(QWidget):
         formats_layout.setSpacing(7)
         formats_heading = QLabel(i18n['manage_window.navigator.formats'].upper())
         formats_heading.setProperty('nav_heading', True)
-        formats_heading.setBuddy(self.combo_filter_type)
+        formats_heading.setBuddy(self.type_navigator)
         formats_layout.addWidget(formats_heading)
-        formats_layout.addWidget(self.combo_filter_type)
+        formats_layout.addWidget(self.type_navigator)
         navigation.addWidget(formats)
+        formats.hide()
         navigation.addStretch()
-        self.comp_manager.register_component(COMBO_TYPES, formats)
+        self.comp_manager.register_component(TYPE_NAVIGATOR, formats)
 
         self.input_name = QSearchBar(search_callback=self.begin_apply_filters)
         self.input_name.setObjectName('name_filter')
@@ -454,7 +448,8 @@ class ManageWindow(QWidget):
 
         self.filter_only_apps = True
         self.filter_only_verified = False
-        self.type_filter = self.any_type_filter
+        self.type_filter = ALL_PACKAGE_TYPES
+        self._focus_after_filter = None
         self.filter_updates = False
         self.filter_installed = False
         self._post_transaction_failed = None
@@ -474,7 +469,7 @@ class ManageWindow(QWidget):
         self.thread_load_installed.signal_loaded.connect(self._finish_loading_installed)
         self._register_groups()
         focus_order = (
-            self.installed_button, self.combo_filter_type, settings, application_button,
+            self.installed_button, self.type_navigator, settings, application_button,
             self.search_bar.inp_search, self.search_bar.search_button, self.input_name.inp_search,
             self.input_name.search_button, self.check_updates, self.check_installed, self.check_apps,
             self.check_verified, bt_ref, self.bt_upgrade, self.table_apps,
@@ -486,11 +481,11 @@ class ManageWindow(QWidget):
         self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
 
     def _register_groups(self):
-        common_filters = (CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, COMBO_TYPES, INP_NAME)
+        common_filters = (CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, TYPE_NAVIGATOR, INP_NAME)
         self.comp_manager.register_group(GROUP_FILTERS, False, CHECK_INSTALLED, *common_filters)
 
         self.comp_manager.register_group(GROUP_VIEW_SEARCH, False,
-                                         CHECK_INSTALLED, CHECK_VERIFIED, COMBO_TYPES, INP_NAME,
+                                         CHECK_INSTALLED, CHECK_VERIFIED, TYPE_NAVIGATOR, INP_NAME,
                                          BT_INSTALLED)
 
         self.comp_manager.register_group(GROUP_VIEW_INSTALLED, False,
@@ -499,7 +494,7 @@ class ManageWindow(QWidget):
 
         self.comp_manager.register_group(GROUP_UPPER_BAR, False,
                                          CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, CHECK_INSTALLED,
-                                         COMBO_TYPES, INP_NAME, BT_INSTALLED, BT_REFRESH, BT_UPGRADE)
+                                         TYPE_NAVIGATOR, INP_NAME, BT_INSTALLED, BT_REFRESH, BT_UPGRADE)
 
         self.comp_manager.register_group(GROUP_LOWER_BTS, False, BT_THEMES, BT_CUSTOM_ACTIONS,
                                          BT_SETTINGS, BT_ABOUT)
@@ -543,10 +538,11 @@ class ManageWindow(QWidget):
         else:
             self.table_container.setCursor(QCursor(Qt.WaitCursor))
 
-    def begin_apply_filters(self, keep_page=False):
+    def begin_apply_filters(self, keep_page=False, *, focus_after=None):
         if not keep_page:
             self.page_index = 0
         self.stop_notifying_package_states()
+        self._focus_after_filter = focus_after
 
         self._begin_action(action_label=self.i18n['manage_window.status.filtering'],
                            action_id=ACTION_APPLY_FILTERS)
@@ -575,6 +571,9 @@ class ManageWindow(QWidget):
 
         self._finish_action(ACTION_APPLY_FILTERS)
         self.update_bt_upgrade(selection.installed_only)
+        focus, self._focus_after_filter = self._focus_after_filter, None
+        if focus is not None and focus.isVisible() and focus.isEnabled() and QApplication.focusWidget() in (self, None):
+            focus.setFocus()
 
     def _bind_async_action(self, action: AsyncAction, finished_call, only_finished: bool = False) -> AsyncAction:
         action.signal_finished.connect(finished_call)
@@ -717,10 +716,10 @@ class ManageWindow(QWidget):
         self.filter_installed = status == 2
         self.begin_apply_filters()
 
-    def _handle_type_filter(self, idx: int):
-        self.type_filter = self.combo_filter_type.itemData(idx)
-        self.combo_filter_type.adjustSize()
-        self.begin_apply_filters()
+    def _handle_type_filter(self, item, _previous):
+        if item is not None:
+            self.type_filter = item.data(Qt.UserRole)
+            self.begin_apply_filters(focus_after=self.type_navigator if self.type_navigator.hasFocus() else None)
 
     def _update_package_data(self, pkg: PackageView):
         if self.table_apps.isEnabled() and any(row is pkg for row in self.pkgs):
@@ -988,46 +987,11 @@ class ManageWindow(QWidget):
 
         self.comp_manager.set_component_visible(CHECK_VERIFIED, has_verified)
 
-    def _clean_combo_types(self):
-        if self.combo_filter_type.count() > 1:
-            for _ in range(self.combo_filter_type.count() - 1):
-                self.combo_filter_type.removeItem(1)
-
-    def _update_type_filters(self, available_types: dict = None, keep_selected: bool = False):
-        if available_types is None:
-            self.comp_manager.set_component_visible(COMBO_TYPES, self.combo_filter_type.count() > 2)
-        else:
-            keeping_selected = keep_selected and available_types and self.type_filter in available_types
-
-            if not keeping_selected:
-                self.type_filter = self.any_type_filter
-                if not available_types:
-                    self._clean_combo_types()
-
-            if available_types:
-                self._clean_combo_types()
-
-                sel_type = -1
-                for idx, item in enumerate(available_types.items()):
-                    app_type, icon_path, label = item[0], item[1]['icon'], item[1]['label']
-
-                    icon = self.cache_type_filter_icons.get(app_type)
-
-                    if not icon:
-                        icon = QIcon(icon_path)
-                        self.cache_type_filter_icons[app_type] = icon
-
-                    self.combo_filter_type.addItem(icon, label, app_type)
-
-                    if keeping_selected and app_type == self.type_filter:
-                        sel_type = idx + 1
-
-                self.combo_filter_type.blockSignals(True)
-                self.combo_filter_type.setCurrentIndex(sel_type if sel_type > -1 else 0)
-                self.combo_filter_type.blockSignals(False)
-                self.comp_manager.set_component_visible(COMBO_TYPES, len(available_types) > 1)
-            else:
-                self.comp_manager.set_component_visible(COMBO_TYPES, False)
+    def _update_type_filters(self, available_types: dict, keep_selected: bool = False):
+        if not keep_selected or self.type_filter not in available_types:
+            self.type_filter = ALL_PACKAGE_TYPES
+        self.type_navigator.set_types(available_types, self.type_filter)
+        self.comp_manager.set_component_visible(TYPE_NAVIGATOR, len(available_types) > 1)
 
     def upgrade_selected(self):
         self._start_upgrade(self.matched_packages)

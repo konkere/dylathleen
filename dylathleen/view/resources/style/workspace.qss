@@ -11,16 +11,16 @@ QLabel#workspace_heading {
 }
 
 QWidget#navigator QPushButton, QWidget#workspace QPushButton,
-QWidget#workspace QToolButton, QComboBox#combo_types {
+QWidget#workspace QToolButton {
     background: $surface; color: $text; border: 1px solid $line; border-radius: 5px;
     min-height: 28px; margin: 0; padding: 0 10px; font-size: 12px; font-weight: 400;
 }
 QWidget#navigator QPushButton:hover, QWidget#workspace QPushButton:hover,
-QWidget#workspace QToolButton:hover, QComboBox#combo_types:hover { background: $hover; }
+QWidget#workspace QToolButton:hover { background: $hover; }
 QWidget#navigator QPushButton:pressed, QWidget#workspace QPushButton:pressed,
 QWidget#workspace QToolButton:pressed { background: $selected; }
 QWidget#navigator QPushButton:focus, QWidget#workspace QPushButton:focus,
-QWidget#workspace QToolButton:focus, QComboBox#combo_types:focus { border-color: $accent; }
+QWidget#workspace QToolButton:focus { border-color: $accent; }
 QWidget#navigator QPushButton:disabled, QWidget#workspace QPushButton:disabled,
 QWidget#workspace QToolButton:disabled { background: $soft; color: $disabled; }
 
@@ -38,14 +38,17 @@ QWidget#navigator QPushButton#settings { qproperty-icon: url("$icons/settings.sv
 QWidget#navigator QPushButton#application_menu { qproperty-icon: url("$icons/more.svg"); }
 QWidget#navigator QPushButton::menu-indicator { image: url("$icons/chevron.svg"); subcontrol-position: right center; right: 9px; }
 
-QComboBox#combo_types { padding: 0 25px 0 9px; }
-QComboBox#combo_types:disabled { background: $soft; color: $disabled; }
-QComboBox#combo_types::drop-down { subcontrol-origin: border; width: 23px; border: 0; }
-QComboBox#combo_types::down-arrow { image: url("$icons/chevron.svg"); width: 12px; height: 12px; padding: 0; }
-QComboBox#combo_types QAbstractItemView {
-    background: $surface; color: $text; border: 1px solid $line;
+QListWidget#type_navigator {
+    background: $soft; color: $text; border: 0; font-size: 12px;
     selection-background-color: $selected; selection-color: $text; outline: 0;
 }
+QListWidget#type_navigator::item {
+    min-height: 28px; margin: 1px 0; padding: 0 8px; border: 1px solid transparent; border-radius: 5px;
+}
+QListWidget#type_navigator::item:hover:!selected { background: $hover; }
+QListWidget#type_navigator::item:selected { background: $selected; color: $text; }
+QListWidget#type_navigator::item:selected:focus { border-color: $accent; }
+QListWidget#type_navigator::item:disabled { color: $disabled; }
 
 QSearchBar QLineEdit#inp_search {
     background: $surface; color: $text; border: 1px solid $line;

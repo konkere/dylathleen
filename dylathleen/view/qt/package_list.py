@@ -6,6 +6,9 @@ from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_
 from dylathleen.view.util.translation import I18n
 
 
+ALL_PACKAGE_TYPES = 'any'
+
+
 def merge_installed_packages(current: List[PackageView], refreshed: List[PackageView],
                              refreshed_types: Optional[Set[Type[SoftwarePackage]]]) -> List[PackageView]:
     """Replace the refreshed types, or the whole installed list for a full refresh."""
@@ -95,7 +98,7 @@ def _matches_package(model: SoftwarePackage, filters: PackageFilters, name: str)
             and (not filters.only_apps or not model.installed or model.is_application())
             and (not filters.only_updates or (model.installed and model.update and not model.is_update_ignored()))
             and (not filters.only_verified or model.is_trustable())
-            and (filters.type in (None, 'any') or model.get_type() == filters.type)
+            and (filters.type in (None, ALL_PACKAGE_TYPES) or model.get_type() == filters.type)
             and (not name or name in model.name.lower()))
 
 

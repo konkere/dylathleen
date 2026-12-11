@@ -112,6 +112,10 @@ class PackageTableModel(QAbstractTableModel):
                 return f'{label}: {model.get_name_tooltip()}' if model.get_display_name().strip() else label
             if column == PackageColumn.DESCRIPTION and model.description:
                 return '<p>' + escape(model.description).replace('\n', '<br>') + '</p>'
+            if column == PackageColumn.TYPE:
+                return f"{self.i18n['type'].capitalize()}: {pkg.get_type_label()}"
+        elif role == Qt.AccessibleTextRole and column == PackageColumn.TYPE:
+            return pkg.get_type_label()
         elif role == Qt.CheckStateRole and column == PackageColumn.UPDATES and self._show_update_checks:
             if model.installed and model.update and not model.is_update_ignored():
                 return Qt.Checked if pkg.update_checked else Qt.Unchecked
