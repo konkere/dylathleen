@@ -28,6 +28,7 @@ from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.manage import new_manage_panel
 from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.qt import qt_utils
 from dylathleen.view.qt.apps_table import PackagesTable
 from dylathleen.view.qt.package_table_delegate import UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel
@@ -194,6 +195,108 @@ class PackageListTest(TestCase):
                     QTest.qWait(10)
                 self.assertEqual(geometry, window.geometry())
                 self.assertEqual(index, table.currentIndex())
+
+    def test_view_mode_preserves_filter_page_focus_and_package_actions(self):
+        window = self.window
+        self.qt.setActiveWindow(window)
+        window.resize(760, 550)
+        window.display_limit = 1
+        apps = [FlatpakApplication(id=f'org.example.{name}', name=name, installed=True, update=True, version='1')
+                for name in ('Editor', 'Viewer')]
+        local = AppImage(name='Local image', installed=True, install_id='local')
+        self.refresh_installed([*apps, local])
+        selected_type = self.select_type('flatpak')
+        table = window.table_apps
+        window.next_page.click()
+        active = table.model().index(0, PackageColumn.NAME)
+        table.setCurrentIndex(active)
+        self.update_toggle().click()
+        self.assertFalse(window.pkgs[0].update_checked)
+        types = window.type_navigator
+        types.setFocus()
+        normal, compact = window.view_button.menu().actions()
+        geometry = window.geometry()
+        nav_width = window.navigator.width()
+        compact.trigger()
+        self.qt.processEvents()
+
+        self.assertTrue(compact.isChecked())
+        self.assertEqual(52, window.navigator.width())
+        self.assertEqual(geometry, window.geometry())
+        self.assertEqual(1, window.page_index)
+        self.assertIs(apps[1], window.pkgs[0].model)
+        self.assertEqual(active, table.currentIndex())
+        self.assertFalse(window.pkgs[0].update_checked)
+        self.assertIs(selected_type, types.currentItem())
+        self.assertEqual('Flatpak', selected_type.data(Qt.AccessibleTextRole))
+        self.assertTrue(types.hasFocus())
+        self.assertEqual('', window.installed_button.text())
+        self.assertEqual('Installed', window.installed_button.accessibleName())
+        normal.trigger()
+        self.assertEqual(nav_width, window.navigator.width())
+        self.assertEqual('Installed', window.installed_button.text())
+
+        new = SnapApplication(id='editor', name='Editor online', app=True)
+        self.search_catalogue('editor', installed=[apps[0]], new=[new])
+        window.next_page.click()
+        active = table.model().index(0, PackageColumn.NAME)
+        table.setCurrentIndex(active)
+        compact.trigger()
+        self.qt.processEvents()
+        self.assertTrue(window.search_performed)
+        self.assertEqual('editor', window.search_bar.text())
+        self.assertEqual(1, window.page_index)
+        self.assertIs(new, window.pkgs[0].model)
+        self.assertEqual(active, table.currentIndex())
+        self.assertTrue(window.installed_button.isEnabled())
+        window.installed_button.click()
+        self.wait_for_action()
+        self.assertTrue(window.installed_button.isChecked())
+        self.assertEqual(52, window.navigator.width())
+
+    def test_preview_remembers_explicit_view_mode_and_geometry_in_its_profile(self):
+        first = self.window
+        with TemporaryDirectory() as directory, patch.object(
+            qt_utils, 'get_profile', return_value=SimpleNamespace(preview=True, config_dir=Path(directory))
+        ):
+            _, compact = first.view_button.menu().actions()
+            compact.trigger()
+            first.resize(740, 480)
+            first.close()
+            saved = qt_utils.preview_window_settings()
+            self.assertEqual('compact', saved.value(first.VIEW_MODE_KEY))
+            self.assertIsNotNone(saved.value(first.objectName()))
+            second = type(first)(first.i18n, first.icon_cache, first.manager, first.config, first.context,
+                                 first.http_client, first.logger, first.icon_app)
+            with patch.object(second.thread_warnings, 'start'):
+                second.show()
+            try:
+                normal, compact = second.view_button.menu().actions()
+                self.assertTrue(compact.isChecked())
+                self.assertEqual(52, second.navigator.width())
+                self.assertEqual(QSize(740, 480), second.size())
+                normal.trigger()
+                self.assertEqual('normal', saved.value(first.VIEW_MODE_KEY))
+            finally:
+                second.close()
+
+    def test_work_area_changes_fit_the_frame_without_switching_views(self):
+        window = self.window
+        window.view_button.menu().actions()[1].trigger()
+        window.resize(1020, 660)
+        window.move(1350, 80)
+        other = Mock()
+        area = QRect(1280, 25, 800, 570)
+        other.availableGeometry.return_value = area
+        window._on_screen_changed(other)
+        self.assertTrue(area.contains(window.frameGeometry()))
+        self.assertEqual(52, window.navigator.width())
+        other.availableGeometryChanged.connect.assert_called_once_with(window._on_work_area_changed)
+
+        reduced = area.adjusted(0, 0, -80, -70)
+        window._on_work_area_changed(reduced)
+        self.assertTrue(reduced.contains(window.frameGeometry()))
+        self.assertTrue(window.view_button.menu().actions()[1].isChecked())
 
     def test_updates_and_actions_fit_when_long_unfiltered_rows_enter_the_table(self):
         window = self.window

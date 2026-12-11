@@ -20,19 +20,22 @@ def centralize(widget: QWidget, align_top_left: bool = True):
         widget.move(widget_frame.topLeft())
 
 
-def restore_preview_geometry(widget: QWidget) -> bool:
+def preview_window_settings() -> Optional[QSettings]:
     profile = get_profile()
-    if not profile.preview:
-        return False
-    settings = QSettings(str(profile.config_dir / 'windows.ini'), QSettings.IniFormat)
-    geometry = settings.value(widget.objectName(), type=QByteArray)
+    if profile.preview:
+        return QSettings(str(profile.config_dir / 'windows.ini'), QSettings.IniFormat)
+    return None
+
+
+def restore_preview_geometry(widget: QWidget) -> bool:
+    settings = preview_window_settings()
+    geometry = settings.value(widget.objectName(), type=QByteArray) if settings is not None else None
     return bool(geometry and widget.restoreGeometry(geometry))
 
 
 def save_preview_geometry(widget: QWidget) -> None:
-    profile = get_profile()
-    if profile.preview:
-        settings = QSettings(str(profile.config_dir / 'windows.ini'), QSettings.IniFormat)
+    settings = preview_window_settings()
+    if settings is not None:
         settings.setValue(widget.objectName(), widget.saveGeometry())
         settings.sync()
 

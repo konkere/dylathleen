@@ -37,6 +37,13 @@ QWidget#navigator QPushButton#bt_installed:checked {
 QWidget#navigator QPushButton#settings { qproperty-icon: url("$icons/settings.svg"); }
 QWidget#navigator QPushButton#application_menu { qproperty-icon: url("$icons/more.svg"); }
 QWidget#navigator QPushButton::menu-indicator { image: url("$icons/chevron.svg"); subcontrol-position: right center; right: 9px; }
+QWidget#navigator QPushButton[compact="true"] { text-align: center; padding: 0; }
+QWidget#navigator QPushButton#application_menu[compact="true"]::menu-indicator { image: none; width: 0; }
+QWidget#workspace QPushButton#view_mode { padding-right: 22px; }
+QWidget#workspace QPushButton#view_mode::menu-indicator {
+    image: url("$icons/chevron.svg"); subcontrol-position: right center; right: 7px;
+    width: 12px; height: 12px;
+}
 
 QListWidget#type_navigator {
     background: $soft; color: $text; border: 0; font-size: 12px;
@@ -45,6 +52,7 @@ QListWidget#type_navigator {
 QListWidget#type_navigator::item {
     min-height: 28px; margin: 1px 0; padding: 0 8px; border: 1px solid transparent; border-radius: 5px;
 }
+QListWidget#type_navigator[compact="true"]::item { padding: 0; }
 QListWidget#type_navigator::item:hover:!selected { background: $hover; }
 QListWidget#type_navigator::item:selected { background: $selected; color: $text; }
 QListWidget#type_navigator::item:selected:focus { border-color: $accent; }
@@ -158,10 +166,10 @@ PackagesTable QScrollBar::handle:horizontal { min-width: 24px; }
 PackagesTable QScrollBar::add-line, PackagesTable QScrollBar::sub-line { width: 0; height: 0; }
 PackagesTable QScrollBar::add-page, PackagesTable QScrollBar::sub-page { background: transparent; }
 
-QWidget#navigator QMenu {
+QWidget#navigator QMenu, QMenu#view_mode_menu {
     background: $surface; color: $text; border: 1px solid $line; padding: 4px;
 }
-QWidget#navigator QMenu::item { padding: 5px 25px 5px 20px; }
-QWidget#navigator QMenu::item:selected { background: $selected; color: $text; }
-QWidget#navigator QMenu::item:disabled { color: $disabled; }
+QWidget#navigator QMenu::item, QMenu#view_mode_menu::item { padding: 5px 25px 5px 20px; }
+QWidget#navigator QMenu::item:selected, QMenu#view_mode_menu::item:selected { background: $selected; color: $text; }
+QWidget#navigator QMenu::item:disabled, QMenu#view_mode_menu::item:disabled { color: $disabled; }
 QWidget#navigator QMenu::right-arrow { image: url("$icons/chevron-right.svg"); width: 11px; height: 11px; }

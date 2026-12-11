@@ -1,6 +1,6 @@
 from PyQt5.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt
 from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QListWidget, QListWidgetItem, QSizePolicy
+from PyQt5.QtWidgets import QListWidget, QListWidgetItem, QSizePolicy, QStyledItemDelegate, QStyleOptionViewItem
 
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES
 from dylathleen.view.util import resource
@@ -20,6 +20,16 @@ def package_type_icon(package_type: str, fallback_path: str) -> QIcon:
     return QIcon(resource.get_path(f'img/lucide/{glyph}.svg') if glyph else fallback_path)
 
 
+class PackageTypeDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if self.parent().property('compact'):
+            option.text = ''
+            option.features &= ~QStyleOptionViewItem.HasDisplay
+            option.decorationPosition = QStyleOptionViewItem.Top
+            option.decorationAlignment = Qt.AlignCenter
+
+
 class PackageTypeList(QListWidget):
     def __init__(self, all_label: str, accessible_name: str):
         super().__init__()
@@ -28,10 +38,18 @@ class PackageTypeList(QListWidget):
         self.setCursor(Qt.PointingHandCursor)
         self.setIconSize(QSize(16, 16))
         self.setUniformItemSizes(True)
+        self.setItemDelegate(PackageTypeDelegate(self))
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._all_label = all_label
         self._available_types = None
+
+    def set_compact(self, compact: bool):
+        self.setProperty('compact', compact)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.doItemsLayout()
+        self.updateGeometry()
 
     def sizeHint(self):
         return QSize(self.sizeHintForColumn(0), max(0, self.sizeHintForRow(0)) * self.count())

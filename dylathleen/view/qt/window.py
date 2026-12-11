@@ -6,11 +6,11 @@ from itertools import chain
 from pathlib import Path
 from typing import List, Type, Set, Tuple, Optional
 
-from PyQt5.QtCore import Qt, pyqtSignal, QRect, QSize
+from PyQt5.QtCore import Qt, pyqtSignal, QEvent, QRect, QSize, QTimer
 from PyQt5.QtGui import QIcon, QCursor, QCloseEvent, QShowEvent
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QAction, \
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QAction, QActionGroup, \
     QLabel, QPlainTextEdit, QPushButton, QApplication, QSizePolicy, \
-    QMenu, QHBoxLayout, QToolButton, QSpacerItem
+    QMenu, QHBoxLayout, QToolButton
 
 from dylathleen.api import user
 from dylathleen.api.abstract.cache import MemoryCache
@@ -99,7 +99,9 @@ GROUP_LOWER_BTS = 5
 
 class ManageWindow(QWidget):
     NAVIGATOR_WIDTH = 200
+    COMPACT_NAVIGATOR_WIDTH = 52
     PREFERRED_SIZE = QSize(1120, 650)
+    VIEW_MODE_KEY = 'manage_window_view'
 
     signal_user_res = pyqtSignal(bool)
     signal_stop_notifying = pyqtSignal()
@@ -111,6 +113,10 @@ class ManageWindow(QWidget):
         self.setWindowTitle(get_profile().title)
         self._geometry_pending = True
         self._launch_position = QCursor.pos()
+        self._screen = None
+        self._work_area: Optional[QRect] = None
+        window_settings = qt_utils.preview_window_settings()
+        self._compact_view = window_settings is not None and window_settings.value(self.VIEW_MODE_KEY) == 'compact'
         self.comp_manager = QtComponentsManager()
         self.i18n = i18n
         self.logger = logger
@@ -140,7 +146,6 @@ class ManageWindow(QWidget):
         navigation = QVBoxLayout(self.navigator)
         navigation.setContentsMargins(10, 14, 11, 10)
         navigation.setSpacing(5)
-        navigation.addItem(QSpacerItem(self.NAVIGATOR_WIDTH - 21, 0, QSizePolicy.Minimum, QSizePolicy.Fixed))
         layout.addWidget(self.navigator)
 
         self.workspace = QWidget()
@@ -157,6 +162,7 @@ class ManageWindow(QWidget):
 
         self.installed_button = QPushButton(i18n['manage_window.bt.installed.text'].capitalize())
         self.installed_button.setObjectName('bt_installed')
+        self.installed_button.setAccessibleName(self.installed_button.text())
         self.installed_button.setCursor(Qt.PointingHandCursor)
         self.installed_button.setToolTip(i18n['manage_window.bt.installed.tooltip'])
         self.installed_button.clicked.connect(self._begin_loading_installed)
@@ -190,6 +196,21 @@ class ManageWindow(QWidget):
         self.search_bar.setMaximumWidth(360)
         heading_row.addWidget(self.search_bar, 2)
         self.comp_manager.register_component(SEARCH_BAR, self.search_bar)
+
+        self.view_button = QPushButton(i18n['manage_window.view'])
+        self.view_button.setObjectName('view_mode')
+        self.view_button.setCursor(Qt.PointingHandCursor)
+        view_menu = QMenu(self.view_button)
+        view_menu.setObjectName('view_mode_menu')
+        self.view_button.setMenu(view_menu)
+        view_modes = QActionGroup(view_menu)
+        for label, compact in (('normal', False), ('compact', True)):
+            action = view_menu.addAction(i18n[f'manage_window.view.{label}'])
+            action.setCheckable(True)
+            action.setChecked(compact == self._compact_view)
+            view_modes.addAction(action)
+            action.triggered.connect(lambda _checked, compact=compact: self._change_view(compact))
+        heading_row.addWidget(self.view_button)
 
         controls = QWidget()
         controls.setObjectName('workspace_controls')
@@ -399,6 +420,7 @@ class ManageWindow(QWidget):
 
         settings = QPushButton(i18n['settings'].capitalize())
         settings.setObjectName('settings')
+        settings.setAccessibleName(settings.text())
         settings.setCursor(Qt.PointingHandCursor)
         settings.setToolTip(i18n['manage_window.bt_settings.tooltip'])
         settings.clicked.connect(self.show_settings)
@@ -407,6 +429,8 @@ class ManageWindow(QWidget):
 
         application_button = QPushButton(i18n['manage_window.application_menu'])
         application_button.setObjectName('application_menu')
+        application_button.setAccessibleName(application_button.text())
+        application_button.setToolTip(application_button.text())
         application_button.setCursor(Qt.PointingHandCursor)
         application_menu = QMenu(application_button)
         application_button.setMenu(application_menu)
@@ -468,17 +492,51 @@ class ManageWindow(QWidget):
         self.thread_load_installed = NotifyInstalledLoaded()
         self.thread_load_installed.signal_loaded.connect(self._finish_loading_installed)
         self._register_groups()
+        self._navigator_buttons = (self.installed_button, settings, application_button)
+        self._navigator_headings = (overview, formats_heading)
         focus_order = (
             self.installed_button, self.type_navigator, settings, application_button,
-            self.search_bar.inp_search, self.search_bar.search_button, self.input_name.inp_search,
+            self.search_bar.inp_search, self.search_bar.search_button, self.view_button, self.input_name.inp_search,
             self.input_name.search_button, self.check_updates, self.check_installed, self.check_apps,
             self.check_verified, bt_ref, self.bt_upgrade, self.table_apps,
         )
         for before, after in zip(focus_order, focus_order[1:]):
             QWidget.setTabOrder(before, after)
         apply_workspace_style(self, config['ui']['theme'])
-        self._work_area: Optional[QRect] = None
+        self._apply_view()
         self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
+
+    def _change_view(self, compact: bool):
+        if compact == self._compact_view:
+            return
+        self._compact_view = compact
+        self._apply_view()
+        settings = qt_utils.preview_window_settings()
+        if settings is not None:
+            settings.setValue(self.VIEW_MODE_KEY, 'compact' if compact else 'normal')
+            settings.sync()
+
+    def _apply_view(self):
+        compact = self._compact_view
+        layout = self.navigator.layout()
+        margins = (6, 14, 7, 10) if compact else (10, 14, 11, 10)
+        layout.setContentsMargins(*margins)
+        for heading in self._navigator_headings:
+            heading.setVisible(not compact)
+        for button in self._navigator_buttons:
+            button.setProperty('compact', compact)
+            button.setText('' if compact else button.accessibleName())
+            button.style().unpolish(button)
+            button.style().polish(button)
+        self.type_navigator.set_compact(compact)
+        width = self.COMPACT_NAVIGATOR_WIDTH
+        if not compact:
+            labels = self._navigator_buttons + self._navigator_headings
+            width = max(self.NAVIGATOR_WIDTH,
+                        max(widget.sizeHint().width() for widget in labels) + margins[0] + margins[2])
+        self.navigator.setFixedWidth(width)
+        self.layout().activate()
+        self._fit_to_work_area()
 
     def _register_groups(self):
         common_filters = (CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, TYPE_NAVIGATOR, INP_NAME)
@@ -659,6 +717,7 @@ class ManageWindow(QWidget):
             self.setWindowState(state)
         if handle is not None:
             handle.screenChanged.connect(self._on_screen_changed)
+        self._on_screen_changed(screen)
 
     def verify_warnings(self):
         self.thread_warnings.start()
@@ -727,21 +786,42 @@ class ManageWindow(QWidget):
             self.table_apps.update_package(pkg)
 
     def _fit_to_work_area(self):
-        if self.isMaximized() or self.isFullScreen():
+        area = self._work_area
+        if area is None or area.isEmpty() or self.isMaximized() or self.isFullScreen() or self.isMinimized():
             return
 
-        area = self._work_area
         chrome = self.frameGeometry().size() - self.size()
-        self.resize(self.size().boundedTo(area.size() - chrome))
+        size = self.size().boundedTo(area.size() - chrome)
+        if size != self.size():
+            self.resize(size)
         frame = self.frameGeometry()
         x = max(area.left(), min(frame.left(), area.right() - frame.width() + 1))
         y = max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1))
-        self.move(x, y)
+        if (x, y) != (frame.x(), frame.y()):
+            self.move(x, y)
 
     def _on_screen_changed(self, screen):
-        if screen is not None:
-            self._work_area = screen.availableGeometry()
-            self._fit_to_work_area()
+        if screen is None:
+            return
+        if screen != self._screen:
+            if self._screen is not None:
+                try:
+                    self._screen.availableGeometryChanged.disconnect(self._on_work_area_changed)
+                except RuntimeError:
+                    # The prior screen can be destroyed when a display is disconnected.
+                    pass
+            self._screen = screen
+            screen.availableGeometryChanged.connect(self._on_work_area_changed)
+        self._on_work_area_changed(screen.availableGeometry())
+
+    def _on_work_area_changed(self, area: QRect):
+        self._work_area = area
+        self._fit_to_work_area()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            QTimer.singleShot(0, self._fit_to_work_area)
 
     def _handle_console(self, checked: bool):
         if checked:
