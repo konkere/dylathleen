@@ -777,9 +777,9 @@ class PackagesTable(QTableView):
             editors = (editor for row in range(self._table_model.rowCount())
                        if (editor := self.indexWidget(self._table_model.index(row, column))) is not None)
             if column in self.TEXT_COLUMNS:
-                # The description can yield space, but embedded runtime controls must still fit.
-                floor = header.minimumSectionSize() if column == PackageColumn.DESCRIPTION else heading
-                minimums[column] = max(floor, max((editor.minimumSizeHint().width() for editor in editors), default=0))
+                # Text headings can elide in a narrow viewport while embedded runtime controls keep their space.
+                editor_width = max((editor.minimumSizeHint().width() for editor in editors), default=0)
+                minimums[column] = max(header.minimumSectionSize(), editor_width)
                 preferred[column] = max(heading, self.sizeHintForColumn(column))
             else:
                 # Qt's content measurements may sample rows on very large pages.
