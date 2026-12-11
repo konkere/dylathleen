@@ -170,6 +170,10 @@ class PackagesTable(QTableWidget):
         if self._active_key is not None and not any(pkg.key == self._active_key for pkg in packages):
             self._active_key = None
 
+    def replace_active_package_key(self, old_key: PackageKey, new_key: PackageKey):
+        if self._active_key == old_key:
+            self._active_key = new_key
+
     def has_any_settings(self, pkg: PackageView):
         return pkg.model.has_history() or \
             pkg.model.can_be_updated() or \

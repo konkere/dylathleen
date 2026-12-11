@@ -1,5 +1,4 @@
 import logging
-import operator
 import os.path
 import shutil
 import time
@@ -7,7 +6,7 @@ from itertools import chain
 from pathlib import Path
 from typing import List, Type, Set, Tuple, Optional
 
-from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect, QSignalBlocker
+from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect
 from PyQt5.QtGui import QIcon, QWindowStateChangeEvent, QCursor, QCloseEvent, QShowEvent
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QHeaderView, QToolBar, \
     QLabel, QPlainTextEdit, QPushButton, QComboBox, QApplication, QListView, QSizePolicy, \
@@ -36,8 +35,9 @@ from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
 from dylathleen.view.qt.package_actions import package_cancel_label
-from dylathleen.view.qt.package_list import (PackageFilters, PackageSelection, merge_installed_packages,
-                                             paginate_packages, select_packages, summarize_packages)
+from dylathleen.view.qt.package_list import (PackageFilters, PackageSelection, apply_installed_changes,
+                                             apply_search_changes, merge_installed_packages, paginate_packages,
+                                             select_packages, summarize_packages)
 from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.root import RootDialog
@@ -49,7 +49,7 @@ from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPac
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
     IgnorePackageUpdates, SaveTheme, StartAsyncAction
-from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus, package_view_key
+from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus
 from dylathleen.view.util import util, resource
 from dylathleen.view.util.translation import I18n
 
@@ -438,7 +438,7 @@ class ManageWindow(QWidget):
         self.filter_updates = False
         self.filter_installed = False
         self._maximized = False
-        self._post_upgrade_failed = None
+        self._post_transaction_failed = None
         self.recent_uninstall = False
 
         self.dialog_about = None
@@ -753,9 +753,9 @@ class ManageWindow(QWidget):
         self._update_installed_button()
         self._reorganize()
 
-        if self._post_upgrade_failed is not None:
-            failed = self._post_upgrade_failed
-            self._post_upgrade_failed = None
+        if self._post_transaction_failed is not None:
+            failed = self._post_transaction_failed
+            self._post_transaction_failed = None
             self._show_console_checkbox_if_output()
             if failed:
                 self._show_console_errors()
@@ -788,77 +788,12 @@ class ManageWindow(QWidget):
 
     def _finish_uninstall(self, res: dict):
         self._finish_action(action_id=ACTION_UNINSTALL)
+        pkg = res['pkg']
+        self._write_operation_logs('uninstall', pkg)
+        if res['success'] and self._can_notify_user():
+            util.notify_user('{} ({}) {}'.format(pkg.model.name, pkg.model.get_type(), self.i18n['uninstalled']))
 
-        self._write_operation_logs('uninstall', res['pkg'])
-
-        if res['success']:
-            src_pkg = res['pkg']
-            if self._can_notify_user():
-                util.notify_user('{} ({}) {}'.format(src_pkg.model.name, src_pkg.model.get_type(), self.i18n['uninstalled']))
-
-            if self._refresh_runtime_usage(src_pkg):
-                notify_tray()
-                return
-
-            if res['removed']:
-                self._excluded_updates.difference_update(map(package_view_key, res['removed']))
-                screen_width = get_current_screen_geometry(self).width()
-                for list_idx, pkg_list in enumerate((self.pkgs_available, self.pkgs, self.pkgs_installed)):
-                    if pkg_list:
-                        removed_idxs = []
-                        for pkgv_idx, pkgv in enumerate(pkg_list):
-                            if len(removed_idxs) == len(res['removed']):
-                                break
-
-                            for model in res['removed']:
-                                if pkgv.model == model:
-                                    if list_idx == 0:  # updates the model
-                                        pkgv.update_model(model)
-
-                                    if not self.search_performed or list_idx == 2:  # always from the installed packages
-                                        removed_idxs.append(pkgv_idx)
-
-                                    if self.search_performed and list_idx == 1:  # only for displayed
-                                        self.table_apps.update_package(pkgv,
-                                                                       screen_width=screen_width,
-                                                                       change_update_col=True)
-
-                                    break  # as the model has been found, stops the loop
-
-                        if removed_idxs:
-                            # updating the list
-                            removed_idxs.sort()
-                            for decrement, pkg_idx in enumerate(removed_idxs):
-                                del pkg_list[pkg_idx - decrement]
-
-                            if list_idx == 1:  # updates the rows if the current list represents the displayed packages:
-                                with QSignalBlocker(self.table_apps):
-                                    for decrement, idx in enumerate(removed_idxs):
-                                        self.table_apps.removeRow(idx - decrement)
-
-                                self._update_table_indexes()
-
-                        self.update_bt_upgrade()
-
-            self.update_custom_actions()
-            self._show_console_checkbox_if_output()
-            self._update_installed_filter()
-            self.begin_apply_filters(keep_page=True)
-            self.table_apps.change_headers_policy(policy=QHeaderView.Stretch, maximized=self._maximized)
-            self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
-            self._resize(accept_lower_width=True)
-            notify_tray()
-        else:
-            self.update_custom_actions()
-            self._show_console_errors()
-
-            if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
-                util.notify_user('{}: {}'.format(res['pkg'].model.name, self.i18n['notification.uninstall.failed']))
-
-    def _update_table_indexes(self):
-        if self.pkgs:
-            for new_idx, pkgv in enumerate(self.pkgs):  # updating the package indexes
-                pkgv.table_index = new_idx
+        self._finish_installation_change(pkg, res, installing=False)
 
     def begin_launch_package(self, pkg: PackageView):
         self._begin_action(action_label=self.i18n['manage_window.status.running_app'].format(pkg.model.name),
@@ -1127,7 +1062,7 @@ class ManageWindow(QWidget):
 
         if res['types']:
             self.comp_manager.remove_saved_state(ACTION_UPGRADE)
-            self._post_upgrade_failed = not res['success']
+            self._post_transaction_failed = not res['success']
             self.begin_refresh_packages(pkg_types=res['types'], after_transaction=True)
             notify_tray()
         else:
@@ -1405,95 +1340,60 @@ class ManageWindow(QWidget):
             log_msg = '\n* ' + self.i18n['console.operation_log'].format(path=f'"{log_file}"')
             self.textarea_details.appendPlainText(log_msg)
 
-    def _refresh_runtime_usage(self, pkg):
+    def _finish_installation_change(self, pkg: PackageView, res: dict, *, installing: bool):
+        installed, removed = res.get('installed') or [], res.get('removed') or []
+        success = res['success']
+        self.update_custom_actions()
+
+        if not success:
+            self._show_console_errors()
+            if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
+                action = 'install' if installing else 'uninstall'
+                util.notify_user('{}: {}'.format(pkg.model.name, self.i18n[f'notification.{action}.failed']))
+
+        if not (success or installed or removed):
+            return
+
+        self.stop_notifying_package_states()
+        self.pkgs_installed = apply_installed_changes(self.pkgs_installed, installed, removed, self.i18n,
+                                                      self._excluded_updates)
+        if self.search_performed:
+            old_key = pkg.key
+            self.pkgs_available = apply_search_changes(self.pkgs_available, pkg if success else None,
+                                                       installed, removed)
+            self.table_apps.replace_active_package_key(old_key, pkg.key)
+        else:
+            self.pkgs_available = self.pkgs_installed
+
+        if not installing or not success:
+            notify_tray()
+
         if pkg.model.get_type() == 'flatpak':
             if self.search_performed:
                 self.installed_loaded = False
             else:
-                self.update_custom_actions()
+                self._post_transaction_failed = not success
                 self.begin_refresh_packages(pkg_types={type(pkg.model)})
-                return True
-        return False
+                return
+
+        if not installing and success:
+            self._show_console_checkbox_if_output()
+        self._update_installed_filter(installed_available=any(row.model.installed for row in self.pkgs_available),
+                                      hide=not self.search_performed)
+        self.begin_apply_filters(keep_page=True)
+        self.table_apps.change_headers_policy(policy=QHeaderView.Stretch, maximized=self._maximized)
+        self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
+        self._resize(accept_lower_width=not installing)
 
     def _finish_install(self, res: dict):
         self._finish_action(action_id=ACTION_INSTALL)
-        self._write_operation_logs('install', res['pkg'])
+        pkg = res['pkg']
+        self._write_operation_logs('install', pkg)
+        if res['success'] and self._can_notify_user():
+            model = res['installed'][0] if res['installed'] else pkg.model
+            util.notify_user('{} ({}) {}'.format(model.name, model.get_type(), self.i18n['installed']))
 
-        if res['success']:
-            if res['installed']:
-                res['pkg'].update_model(res['installed'][0])
-            if self._can_notify_user():
-                util.notify_user(msg='{} ({}) {}'.format(res['pkg'].model.name, res['pkg'].model.get_type(), self.i18n['installed']))
-
-            if self._refresh_runtime_usage(res['pkg']):
-                return
-
-            models_updated = []
-
-            for key in ('installed', 'removed'):
-                if res.get(key):
-                    models_updated.extend(res[key])
-
-            if models_updated:
-                installed_available_idxs = []
-                for idx, available in enumerate(self.pkgs_available):
-                    for pidx, model in enumerate(models_updated):
-                        if available.model == model:
-                            available.update_model(model)
-                            if model.installed:
-                                installed_available_idxs.append((idx, pidx, available))
-
-                # re-indexing all installed so they always will be be displayed when no filters are applied
-                if installed_available_idxs:
-                    # removing from available
-                    installed_available_idxs.sort(key=operator.itemgetter(0))
-                    for decrement, data in enumerate(installed_available_idxs):
-                        del self.pkgs_available[data[0] - decrement]
-
-                    # re-inserting into the available
-                    installed_available_idxs.sort(key=operator.itemgetter(1))
-                    for new_idx, data in enumerate(installed_available_idxs):
-                        self.pkgs_available.insert(new_idx, data[2])
-
-                # updating the respective table rows:
-                screen_width = get_current_screen_geometry(self).width()
-                for displayed in self.pkgs:
-                    for model in models_updated:
-                        if displayed.model == model:
-                            self.table_apps.update_package(displayed, screen_width=screen_width, change_update_col=True)
-
-                self.update_bt_upgrade()
-
-            # updating installed packages
-            self._excluded_updates.difference_update(map(package_view_key, res['removed'] or ()))
-            if res['removed'] and self.pkgs_installed:
-                to_remove = []
-                for idx, installed in enumerate(self.pkgs_installed):
-                    for removed in res['removed']:
-                        if installed.model == removed:
-                            to_remove.append(idx)
-
-                if to_remove:
-                    to_remove.sort()
-
-                    for decrement, idx in enumerate(to_remove):
-                        del self.pkgs_installed[idx - decrement]
-
-            if res['installed']:
-                for idx, model in enumerate(res['installed']):
-                    self.pkgs_installed.insert(idx, PackageView(model, self.i18n, self._excluded_updates))
-
-            self.update_custom_actions()
-            self._update_installed_filter(installed_available=True, keep_state=True)
-            self.begin_apply_filters(keep_page=True)
-            self.table_apps.change_headers_policy(policy=QHeaderView.Stretch, maximized=self._maximized)
-            self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
-            self._resize(accept_lower_width=False)
-        else:
-            self.update_custom_actions()
-            self._show_console_errors()
-            if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
-                util.notify_user('{}: {}'.format(res['pkg'].model.name, self.i18n['notification.install.failed']))
+        self._finish_installation_change(pkg, res, installing=True)
 
     def begin_execute_custom_action(self, pkg: Optional[PackageView], action: CustomSoftwareAction):
         if pkg is None and action.requires_confirmation and \
@@ -1538,26 +1438,28 @@ class ManageWindow(QWidget):
         self._finish_action()
         self._append_queue_summary(res.get('queue'))
 
-        if res['success']:
-            if res['action'].refresh:
-                self.comp_manager.remove_saved_state(ACTION_CUSTOM_ACTION)
-                self.update_custom_actions()
-                self.begin_refresh_packages(pkg_types={res['pkg'].model.__class__} if res['pkg'] else None,
-                                            after_transaction=True)
-                if res['pkg']:
-                    notify_tray()
-            else:
-                self.comp_manager.restore_state(ACTION_CUSTOM_ACTION)
-
-            self._show_console_checkbox_if_output()
+        queue = res.get('queue')
+        attempted = queue and (queue.succeeded or queue.failed or queue.cancelled or queue.unknown)
+        refreshing = res['action'].refresh and (res['success'] or attempted)
+        if refreshing:
+            self.comp_manager.remove_saved_state(ACTION_CUSTOM_ACTION)
+            self._post_transaction_failed = not res['success']
+            self.update_custom_actions()
+            self.begin_refresh_packages(pkg_types={type(res['pkg'].model)} if res['pkg'] else None,
+                                        after_transaction=True)
+            if res['pkg'] or attempted:
+                notify_tray()
         else:
             self.comp_manager.restore_state(ACTION_CUSTOM_ACTION)
-            self._show_console_errors()
+            if res['success']:
+                self._show_console_checkbox_if_output()
+            else:
+                self._show_console_errors()
 
-            if res['error']:
-                dialog.show_message(title=self.i18n['warning' if res['error_type'] == MessageType.WARNING else 'error'].capitalize(),
-                                    body=self.i18n[res['error']],
-                                    type_=res['error_type'])
+        if not res['success'] and res['error']:
+            dialog.show_message(title=self.i18n['warning' if res['error_type'] == MessageType.WARNING else 'error'].capitalize(),
+                                body=self.i18n[res['error']],
+                                type_=res['error_type'])
 
     def _show_console_checkbox_if_output(self):
         if self.textarea_details.toPlainText():
@@ -1618,12 +1520,10 @@ class ManageWindow(QWidget):
         self._finish_action(action_id=ACTION_IGNORE_UPDATES)
 
         if res['success']:
-            for pkg_list in (self.pkgs_available, self.pkgs_installed):
-                if pkg_list:
-                    for pkg in pkg_list:
-                        if pkg == res['pkg']:
-                            pkg.update_model(res['pkg'].model)
-                            break
+            source = res['pkg']
+            for row in chain(self.pkgs_available, self.pkgs_installed):
+                if row.key == source.key:
+                    row.update_model(source.model)
 
             dialog.show_message(title=self.i18n['success'].capitalize(),
                                 body=self.i18n['action.{}.success'.format(res['action'])].format(bold(res['pkg'].model.name)),

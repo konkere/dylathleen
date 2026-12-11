@@ -303,13 +303,10 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             pkg.version = pkg.latest_version
 
     def _update_post_transaction_status(self, res: TransactionResult):
-        if res.success:
-            if res.installed:
-                for p in res.installed:
-                    self._fill_post_transaction_status(p, True)
-            if res.removed:
-                for p in res.removed:
-                    self._fill_post_transaction_status(p, False)
+        for pkg in res.removed or ():
+            self._fill_post_transaction_status(pkg, False)
+        for pkg in res.installed or ():
+            self._fill_post_transaction_status(pkg, True)
 
     def uninstall(self, pkg: SoftwarePackage, root_password: Optional[str], handler: ProcessWatcher, disk_loader: DiskCacheLoader = None) -> TransactionResult:
         man = self._get_manager_for(pkg)

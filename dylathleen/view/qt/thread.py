@@ -4,6 +4,7 @@ import sys
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from dataclasses import replace
 from datetime import datetime, timedelta
 from html import escape
@@ -542,28 +543,28 @@ class UninstallPackage(AsyncAction):
 
     def run(self):
         if self.pkg:
+            result = {'success': False, 'removed': None, 'pkg': self.pkg}
             try:
                 res = self.manager.uninstall(self.pkg.model, self.root_pwd, self, None)
-
-                if res.success and res.removed:
-                    for p in res.removed:
+                result.update(success=res.success, removed=res.removed)
+                for p in res.removed or ():
+                    try:
                         if p.icon_url:
                             self.icon_cache.delete(p.icon_url)
-
                         self.manager.clean_cache_for(p)
-
-                self.notify_finished({'success': res.success, 'removed': res.removed, 'pkg': self.pkg})
+                    except Exception:
+                        self.manager.logger.exception('Could not clear the cache for %s', p.name)
             except UpgradeCancelled:
-                self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg, 'cancelled': True})
+                result['cancelled'] = True
             except OperationOutcomeUnknown:
                 self.print(self.i18n['operation.outcome_unknown'])
-                self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg, 'unknown': True})
+                result['unknown'] = True
             except Exception:
-                traceback.print_exc()
-                self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg})
+                self.manager.logger.exception('Package removal failed')
             finally:
                 self.pkg = None
                 self.root_pwd = None
+                self.notify_finished(result)
 
 
 class DowngradePackage(AsyncAction):
@@ -668,32 +669,38 @@ class InstallPackage(AsyncAction):
             res = {'success': False, 'installed': None, 'removed': None, 'pkg': self.pkg}
 
             try:
-                transaction_res = self.manager.install(self.pkg.model, self.root_pwd, None, self)
+                # Backends can stage changes on the model before committing the installation.
+                transaction_res = self.manager.install(copy(self.pkg.model), self.root_pwd, None, self)
                 res['success'] = transaction_res.success
                 res['installed'] = transaction_res.installed
                 res['removed'] = transaction_res.removed
 
                 if transaction_res.success and transaction_res.installed:
                     primary = transaction_res.installed[0]
-                    if primary.supports_disk_cache():
-                        icon_data = self.icon_cache.get(primary.icon_url)
-                        self.manager.cache_to_disk(pkg=primary,
-                                                   icon_bytes=icon_data.get('bytes') if icon_data else None,
-                                                   only_icon=False)
+                    try:
+                        if primary.supports_disk_cache():
+                            icon_data = self.icon_cache.get(primary.icon_url)
+                            self.manager.cache_to_disk(pkg=primary,
+                                                       icon_bytes=icon_data.get('bytes') if icon_data else None,
+                                                       only_icon=False)
+                    except Exception:
+                        self.manager.logger.exception('Could not cache %s', primary.name)
             except UpgradeCancelled:
                 res['cancelled'] = True
             except OperationOutcomeUnknown:
                 res['unknown'] = True
                 self.print(self.i18n['operation.outcome_unknown'])
             except (requests.exceptions.ConnectionError, NoInternetException):
-                res['success'] = False
                 self.print(self.i18n['internet.required'])
+            except Exception:
+                self.manager.logger.exception('Package installation failed')
+                self.print(self.i18n['operation.unexpected_error'])
             finally:
                 if not res['success'] and self.should_stop():
                     res['cancelled'] = True
-                self.signal_finished.emit(res)
                 self.pkg = None
                 self.root_pwd = None
+                self.notify_finished(res)
 
 
 class AnimateProgress(QThread):

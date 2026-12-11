@@ -31,8 +31,7 @@ window.previous_page.click()
 assert window.label_displayed.text() == '1–50 of 64'
 with patch.object(ConfirmationDialog, 'ask', return_value=True), patch.object(window.thread_update, 'start'):
     window.upgrade_selected()
-    assert len(window.thread_update.pkgs) == 64
-    assert sum(p.update_checked for p in window.thread_update.pkgs) == 63
+    assert window.thread_update._targets == tuple(models[:-1])
     window._finish_action()
 window.next_page.click()
 assert not window.pkgs[-1].update_checked

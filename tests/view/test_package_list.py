@@ -12,7 +12,10 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QPushButton, QTableWidget, QWidget
 
-from dylathleen.api.abstract.controller import SearchResult
+from dylathleen.api.abstract.controller import SearchResult, TransactionResult
+from dylathleen.api.abstract.model import CustomSoftwareAction
+from dylathleen.api.progress import Outcome
+from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.model import BinApplication
 from dylathleen.gems.debget import catalogue
@@ -247,6 +250,136 @@ class PackageListTest(TestCase):
             self.window.search_bar.search_button.click()
             self.wait_for_action()
             search.assert_called_once_with(words=word, disk_loader=None, limit=-1)
+
+    def test_install_moves_a_catalogue_row_to_its_confirmed_identity(self):
+        window = self.window
+        existing = AppImage(name='Zulu', installed=True, install_id='zulu')
+        source = AppImage(name='Alpha', catalogue_id='alpha')
+        self.refresh_installed([existing])
+        self.search_catalogue('appimage', new=[source])
+        window.table_apps.selectRow(0)
+
+        def install(pkg, *_):
+            pkg.install_id = 'installed-alpha'
+            pkg.installed = True
+            return TransactionResult(True, [pkg], [])
+
+        with (patch.object(window.manager, 'install', side_effect=install),
+              patch.object(window.manager, 'requires_root', return_value=False)):
+            window.install(window.pkgs[0])
+            self.wait_for_action()
+
+        self.assertIsNone(source.install_id)
+        self.assertEqual('installed-alpha', window.pkgs[0].model.install_id)
+        self.assertEqual(0, window.table_apps.currentRow())
+        self.assertEqual(['Alpha', 'Zulu'], [row.name for row in window.pkgs_installed])
+
+    def test_cancelled_install_does_not_apply_staged_model_fields(self):
+        window = self.window
+        source = AppImage(name='Alpha', catalogue_id='alpha')
+        self.search_catalogue('appimage', new=[source])
+        window.table_apps.selectRow(0)
+
+        def cancel(pkg, *_):
+            pkg.install_id = 'temporary'
+            raise UpgradeCancelled()
+
+        with (patch.object(window.manager, 'install', side_effect=cancel),
+              patch.object(window.manager, 'requires_root', return_value=False),
+              patch('dylathleen.view.qt.window.util.notify_user') as notify):
+            window.install(window.pkgs[0])
+            self.wait_for_action()
+            notify.assert_not_called()
+
+        self.assertEqual([], window.pkgs_installed)
+        self.assertIsNone(source.install_id)
+        self.assertEqual(package_view_key(source), window.pkgs[0].key)
+        self.assertEqual(0, window.table_apps.currentRow())
+
+    def test_partial_install_applies_only_confirmed_changes_across_backends(self):
+        window = self.window
+        source = AppImage(name='Requested', catalogue_id='requested')
+        dependency = AppImage(name='Additional', catalogue_id='additional')
+        scopes = [FlatpakApplication(id='org.example.Tool', name='Tool', installed=True, update=True,
+                                     installation=scope) for scope in ('user', 'system')]
+        self.refresh_installed(scopes)
+        for row in window.pkgs_installed:
+            row.update_checked = False
+        self.search_catalogue('tool', installed=scopes, new=[source, dependency])
+
+        installed_dependency = AppImage(name='Additional', installed=True, install_id='additional-install')
+        removed = copy(scopes[0])
+        removed.installed = removed.update = False
+        result = TransactionResult(False, [installed_dependency], [removed])
+        with (patch.object(window.manager, 'install', return_value=result),
+              patch.object(window.manager, 'requires_root', return_value=False),
+              patch('dylathleen.view.qt.window.notify_tray') as notify):
+            requested = next(row for row in window.pkgs if row.model is source)
+            window.install(requested)
+            self.wait_for_action()
+            notify.assert_called_once()
+
+        self.assertIs(requested.model, source)
+        self.assertFalse(requested.model.installed)
+        self.assertEqual([installed_dependency, scopes[1]], [row.model for row in window.pkgs_installed])
+        self.assertIs(removed, next(row.model for row in window.pkgs_available if row.key == package_view_key(removed)))
+        self.assertEqual({package_view_key(scopes[1])}, window._excluded_updates)
+
+    def test_uninstall_matches_stable_identity_and_clamps_the_page(self):
+        window = self.window
+        window.display_limit = 1
+        first = AppImage(name='Alpha', installed=True, install_id='first')
+        last = AppImage(name='Zulu', installed=True, install_id='last', install_dir='/old/zulu')
+        self.refresh_installed([first, last])
+        window.next_page.click()
+        window.table_apps.selectRow(0)
+
+        removed = AppImage(name='Zulu', install_id='last', install_dir='/new/zulu')
+        with (patch.object(window.manager, 'uninstall', return_value=TransactionResult(True, [], [removed])),
+              patch.object(window.manager, 'requires_root', return_value=False),
+              patch.object(window.manager, 'clean_cache_for'),
+              patch('dylathleen.view.qt.window.notify_tray')):
+            window.begin_uninstall(window.pkgs[0])
+            self.wait_for_action()
+
+        self.assertIs(window.pkgs[0].model, first)
+        self.assertEqual('1–1 of 1', window.label_displayed.text())
+        self.assertTrue(window.next_page.isHidden())
+        self.assertEqual(-1, window.table_apps.currentRow())
+
+    def test_custom_queue_refreshes_after_a_partial_cancel_but_not_after_preflight_cancel(self):
+        window = self.window
+        initial = DebGetApplication('demo', None, ('1', 'installed'), 'github', None, {})
+        current = DebGetApplication('demo', None, ('2', 'installed'), 'github', None, {})
+        self.refresh_installed([initial])
+        window.table_apps.selectRow(0)
+        action = CustomSoftwareAction('cancel', 'cancel', None, 'fixture', requires_root=False,
+                                      requires_confirmation=False, refresh=True)
+        result = SearchResult(installed=[current], new=None, total=1)
+
+        def cancel_after_change(*, watcher, **_):
+            watcher.set_operation_queue([initial])
+            watcher.finish_items([initial], Outcome.SUCCESS)
+            raise UpgradeCancelled()
+
+        with (patch.object(window.manager, 'read_installed', return_value=result) as read,
+              patch.object(window.manager, 'execute_custom_action', side_effect=UpgradeCancelled()) as execute,
+              patch('dylathleen.view.qt.window.notify_tray') as notify):
+            window.begin_execute_custom_action(None, action)
+            self.wait_for_action()
+            read.assert_not_called()
+            notify.assert_not_called()
+            self.assertIs(initial, window.pkgs[0].model)
+
+            execute.side_effect = cancel_after_change
+            window.begin_execute_custom_action(None, action)
+            self.wait_for_action()
+            read.assert_called_once()
+            self.assertTrue(read.call_args.kwargs['after_transaction'])
+            notify.assert_called_once()
+
+        self.assertIs(current, window.pkgs[0].model)
+        self.assertEqual(0, window.table_apps.currentRow())
 
     def test_repeated_inventory_filters_reset_page_and_update_the_range(self):
         window = self.window

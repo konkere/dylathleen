@@ -115,8 +115,8 @@ class UpgradeRequirements:
 
 class TransactionResult:
     """
-    The result of a given operation. Installation returns the requested package
-    first, followed by any additional packages installed with it.
+    The confirmed changes from an operation, including changes made before a partial failure.
+    Successful installation returns the requested package first.
     """
 
     def __init__(self, success: bool, installed: Optional[List[SoftwarePackage]], removed: Optional[List[SoftwarePackage]]):
