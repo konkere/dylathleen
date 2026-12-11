@@ -35,6 +35,7 @@ from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.commons import sort_packages
+from dylathleen.view.qt.package_actions import select_upgrade_targets
 from dylathleen.view.qt.package_list import PackageFilters, select_packages
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.view_model import PackageView, PackageViewStatus
@@ -185,15 +186,17 @@ class AsyncAction(QThread, ProcessWatcher):
 class UpgradeSelected(AsyncAction):
 
     def __init__(self, manager: SoftwareManager, internet_checker: InternetChecker, i18n: I18n,
-                 parent_widget: QWidget, pkgs: List[PackageView] = None):
+                 parent_widget: QWidget):
         super(UpgradeSelected, self).__init__(i18n=i18n)
         self.UPGRADE_LOGS_DIR = str(get_profile().logs_dir / 'upgrade')
         self.SUMMARY_FILE = self.UPGRADE_LOGS_DIR + '/{}_summary.txt'
-        self.pkgs = pkgs
+        self._targets = ()
         self.manager = manager
         self.internet_checker = internet_checker
         self._parent_widget = parent_widget
-        self.explicit_package = False
+
+    def prepare_packages(self, packages, explicit_package=False):
+        self._targets = select_upgrade_targets(packages, explicit_package)
 
     def _req_as_option(self, req: UpgradeRequirement, tooltip: bool = True, custom_tooltip: str = None, required_size: bool = True, display_sizes: bool = True,
                        positive_size_symbol: bool = False) -> InputOption:
@@ -252,8 +255,8 @@ class UpgradeSelected(AsyncAction):
         return get_human_size_str(-size if removing else size, positive_sign=not removing)
 
     def _gen_cannot_upgrade_form(self, reqs: List[UpgradeRequirement]) -> FormComponent:
-        reqs.sort(key=UpgradeRequirement.sort_by_priority)
-        opts = [self._req_as_option(req=r, tooltip=False, custom_tooltip=r.reason, display_sizes=False) for r in reqs]
+        opts = [self._req_as_option(req=r, tooltip=False, custom_tooltip=r.reason, display_sizes=False)
+                for r in sorted(reqs, key=UpgradeRequirement.sort_by_priority)]
         comps = [MultipleSelectComponent(label='', options=opts, default_options=set(opts))]
 
         return FormComponent(label='{} ({}: {})'.format(self.i18n['action.update.cannot_update_label'],
@@ -375,8 +378,7 @@ class UpgradeSelected(AsyncAction):
             self.manager.logger.exception('Package upgrade failed')
             self.print(self.i18n['operation.unexpected_error'])
         finally:
-            self.pkgs = None
-            self.explicit_package = False
+            self._targets = ()
             self.root_password = None
             queue = self.queue_progress()
             if queue is not None:
@@ -394,18 +396,14 @@ class UpgradeSelected(AsyncAction):
             return
 
         root_user = user.is_root()
-        to_update = [pkg for pkg in self.pkgs if pkg.model.can_be_updated()
-                     and not pkg.model.is_update_ignored() and (pkg.update_checked or self.explicit_package)]
-
-        if not to_update:
+        if not self._targets:
             return
 
-        models = list({package_key(view.model): view.model for view in to_update}.values())
-        if len(models) == 1:
-            self.begin_items(models)
+        if len(self._targets) == 1:
+            self.begin_items(self._targets)
 
         self.change_substatus(self.i18n['action.update.requirements.status'])
-        requirements = self.manager.get_upgrade_requirements(models, None, self)
+        requirements = self.manager.get_upgrade_requirements(list(self._targets), None, self)
 
         if self.should_stop():
             raise UpgradeCancelled()
@@ -422,7 +420,9 @@ class UpgradeSelected(AsyncAction):
         if requirements.to_remove:
             comps.append(self._gen_to_remove_form(requirements.to_remove))
 
-        can_upgrade = bool(requirements.to_upgrade)
+        targets = tuple(req.pkg for req in requirements.to_upgrade or ())
+        blocked = tuple(req.pkg for req in requirements.cannot_upgrade or ())
+        can_upgrade = bool(targets)
         if can_upgrade:
             comps.append(self._download_form(requirements.to_upgrade, 'action.update.label_to_upgrade'))
 
@@ -457,8 +457,6 @@ class UpgradeSelected(AsyncAction):
         if not can_upgrade:
             return
 
-        targets = [req.pkg for req in requirements.to_upgrade]
-        blocked = [req.pkg for req in requirements.cannot_upgrade or ()]
         self.set_operation_queue((*targets, *blocked))
         executable = set(map(package_key, targets))
         self.finish_items((pkg for pkg in blocked if package_key(pkg) not in executable), Outcome.SKIPPED)
@@ -469,12 +467,15 @@ class UpgradeSelected(AsyncAction):
 
         should_trim = bool(trim_choice.get_selected_values()) if trim_choice else bool(trim_setting)
         root_password = None
-        if not root_user and (should_trim or any(self.manager.requires_root(SoftwareAction.UPGRADE, req.pkg)
-                                                 for req in requirements.to_upgrade)):
+        if not root_user and (should_trim or any(self.manager.requires_root(SoftwareAction.UPGRADE, pkg)
+                                                 for pkg in targets)):
             valid_password, root_password = self._request_password()
 
             if not valid_password:
                 raise UpgradeCancelled()
+
+        if self.should_stop():
+            raise UpgradeCancelled()
 
         self.change_substatus('')
 

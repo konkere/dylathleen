@@ -80,6 +80,10 @@ class ProgressEvent:
 
 
 def package_key(package):
+    identity_provider = getattr(package, 'get_view_identity', None)
+    if identity_provider is not None:
+        identity = identity_provider()
+        return type(package), identity if identity is not None else (id(package),)
     return (package.gem_name, package.id, getattr(package, 'installation', None),
             getattr(package, 'ref', None), getattr(package, 'origin', None), getattr(package, 'key', None))
 

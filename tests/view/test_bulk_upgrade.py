@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import dbus
 from PyQt5.QtWidgets import QApplication, QWidget
 
+from dylathleen.api.abstract.controller import UpgradeRequirement
 from dylathleen.daemon import client
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.gems.appimage.controller import AppImageManager
@@ -133,19 +134,35 @@ class BulkUpgradeTest(TestCase):
         self.assertIs(client._upgrade_session.get().api, self.api)
         return '2'
 
-    def run_upgrade(self, groups, *, approve=True, sudo=True, explicit=False):
+    def run_upgrade(self, groups, *, approve=True, sudo=True, explicit=False, before_run=None,
+                    on_confirm=None, on_password=None):
         selected = [view for name in groups for view in self.packages[name]]
         if explicit:
             selected = [selected[-1]]
         window = QWidget()
-        worker = UpgradeSelected(self.manager, Mock(is_available=lambda: True), self.i18n, window, selected)
+        worker = UpgradeSelected(self.manager, Mock(is_available=lambda: True), self.i18n, window)
+        worker.prepare_packages(selected, explicit)
         worker.UPGRADE_LOGS_DIR = str(self.directory)
         worker.SUMMARY_FILE = str(self.directory / '{}_summary.txt')
-        worker.explicit_package = explicit
         dialogs, passwords, results = [], [], []
-        worker.signal_confirmation.connect(lambda request: (dialogs.append(request), worker.confirm(approve)))
-        worker.signal_root_password.connect(lambda: (passwords.append(True), worker.set_root_password(sudo, 'test')))
+
+        def confirm(request):
+            dialogs.append(request)
+            if on_confirm:
+                on_confirm()
+            worker.confirm(approve)
+
+        def password():
+            passwords.append(True)
+            if on_password:
+                on_password(worker)
+            worker.set_root_password(sudo, 'test')
+
+        worker.signal_confirmation.connect(confirm)
+        worker.signal_root_password.connect(password)
         worker.signal_finished.connect(results.append)
+        if before_run:
+            before_run(selected)
         worker.run()
         self.assertIsNone(worker.root_password)
         self.assertIsNone(client._upgrade_session.get())
@@ -179,6 +196,42 @@ class BulkUpgradeTest(TestCase):
                     self.assertEqual(1, len(dialogs))
                     self.assertEqual(int(name == 'snap'), len(passwords))
                     self.assertEqual(int(name in ('debget', 'bin')), self.api.BeginUpgrade.call_count)
+
+    def test_confirmed_targets_survive_changes_to_selection_and_backend_requirements(self):
+        packages = self.packages['debget']
+        original_requirements = self.debget.get_upgrade_requirements([row.model for row in packages[:2]], None, Mock())
+
+        def change_selection(selected):
+            packages[0].update_checked = False
+            packages[3].update_checked = True
+            selected.clear()
+
+        def change_backend_requirements():
+            original_requirements.to_upgrade[0].pkg = packages[2].model
+            original_requirements.to_upgrade.append(UpgradeRequirement(packages[3].model))
+
+        with patch.object(self.debget, 'get_upgrade_requirements', return_value=original_requirements) as resolve:
+            result, _, _ = self.run_upgrade(self.packages, before_run=change_selection,
+                                            on_confirm=change_backend_requirements)
+
+        self.assertEqual([row.model for row in packages[:2]], resolve.call_args.args[0])
+        self.assertTrue(result['success'])
+        self.assertEqual(10, result['queue'].succeeded)
+        self.api.BeginUpgrade.assert_called_once_with(
+            ['debget-0', 'debget-1'], ['/usr/local/bin/bin-0', '/usr/local/bin/bin-1'], signature='asas', timeout=125)
+        self.assertEqual(['debget-0', 'debget-1'], [call.args[3].name for call in self.debget._native.call_args_list])
+
+    def test_stop_after_password_leaves_the_confirmed_queue_pending_without_authorizing(self):
+        def stop(worker):
+            worker.stop = True
+
+        result, _, passwords = self.run_upgrade(self.packages, on_password=stop)
+        self.assertEqual([True], passwords)
+        self.assertTrue(result['cancelled'])
+        self.assertFalse(result['types'])
+        self.assertEqual(10, result['queue'].pending)
+        self.api.BeginUpgrade.assert_not_called()
+        self.snap._refresh.assert_not_called()
 
     def test_declined_summary_or_sudo_does_not_start_the_broker_or_any_packages(self):
         for approve, sudo in ((False, True), (True, False)):

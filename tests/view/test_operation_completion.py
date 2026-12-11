@@ -67,12 +67,12 @@ class OperationCompletionTest(TestCase):
     def test_upgrade_preflight_exception_always_notifies(self):
         internet = Mock()
         internet.is_available.side_effect = RuntimeError('preflight failed')
-        worker = UpgradeSelected(Mock(), internet, {'operation.unexpected_error': 'Error'}, None, [])
+        worker = UpgradeSelected(Mock(), internet, {'operation.unexpected_error': 'Error'}, None)
         results = []
         worker.signal_finished.connect(results.append)
         worker.run()
         self.assertEqual(results, [{'success': False, 'updated': 0, 'types': set(), 'id': None, 'cancelled': False}])
-        self.assertIsNone(worker.pkgs)
+        self.assertEqual((), worker._targets)
 
     def test_tray_reaps_both_closed_windows_without_another_click(self):
         app = QApplication.instance() or QApplication([])

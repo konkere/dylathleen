@@ -6,6 +6,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from dylathleen.api.progress import OperationQueue, Outcome, Phase, Progress, ProgressEvent, QueueProgress
+from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.window import ManageWindow
 from dylathleen.view.util.translation import I18n, get_locale_keys
@@ -30,6 +31,14 @@ class QueueProgressTest(TestCase):
         self.assertIsNone(Progress(Phase.DOWNLOADING, bytes_done=10, bytes_total=20, estimated_total=True).fraction)
         self.assertIsNone(Progress(Phase.DOWNLOADING, bytes_done=11, bytes_total=10).fraction)
         self.assertIsNone(Progress(Phase.DOWNLOADING, percent=float('nan')).fraction)
+
+    def test_snap_instances_of_one_store_package_have_independent_outcomes(self):
+        first = SnapApplication(id='store-id', name='tool', installed=True)
+        second = SnapApplication(id='store-id', name='tool_other', installed=True)
+        queue = OperationQueue((first, second))
+        queue.finish((first,), Outcome.SUCCESS)
+        queue.finish((second,), Outcome.FAILED)
+        self.assertEqual(QueueProgress(2, succeeded=1, failed=1), queue.snapshot())
 
 
 class ProgressPanelTest(TestCase):

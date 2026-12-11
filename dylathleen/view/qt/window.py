@@ -35,6 +35,7 @@ from dylathleen.view.qt.components import new_spacer, IconButton, QtComponentsMa
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
+from dylathleen.view.qt.package_actions import package_cancel_label
 from dylathleen.view.qt.package_list import (PackageFilters, PackageSelection, merge_installed_packages,
                                              paginate_packages, select_packages, summarize_packages)
 from dylathleen.view.qt.progress import OperationProgressPanel
@@ -781,8 +782,7 @@ class ManageWindow(QWidget):
 
         self.thread_uninstall.pkg = pkg
         self.thread_uninstall.root_pwd = pwd
-        if pkg.model.gem_name == 'snap':
-            label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
+        if label_key := package_cancel_label(pkg.model, uninstall=True):
             self._enable_cancel_action(self.thread_uninstall, label_key)
         self.thread_uninstall.start()
 
@@ -1107,12 +1107,11 @@ class ManageWindow(QWidget):
         self._start_upgrade([pkg], explicit_package=True)
 
     def _start_upgrade(self, packages, explicit_package=False):
+        self.thread_update.prepare_packages(packages, explicit_package)
         self._begin_action(action_label=self.i18n['manage_window.status.upgrading'],
                            action_id=ACTION_UPGRADE, worker=self.thread_update)
         self.comp_manager.set_components_visible(False)
         self._handle_console_option(True)
-        self.thread_update.pkgs = packages
-        self.thread_update.explicit_package = explicit_package
         self.thread_update.start()
         self._enable_cancel_action(self.thread_update)
 
@@ -1226,8 +1225,7 @@ class ManageWindow(QWidget):
 
         self.thread_downgrade.pkg = pkg
         self.thread_downgrade.root_pwd = pwd
-        if pkg.model.gem_name in ('snap', 'appimage', 'flatpak'):
-            label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
+        if label_key := package_cancel_label(pkg.model):
             self._enable_cancel_action(self.thread_downgrade, label_key)
         self.thread_downgrade.start()
 
@@ -1371,8 +1369,7 @@ class ManageWindow(QWidget):
 
         self.thread_install.pkg = pkg
         self.thread_install.root_pwd = pwd
-        if pkg.model.gem_name in ('snap', 'appimage', 'flatpak'):
-            label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
+        if label_key := package_cancel_label(pkg.model):
             self._enable_cancel_action(self.thread_install, label_key)
         self.thread_install.start()
 

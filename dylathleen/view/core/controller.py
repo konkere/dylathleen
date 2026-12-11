@@ -1,5 +1,6 @@
 import time
 import traceback
+from copy import copy
 from threading import Thread
 from typing import List, Set, Type, Tuple, Dict, Optional, Generator
 
@@ -254,6 +255,8 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             return man.clean_cache_for(app)
 
     def upgrade(self, requirements: GenericUpgradeRequirements, root_password: Optional[str], handler: ProcessWatcher) -> bool:
+        if handler.should_stop():
+            raise UpgradeCancelled()
         targets = self.system_upgrade_targets(requirements)
         success = True
         if any(targets.values()):
@@ -560,20 +563,14 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                 if not man_reqs:
                     return  # it means the process should be stopped
 
-                if man_reqs:
-                    res.sub_requirements[man] = man_reqs
-                    res.related_downloads.extend(man_reqs.related_downloads)
-                    if man_reqs.to_install:
-                        res.to_install.extend(man_reqs.to_install)
-
-                    if man_reqs.to_remove:
-                        res.to_remove.extend(man_reqs.to_remove)
-
-                    if man_reqs.to_upgrade:
-                        res.to_upgrade.extend(man_reqs.to_upgrade)
-
-                    if man_reqs.cannot_upgrade:
-                        res.cannot_upgrade.extend(man_reqs.cannot_upgrade)
+                # The summary and execution use the same requirements, with membership
+                # independent of the lists and requirement objects owned by the backend.
+                planned = copy(man_reqs)
+                for field in ('to_install', 'to_remove', 'to_upgrade', 'cannot_upgrade', 'related_downloads'):
+                    items = tuple(copy(item) for item in (getattr(man_reqs, field) or ()))
+                    setattr(planned, field, items)
+                    getattr(res, field).extend(items)
+                res.sub_requirements[man] = planned
 
         return res
 
