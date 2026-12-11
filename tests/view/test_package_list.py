@@ -8,9 +8,9 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QPushButton, QStyleOptionViewItem, QWidget
+from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyleOptionViewItem, QToolButton, QWidget
 
 from dylathleen.api.abstract.controller import SearchResult, TransactionResult
 from dylathleen.api.abstract.model import CustomSoftwareAction
@@ -27,7 +27,7 @@ from dylathleen.manage import new_manage_panel
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.apps_table import PackagesTable
 from dylathleen.view.qt.package_table_delegate import UpgradeToggleButton
-from dylathleen.view.qt.package_table_model import PackageColumn
+from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel
 from dylathleen.view.qt.view_model import PackageView, package_view_key
 from dylathleen.view.qt.window import BT_INSTALLED, BT_REFRESH, SEARCH_BAR
 from dylathleen.view.util.translation import get_locale_keys
@@ -156,6 +156,120 @@ class PackageListTest(TestCase):
         self.refresh_installed([image('original'), other])
         self.assertEqual([True, True], [view.update_checked for view in window.pkgs])
 
+    def test_keyboard_moves_and_marks_the_correct_scope_and_opens_its_upgrade_action(self):
+        window = self.window
+        table = window.table_apps
+        scopes = [FlatpakApplication(id='org.example.Same', name='Same', installed=True, update=True,
+                                     version='1', latest_version='2', installation=scope)
+                  for scope in ('user', 'system')]
+        self.refresh_installed(scopes)
+        table.setFocus()
+        table.selectRow(0)
+        QTest.keyClick(table, Qt.Key_Down)
+        active = table.currentIndex().data(PackageTableModel.PackageRole)
+        self.assertIs(active.model, scopes[1])
+
+        QTest.keyClick(table, Qt.Key_Space)
+        self.assertTrue(window.pkgs[0].update_checked)
+        self.assertFalse(active.update_checked)
+        self.assertTrue(self.update_toggle(1).isChecked())
+        self.assertEqual(1, table.currentIndex().row())
+
+        opened = []
+
+        def choose_upgrade():
+            menu = self.qt.activePopupWidget()
+            opened.append(isinstance(menu, QMenu))
+            if isinstance(menu, QMenu):
+                QTest.keyClick(menu, Qt.Key_Down)
+                QTest.keyClick(menu, Qt.Key_Return)
+                if menu.isVisible():
+                    menu.close()
+
+        with patch.object(window, 'upgrade_package') as upgrade:
+            QTimer.singleShot(0, choose_upgrade)
+            QTest.keyClick(table, Qt.Key_F10, Qt.ShiftModifier)
+            self.assertEqual([True], opened)
+            upgrade.assert_called_once_with(active)
+
+    def test_tab_reaches_the_run_control_and_keeps_focus_when_the_row_updates(self):
+        window = self.window
+        table = window.table_apps
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True)
+        self.refresh_installed([app])
+        table.setFocus()
+        table.selectRow(0)
+        index = table.model().index(0, PackageColumn.ACTIONS)
+        run = table.indexWidget(index).findChild(QToolButton, 'app_run')
+        self.assertTrue(run.accessibleName())
+        for _ in range(25):
+            focused = self.qt.focusWidget()
+            if focused is run or focused is None:
+                break
+            QTest.keyClick(focused, Qt.Key_Tab)
+        self.assertIs(run, self.qt.focusWidget())
+        pkg = index.data(PackageTableModel.PackageRole)
+        table.update_package(pkg)
+        run = table.indexWidget(index).findChild(QToolButton, 'app_run')
+        self.assertIs(run, self.qt.focusWidget())
+        with patch.object(window, 'begin_launch_package') as launch:
+            QTest.keyClick(run, Qt.Key_Space)
+            launch.assert_called_once_with(pkg)
+
+    def test_runtime_controls_keep_their_tooltips_and_dispatch(self):
+        window = self.window
+        table = window.table_apps
+        runtime = FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
+                                     branch='24.08', installation='user',
+                                     ref='runtime/org.example.Platform/x86_64/24.08', pin_rules=[],
+                                     runtime_apps=[('App', 'app/org.example.App/x86_64/stable', 'user')])
+        self.refresh_installed([runtime])
+
+        version = table.indexWidget(table.model().index(0, PackageColumn.VERSION))
+        details = table.indexWidget(table.model().index(0, PackageColumn.DESCRIPTION))
+        pin = version.findChild(QToolButton, 'flatpak_pin')
+        usage = details.findChild(QToolButton, 'flatpak_runtime_apps')
+        self.assertIn('24.08', version.findChild(QLabel, 'app_version').text())
+        self.assertIn(runtime.ref, usage.toolTip())
+        with patch.object(window, 'begin_execute_custom_action') as execute:
+            QTest.mouseClick(pin, Qt.LeftButton)
+            row, action = execute.call_args.args
+            self.assertIs(row.model, runtime)
+            self.assertEqual('pin_runtime', action.manager_method)
+
+        with patch('dylathleen.view.qt.apps_table.QMessageBox.information') as info:
+            QTest.mouseClick(usage, Qt.LeftButton)
+            self.assertIn('app/org.example.App/x86_64/stable', info.call_args.args[2])
+
+    def test_late_metadata_and_icons_cannot_land_on_another_page_or_scope(self):
+        window = self.window
+        table = window.table_apps
+        window.display_limit = 1
+        url = 'https://example.invalid/icon.svg'
+        scopes = [FlatpakApplication(id='org.example.Same', name='Same', installed=True, installation=scope)
+                  for scope in ('user', 'system')]
+        for package in scopes:
+            package.icon_url = url
+        self.refresh_installed(scopes)
+        first = window.pkgs[0]
+        window.next_page.click()
+        second = window.pkgs[0]
+        self.assertIs(second.model, scopes[1])
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle r="6"/></svg>'
+
+        with (patch.object(table, 'update_package', wraps=table.update_package) as update,
+              patch.object(table, '_update_icon', wraps=table._update_icon) as paint,
+              patch.object(window.manager, 'cache_to_disk') as cache):
+            window._update_package_data(first)
+            table._update_pkg_icon(url, svg, (first, first.model))
+            update.assert_not_called()
+            paint.assert_not_called()
+            cache.assert_not_called()
+
+            table._update_pkg_icon(url, svg, (second, second.model))
+            label = table.indexWidget(table.model().index(0, PackageColumn.ICON))
+            self.assertIs(label, paint.call_args.args[0])
+
     def test_active_row_returns_after_paging_and_filtering_independently_of_marks(self):
         window = self.window
         table = window.table_apps
@@ -251,7 +365,10 @@ class PackageListTest(TestCase):
         flatpak = FlatpakApplication(id='org.example.Beta', name='Beta', installed=True, update=True)
         snap = SnapApplication(name='zulu', installed=True)
         self.refresh_installed([image, flatpak, snap])
-        window.table_apps.selectRow(0)
+        table = window.table_apps
+        name_cell = table.visualRect(table.model().index(0, PackageColumn.NAME))
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=name_cell.center())
+        self.assertIs(flatpak, table.currentIndex().data(PackageTableModel.PackageRole).model)
         self.update_toggle().click()
 
         manager = window.manager

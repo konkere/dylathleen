@@ -5,7 +5,7 @@ from typing import Iterable, List, Optional
 
 from PyQt5.QtCore import QItemSelectionModel, Qt, QSize, QSignalBlocker
 from PyQt5.QtGui import QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
-from PyQt5.QtWidgets import QAbstractItemView, QTableView, QMenu, QToolButton, QWidget, \
+from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, QToolButton, QWidget, \
     QHeaderView, QMessageBox, QLabel, QHBoxLayout, QToolBar, QSizePolicy
 
 from dylathleen.api.abstract.cache import MemoryCache
@@ -98,8 +98,7 @@ class PackagesTable(QTableView):
         self.horizontalScrollBar().setCursor(QCursor(Qt.PointingHandCursor))
         self.verticalScrollBar().setCursor(QCursor(Qt.PointingHandCursor))
 
-        self.file_downloader: Optional[URLFileDownloader] = None
-
+        self._icon_downloaders: set[URLFileDownloader] = set()
         self.icon_cache = icon_cache
         self.cache_type_icon = {}
         self.cache_default_icon = {}
@@ -133,13 +132,34 @@ class PackagesTable(QTableView):
     def contextMenuEvent(self, event):
         keyboard = event.reason() == QContextMenuEvent.Keyboard
         index = self.currentIndex() if keyboard else self.indexAt(event.pos())
-        pkg = index.data(PackageTableModel.PackageRole)
-        if pkg is not None and self.has_any_settings(pkg):
-            position = self.viewport().mapToGlobal(self.visualRect(index).bottomLeft()) if keyboard else event.globalPos()
-            self.show_pkg_actions(pkg, position)
+        position = None if keyboard else event.globalPos()
+        if self._show_context_menu(index, position):
             event.accept()
         else:
             super().contextMenuEvent(event)
+
+    def keyPressEvent(self, event):
+        index = self.currentIndex()
+        if (event.key() == Qt.Key_Menu or (event.key() == Qt.Key_F10 and event.modifiers() == Qt.ShiftModifier)):
+            if self._show_context_menu(index):
+                event.accept()
+                return
+        elif event.key() == Qt.Key_Space and event.modifiers() == Qt.NoModifier:
+            pkg = index.data(PackageTableModel.PackageRole)
+            if pkg is not None and self._mark_update(pkg, not pkg.update_checked):
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def _show_context_menu(self, index, position=None):
+        pkg = index.data(PackageTableModel.PackageRole)
+        if pkg is None or not self.has_any_settings(pkg):
+            return False
+        if position is None:
+            self.scrollTo(index)
+            position = self.viewport().mapToGlobal(self.visualRect(index).bottomLeft())
+        self.show_pkg_actions(pkg, position)
+        return True
 
     def show_pkg_actions(self, pkg: PackageView, position=None):
         menu_row = QMenu()
@@ -197,6 +217,8 @@ class PackagesTable(QTableView):
         if custom_actions:
             menu_row.addActions((self._map_custom_action(pkg, a, menu_row) for a in custom_actions))
 
+        for action in menu_row.actions():
+            action.triggered.connect(action.button.click)
         menu_row.adjustSize()
         menu_row.exec_(position if position is not None else QCursor.pos())
 
@@ -223,7 +245,7 @@ class PackagesTable(QTableView):
     def update_package(self, pkg: PackageView):
         row = self._table_model.row_for(pkg)
         if row >= 0:
-            previous = self.focusWidget()
+            previous = QApplication.focusWidget()
             column = next((col for col in PackageColumn if self._editor_contains(row, col, previous)), None)
             button_name = previous.objectName() if column is not None else ''
             self._update_row(row)
@@ -235,8 +257,8 @@ class PackagesTable(QTableView):
                 else:
                     self.setFocus(Qt.OtherFocusReason)
             if self.download_icons and self._should_download_icon(pkg):
-                self._setup_file_downloader(max_workers=1, max_downloads=1)
-                self.file_downloader.get(pkg.model.icon_url, (pkg, pkg.model))
+                downloader = self._start_file_downloader(max_workers=1, max_downloads=1)
+                downloader.get(pkg.model.icon_url, (pkg, pkg.model))
 
     def _editor_contains(self, row, column, widget):
         editor = self.indexWidget(self._table_model.index(row, column))
@@ -290,9 +312,10 @@ class PackagesTable(QTableView):
         label = self.indexWidget(self._table_model.index(row, PackageColumn.ICON))
         if label is not None:
             self._update_icon(label, icon_data['icon'])
-        path = model.get_disk_icon_path()
-        if model.supports_disk_cache() and path and icon_data['bytes'] and not os.path.exists(path):
-            self.window.manager.cache_to_disk(pkg=model, icon_bytes=icon_data['bytes'], only_icon=True)
+        if model.supports_disk_cache() and icon_data['bytes']:
+            path = model.get_disk_icon_path()
+            if path and not os.path.exists(path):
+                self.window.manager.cache_to_disk(pkg=model, icon_bytes=icon_data['bytes'], only_icon=True)
 
     @staticmethod
     def _should_download_icon(pkg):
@@ -307,11 +330,11 @@ class PackagesTable(QTableView):
             self.setEnabled(True)
             self.setColumnHidden(PackageColumn.UPDATES, not (pkgs and update_check_enabled))
             active_row = -1
-            if self.download_icons and any(map(self._should_download_icon, pkgs)):
-                self._setup_file_downloader()
-                for pkg in pkgs:
-                    if self._should_download_icon(pkg):
-                        self.file_downloader.get(pkg.model.icon_url, (pkg, pkg.model))
+            icon_targets = [pkg for pkg in pkgs if self._should_download_icon(pkg)] if self.download_icons else ()
+            if icon_targets:
+                downloader = self._start_file_downloader()
+                for pkg in icon_targets:
+                    downloader.get(pkg.model.icon_url, (pkg, pkg.model))
 
             for row, pkg in enumerate(pkgs):
                 self._update_row(row)
@@ -364,6 +387,8 @@ class PackagesTable(QTableView):
         index = self._table_model.index(self._table_model.row_for(pkg), PackageColumn.UPDATES)
         if self.isEnabled() and self._table_model.setData(index, Qt.Checked if checked else Qt.Unchecked, Qt.CheckStateRole):
             self.window.update_bt_upgrade()
+            return True
+        return False
 
     def _update_row(self, row):
         for column in PackageColumn:
@@ -737,17 +762,24 @@ class PackagesTable(QTableView):
     def get_width(self):
         return self.horizontalHeader().length()
 
-    def _setup_file_downloader(self, max_workers: int = 50, max_downloads: int = -1) -> None:
-        self.file_downloader = URLFileDownloader(logger=self.logger,
-                                                 max_workers=max_workers,
-                                                 max_downloads=max_downloads,
-                                                 parent=self)
-        self.file_downloader.signal_downloaded.connect(self._update_pkg_icon)
-        self.file_downloader.start()
+    def _start_file_downloader(self, max_workers: int = 50, max_downloads: int = -1) -> URLFileDownloader:
+        downloader = URLFileDownloader(logger=self.logger, max_workers=max_workers, max_downloads=max_downloads,
+                                       parent=self)
+        self._icon_downloaders.add(downloader)
+        downloader.signal_downloaded.connect(self._update_pkg_icon)
+        downloader.finished.connect(self._finish_file_downloader)
+        downloader.start()
+        return downloader
+
+    def _finish_file_downloader(self):
+        downloader = self.sender()
+        self._icon_downloaders.discard(downloader)
+        downloader.deleteLater()
 
     def stop_file_downloader(self, wait: bool = False) -> None:
-        if self.file_downloader:
-            self.file_downloader.stop()
-
-            if wait:
-                self.file_downloader.wait()
+        downloaders = tuple(self._icon_downloaders)
+        for downloader in downloaders:
+            downloader.stop()
+        if wait:
+            for downloader in downloaders:
+                downloader.wait()
