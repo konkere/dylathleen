@@ -206,6 +206,11 @@ ManageWindow QPushButton#bt_refresh {
     qproperty-iconSize: 16px 16px;
 }
 
+ManageWindow QPushButton#bt_installed:checked {
+    background-color: @menu.item.selected.background.color;
+    color: @menu.item.selected.font.color;
+}
+
 ManageWindow QPushButton#bt_installed {
     qproperty-icon: url("@style_dir/img/installed.svg");
 }

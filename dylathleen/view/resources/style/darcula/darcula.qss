@@ -310,6 +310,11 @@ QPushButton#bt_refresh {
     qproperty-icon: url("@style_dir/img/refresh.svg")
 }
 
+ManageWindow QPushButton#bt_installed:checked {
+    background-color: @menu.item.selected.background.color;
+    color: @menu.item.selected.font.color;
+}
+
 QPushButton#bt_installed {
     qproperty-icon: url("@style_dir/img/installed.svg");
 }

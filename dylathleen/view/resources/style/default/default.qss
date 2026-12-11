@@ -154,7 +154,6 @@ QSearchBar QLineEdit#inp_search {
      spacing: 0;
      height: 30px;
      font-size: 12px;
-     width: 300px;
      border-top-width: 1px;
      border-top-style: solid;
      border-bottom-width: 1px;
@@ -203,13 +202,6 @@ ManageWindow QSearchBar#name_filter QLabel#lb_left_corner, ManageWindow QSearchB
 
 ManageWindow QSearchBar#name_filter QPushButton#search_button {
     qproperty-iconSize: 9px 9px;
-}
-
-ManageWindow QWidget#table_filters QPushButton[root = "true"] {
-    min-width: 100px;
-    max-width: 150px;
-    min-height: 18px;
-    max-height: 18px;
 }
 
 ManageWindow QLabel#label_status {
@@ -265,13 +257,22 @@ ManageWindow QComboBox#combo_types > QLineEdit {
     height: 2px;
 }
 
-ManageWindow QSearchBar#name_filter {
-    min-width: 170;
-    max-width: 170;
-}
-
 ManageWindow QPushButton#bt_installed, ManageWindow QPushButton#bt_refresh, ManageWindow QPushButton#bt_upgrade {
     font-weight: 500;
+}
+
+ManageWindow QWidget#navigator QPushButton {
+    text-align: left;
+    padding-left: 6px;
+}
+
+ManageWindow QPushButton#bt_installed {
+    qproperty-iconSize: 12px 12px;
+}
+
+ManageWindow QPushButton#bt_installed:checked {
+    background-color: palette(highlight);
+    color: palette(highlighted-text);
 }
 
 PackagesTable QToolButton, PackagesTable UpgradeToggleButton {

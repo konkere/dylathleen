@@ -1,24 +1,65 @@
 from html import escape
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PyQt5.QtCore import QRect, QSize, Qt
+from PyQt5.QtGui import QPalette
+from PyQt5.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QStyle, \
+    QStyleOptionButton, QStylePainter, QVBoxLayout, QWidget
 
 from dylathleen.api.progress import Phase, Progress
 from dylathleen.commons.view_utils import get_human_size_str
+
+
+class ProgressCancelButton(QPushButton):
+    TEXT_FLAGS = Qt.AlignCenter | Qt.TextWordWrap | Qt.TextShowMnemonic
+
+    def __init__(self):
+        super().__init__()
+        policy = self.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Preferred)
+        policy.setVerticalPolicy(QSizePolicy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def minimumSizeHint(self):
+        metrics = self.fontMetrics()
+        width = max((metrics.horizontalAdvance(word) for word in self.text().split()), default=0)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        return self.style().sizeFromContents(QStyle.CT_PushButton, option, QSize(width, metrics.height()), self)
+
+    def heightForWidth(self, width):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.rect = QRect(0, 0, width, self.sizeHint().height())
+        content = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
+        text_rect = self.fontMetrics().boundingRect(content, self.TEXT_FLAGS, self.text())
+        return max(option.rect.height(), text_rect.height() + option.rect.height() - content.height())
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        content = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
+        option.text = ''
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.CE_PushButton, option)
+        painter.drawItemText(content, self.TEXT_FLAGS, option.palette, self.isEnabled(), self.text(), QPalette.ButtonText)
 
 
 class OperationProgressPanel(QWidget):
     def __init__(self, i18n, parent=None):
         super().__init__(parent)
         self.i18n = i18n
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.current_label = self._label()
         self.current = self._bar('progress_operation_current', 7)
         self.overall_label = self._label()
         self.overall = self._bar('progress_operation_overall', 22)
-        self.cancel = QPushButton()
+        self.overall.setMinimumWidth(28)
+        self.cancel = ProgressCancelButton()
         self.cancel.hide()
         layout.addWidget(self.current_label)
         layout.addWidget(self.current)

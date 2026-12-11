@@ -6,11 +6,11 @@ from itertools import chain
 from pathlib import Path
 from typing import List, Type, Set, Tuple, Optional
 
-from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect
+from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect, QSize
 from PyQt5.QtGui import QIcon, QWindowStateChangeEvent, QCursor, QCloseEvent, QShowEvent
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QHeaderView, QToolBar, \
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QHeaderView, QFrame, QAction, \
     QLabel, QPlainTextEdit, QPushButton, QComboBox, QApplication, QListView, QSizePolicy, \
-    QMenu, QHBoxLayout, QToolButton
+    QMenu, QHBoxLayout, QToolButton, QSpacerItem
 
 from dylathleen.api import user
 from dylathleen.api.abstract.cache import MemoryCache
@@ -29,9 +29,9 @@ from dylathleen.view.core.tray_client import notify_tray
 from dylathleen.view.qt import dialog, qt_utils
 from dylathleen.view.qt.about import AboutDialog
 from dylathleen.view.qt.apps_table import PackagesTable
-from dylathleen.view.qt.components import new_spacer, IconButton, QtComponentsManager, to_widget, QSearchBar, \
-    QCustomMenuAction, QCustomToolbar
+from dylathleen.view.qt.components import QtComponentsManager, to_widget, QSearchBar, QCustomToolbar
 from dylathleen.view.qt.dialog import ConfirmationDialog
+from dylathleen.view.qt.flow_layout import FlowLayout
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
 from dylathleen.view.qt.package_actions import package_cancel_label
@@ -96,6 +96,9 @@ GROUP_LOWER_BTS = 5
 
 
 class ManageWindow(QWidget):
+    NAVIGATOR_WIDTH = 200
+    PREFERRED_SIZE = QSize(1120, 650)
+
     signal_user_res = pyqtSignal(bool)
     signal_stop_notifying = pyqtSignal()
 
@@ -105,7 +108,6 @@ class ManageWindow(QWidget):
         self.setObjectName('manage_window')
         self.setWindowTitle(get_profile().title)
         self._geometry_pending = True
-        self._geometry_restored = False
         self.comp_manager = QtComponentsManager()
         self.i18n = i18n
         self.logger = logger
@@ -127,40 +129,60 @@ class ManageWindow(QWidget):
         self.icon_app = icon
         self.setWindowIcon(self.icon_app)
 
-        self.layout = QVBoxLayout()
-        self.setLayout(self.layout)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(4)
+        self.navigator = QWidget()
+        self.navigator.setObjectName('navigator')
+        navigation = QVBoxLayout(self.navigator)
+        navigation.setContentsMargins(0, 0, 0, 0)
+        navigation.addItem(QSpacerItem(self.NAVIGATOR_WIDTH, 0, QSizePolicy.Preferred, QSizePolicy.Fixed))
+        layout.addWidget(self.navigator)
+        separator = QFrame()
+        separator.setFrameShape(QFrame.VLine)
+        separator.setFrameShadow(QFrame.Sunken)
+        layout.addWidget(separator)
 
-        self.toolbar_status = QToolBar()
-        self.toolbar_status.setObjectName('toolbar_status')
-        self.toolbar_status.addWidget(new_spacer())
+        self.workspace = QWidget()
+        self.workspace.setObjectName('workspace')
+        workspace = QVBoxLayout(self.workspace)
+        workspace.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.workspace, 1)
 
-        self.label_status = QLabel()
-        self.label_status.setObjectName('label_status')
-        self.label_status.setText('')
-        self.toolbar_status.addWidget(self.label_status)
+        self.installed_button = QPushButton(i18n['manage_window.bt.installed.text'].capitalize())
+        self.installed_button.setObjectName('bt_installed')
+        self.installed_button.setCursor(Qt.PointingHandCursor)
+        self.installed_button.setToolTip(i18n['manage_window.bt.installed.tooltip'])
+        self.installed_button.clicked.connect(self._begin_loading_installed)
+        self.installed_button.setCheckable(True)
+        self.installed_button.setChecked(True)
+        self.installed_button.setEnabled(False)
+        navigation.addWidget(self.installed_button)
+        navigation.addStretch()
+        self.comp_manager.register_component(BT_INSTALLED, self.installed_button)
 
         self.search_bar = QSearchBar(search_callback=self.search)
-        self.search_bar.set_placeholder(i18n['window_manage.search_bar.placeholder'] + "...")
+        self.search_bar.set_placeholder(i18n['manage_window.catalogue_search'] + '...')
         self.search_bar.set_tooltip(i18n['window_manage.search_bar.tooltip'])
         self.search_bar.set_button_tooltip(i18n['window_manage.search_bar.button_tooltip'])
-        self.comp_manager.register_component(SEARCH_BAR, self.search_bar, self.toolbar_status.addWidget(self.search_bar))
+        self.search_bar.inp_search.setAccessibleName(i18n['manage_window.catalogue_search'])
+        self.search_bar.search_button.setAccessibleName(i18n['window_manage.search_bar.button_tooltip'])
+        workspace.addWidget(self.search_bar)
+        self.comp_manager.register_component(SEARCH_BAR, self.search_bar)
 
-        self.toolbar_status.addWidget(new_spacer())
-        self.layout.addWidget(self.toolbar_status)
-
+        controls = QWidget()
+        controls_layout = FlowLayout(controls, spacing=8)
+        workspace.addWidget(controls)
         self.toolbar_filters = QWidget()
         self.toolbar_filters.setObjectName('table_filters')
-        self.toolbar_filters.setLayout(QHBoxLayout())
-        self.toolbar_filters.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.toolbar_filters.setContentsMargins(0, 0, 0, 0)
+        filters = FlowLayout(self.toolbar_filters)
+        controls_layout.addWidget(self.toolbar_filters)
 
         self.check_updates = QCheckBox()
         self.check_updates.setObjectName('check_updates')
         self.check_updates.setCursor(QCursor(Qt.PointingHandCursor))
         self.check_updates.setText(self.i18n['updates'].capitalize())
         self.check_updates.stateChanged.connect(self._handle_updates_filter)
-        self.check_updates.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.check_updates)
         self.comp_manager.register_component(CHECK_UPDATES, self.check_updates)
 
         self.check_installed = QCheckBox()
@@ -169,8 +191,6 @@ class ManageWindow(QWidget):
         self.check_installed.setText(self.i18n['manage_window.checkbox.only_installed'])
         self.check_installed.setChecked(False)
         self.check_installed.stateChanged.connect(self._handle_filter_only_installed)
-        self.check_installed.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.check_installed)
         self.comp_manager.register_component(CHECK_INSTALLED, self.check_installed)
 
         self.check_apps = QCheckBox()
@@ -179,8 +199,6 @@ class ManageWindow(QWidget):
         self.check_apps.setText(self.i18n['manage_window.checkbox.only_apps'])
         self.check_apps.setChecked(True)
         self.check_apps.stateChanged.connect(self._handle_filter_only_apps)
-        self.check_apps.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.check_apps)
         self.comp_manager.register_component(CHECK_APPS, self.check_apps)
 
         self.check_verified = QCheckBox()
@@ -189,8 +207,6 @@ class ManageWindow(QWidget):
         self.check_verified.setText(self.i18n['manage_window.checkbox.only_verified'])
         self.check_verified.setChecked(False)
         self.check_verified.stateChanged.connect(self._handle_filter_only_verified)
-        self.check_verified.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.check_verified)
         self.comp_manager.register_component(CHECK_VERIFIED, self.check_verified)
 
         self.any_type_filter = 'any'
@@ -206,8 +222,7 @@ class ManageWindow(QWidget):
         self.combo_filter_type.lineEdit().setAlignment(Qt.AlignCenter)
         self.combo_filter_type.activated.connect(self._handle_type_filter)
         self.combo_filter_type.addItem('--- {} ---'.format(self.i18n['type'].capitalize()), self.any_type_filter)
-        self.combo_filter_type.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.combo_filter_type)
+        self.combo_filter_type.setAccessibleName(i18n['type'].capitalize())
         self.comp_manager.register_component(COMBO_TYPES, self.combo_filter_type)
 
         self.input_name = QSearchBar(search_callback=self.begin_apply_filters)
@@ -215,63 +230,35 @@ class ManageWindow(QWidget):
         self.input_name.set_placeholder(self.i18n['manage_window.name_filter.placeholder'] + '...')
         self.input_name.set_tooltip(self.i18n['manage_window.name_filter.tooltip'])
         self.input_name.set_button_tooltip(self.i18n['manage_window.name_filter.button_tooltip'])
-        self.input_name.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.input_name)
+        self.input_name.inp_search.setAccessibleName(i18n['manage_window.name_filter.placeholder'])
+        self.input_name.search_button.setAccessibleName(i18n['manage_window.name_filter.button_tooltip'])
         self.comp_manager.register_component(INP_NAME, self.input_name)
 
-        self.toolbar_filters.layout().addWidget(new_spacer())
+        for control in (self.input_name, self.combo_filter_type, self.check_updates, self.check_installed,
+                        self.check_apps, self.check_verified):
+            filters.addWidget(control)
 
-        toolbar_bts = []
-
-        bt_inst = QPushButton()
-        bt_inst.setObjectName('bt_installed')
-        bt_inst.setProperty('root', 'true')
-        bt_inst.setCursor(QCursor(Qt.PointingHandCursor))
-        bt_inst.setToolTip(self.i18n['manage_window.bt.installed.tooltip'])
-        bt_inst.setText(self.i18n['manage_window.bt.installed.text'].capitalize())
-        bt_inst.clicked.connect(self._begin_loading_installed)
-        bt_inst.sizePolicy().setRetainSizeWhenHidden(True)
-        toolbar_bts.append(bt_inst)
-        self.toolbar_filters.layout().addWidget(bt_inst)
-        self.comp_manager.register_component(BT_INSTALLED, bt_inst)
+        commands = QWidget()
+        commands_layout = FlowLayout(commands)
+        controls_layout.addWidget(commands)
 
         bt_ref = QPushButton()
         bt_ref.setObjectName('bt_refresh')
-        bt_ref.setProperty('root', 'true')
         bt_ref.setCursor(QCursor(Qt.PointingHandCursor))
         bt_ref.setToolTip(i18n['manage_window.bt.refresh.tooltip'])
         bt_ref.setText(self.i18n['manage_window.bt.refresh.text'])
         bt_ref.clicked.connect(self.begin_refresh_packages)
-        bt_ref.sizePolicy().setRetainSizeWhenHidden(True)
-        toolbar_bts.append(bt_ref)
-        self.toolbar_filters.layout().addWidget(bt_ref)
+        commands_layout.addWidget(bt_ref)
         self.comp_manager.register_component(BT_REFRESH, bt_ref)
 
         self.bt_upgrade = QPushButton()
-        self.bt_upgrade.setProperty('root', 'true')
         self.bt_upgrade.setObjectName('bt_upgrade')
         self.bt_upgrade.setCursor(QCursor(Qt.PointingHandCursor))
         self.bt_upgrade.setToolTip(i18n['manage_window.bt.upgrade.tooltip'])
         self.bt_upgrade.setText(i18n['manage_window.bt.upgrade.text'])
         self.bt_upgrade.clicked.connect(self.upgrade_selected)
-        self.bt_upgrade.sizePolicy().setRetainSizeWhenHidden(True)
-        toolbar_bts.append(self.bt_upgrade)
-        self.toolbar_filters.layout().addWidget(self.bt_upgrade)
+        commands_layout.addWidget(self.bt_upgrade)
         self.comp_manager.register_component(BT_UPGRADE, self.bt_upgrade)
-
-        # setting all buttons to the same size:
-        bt_biggest_size = 0
-        for bt in toolbar_bts:
-            bt_width = bt.sizeHint().width()
-            if bt_width > bt_biggest_size:
-                bt_biggest_size = bt_width
-
-        for bt in toolbar_bts:
-            bt_width = bt.sizeHint().width()
-            if bt_biggest_size > bt_width:
-                bt.setFixedWidth(bt_biggest_size)
-
-        self.layout.addWidget(self.toolbar_filters)
 
         self.table_container = QWidget()
         self.table_container.setObjectName('table_container')
@@ -283,31 +270,16 @@ class ManageWindow(QWidget):
                                         icon_cache=self.icon_cache,
                                         download_icons=bool(self.config['download']['icons']),
                                         logger=logger)
+        self.table_apps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.table_apps.change_headers_policy()
         self.table_container.layout().addWidget(self.table_apps)
 
-        self.layout.addWidget(self.table_container)
-
-        self.toolbar_console = QWidget()
-        self.toolbar_console.setObjectName('console_toolbar')
-        self.toolbar_console.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.toolbar_console.setLayout(QHBoxLayout())
-        self.toolbar_console.setContentsMargins(0, 0, 0, 0)
-
-        self.check_details = QCheckBox()
-        self.check_details.setObjectName('check_details')
-        self.check_details.setCursor(QCursor(Qt.PointingHandCursor))
-        self.check_details.setText(self.i18n['manage_window.checkbox.show_details'])
-        self.check_details.stateChanged.connect(self._handle_console)
-        self.toolbar_console.layout().addWidget(self.check_details)
-        self.comp_manager.register_component(CHECK_DETAILS, self.check_details)
-
-        self.toolbar_console.layout().addWidget(new_spacer())
+        workspace.addWidget(self.table_container, 1)
 
         self.pager = QWidget()
         pager_layout = QHBoxLayout(self.pager)
         pager_layout.setContentsMargins(0, 0, 0, 0)
-        self.toolbar_console.layout().addWidget(self.pager)
+        workspace.addWidget(self.pager, alignment=Qt.AlignRight)
         self.previous_page = QToolButton()
         self.previous_page.setArrowType(Qt.LeftArrow)
         self.previous_page.setToolTip(self.i18n['pagination.previous'])
@@ -327,27 +299,45 @@ class ManageWindow(QWidget):
         pager_layout.addWidget(self.next_page)
         self.pager.hide()
 
-        self.layout.addWidget(self.toolbar_console)
+        self.operation_area = QWidget()
+        self.operation_area.setObjectName('operation_area')
+        operation_layout = QVBoxLayout(self.operation_area)
+        operation_layout.setContentsMargins(0, 0, 0, 0)
+        workspace.addWidget(self.operation_area)
+
+        status_row = QHBoxLayout()
+        operation_layout.addLayout(status_row)
+        self.label_status = QLabel()
+        self.label_status.setObjectName('label_status')
+        self.label_status.setWordWrap(True)
+        self.label_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        status_row.addWidget(self.label_status, 1)
+
+        self.check_details = QCheckBox()
+        self.check_details.setObjectName('check_details')
+        self.check_details.setCursor(QCursor(Qt.PointingHandCursor))
+        self.check_details.setText(i18n['manage_window.checkbox.show_details'])
+        self.check_details.stateChanged.connect(self._handle_console)
+        self.check_details.hide()
+        status_row.addWidget(self.check_details)
+        self.comp_manager.register_component(CHECK_DETAILS, self.check_details)
 
         self.textarea_details = QPlainTextEdit(self)
         self.textarea_details.setObjectName('textarea_details')
         self.textarea_details.setProperty('console', 'true')
-        self.textarea_details.resize(self.table_apps.size())
-        self.layout.addWidget(self.textarea_details)
+        self.textarea_details.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.textarea_details.setMinimumHeight(72)
+        operation_layout.addWidget(self.textarea_details)
         self.textarea_details.setVisible(False)
         self.textarea_details.setReadOnly(True)
-
-        self.toolbar_substatus = QToolBar()
-        self.toolbar_substatus.setObjectName('toolbar_substatus')
-        self.toolbar_substatus.addWidget(new_spacer())
 
         self.label_substatus = QLabel()
         self.label_substatus.setObjectName('label_substatus')
         self.label_substatus.setCursor(QCursor(Qt.WaitCursor))
-        self.toolbar_substatus.addWidget(self.label_substatus)
-        self.toolbar_substatus.addWidget(new_spacer())
-        self.layout.addWidget(self.toolbar_substatus)
-        self._change_label_substatus('')
+        self.label_substatus.setWordWrap(True)
+        self.label_substatus.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.label_substatus.hide()
+        operation_layout.addWidget(self.label_substatus)
 
         self.thread_update = self._bind_async_action(UpgradeSelected(manager=self.manager, i18n=self.i18n,
                                                                      internet_checker=context.internet_checker,
@@ -380,46 +370,43 @@ class ManageWindow(QWidget):
         self.thread_reload = StartAsyncAction(delay_in_milis=5)
         self.thread_reload.signal_start.connect(self._reload)
 
-        self.container_bottom = QWidget()
-        self.container_bottom.setObjectName('container_bottom')
-        self.container_bottom.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.container_bottom.setLayout(QHBoxLayout())
-        self.container_bottom.layout().setContentsMargins(0, 0, 0, 0)
+        settings = QPushButton(i18n['settings'].capitalize())
+        settings.setObjectName('settings')
+        settings.setCursor(Qt.PointingHandCursor)
+        settings.setToolTip(i18n['manage_window.bt_settings.tooltip'])
+        settings.clicked.connect(self.show_settings)
+        navigation.addWidget(settings)
+        self.comp_manager.register_component(BT_SETTINGS, settings)
 
-        self.container_bottom.layout().addWidget(new_spacer())
+        application_button = QPushButton(i18n['manage_window.application_menu'])
+        application_button.setObjectName('application_menu')
+        application_button.setCursor(Qt.PointingHandCursor)
+        application_menu = QMenu(application_button)
+        application_button.setMenu(application_menu)
+        navigation.addWidget(application_button)
 
-        bt_themes = IconButton(self.show_themes,
-                               i18n=self.i18n,
-                               tooltip=self.i18n['manage_window.bt_themes.tip'])
-        bt_themes.setObjectName('themes')
-        self.container_bottom.layout().addWidget(bt_themes)
-        self.comp_manager.register_component(BT_THEMES, bt_themes)
-
+        themes_menu = application_menu.addMenu(i18n['manage_window.themes_menu'])
+        themes_menu.setToolTipsVisible(True)
+        themes_menu.aboutToShow.connect(lambda: self._populate_themes_menu(themes_menu))
         self.custom_actions = [a for a in manager.gen_custom_actions()]
-        bt_custom_actions = IconButton(action=self.show_custom_actions,
-                                       i18n=self.i18n,
-                                       tooltip=self.i18n['manage_window.bt_custom_actions.tip'])
-        bt_custom_actions.setObjectName('custom_actions')
+        backend_menu = application_menu.addMenu(i18n['manage_window.backend_actions_menu'])
+        backend_menu.setToolTipsVisible(True)
+        backend_menu.aboutToShow.connect(lambda: self._populate_backend_menu(backend_menu))
+        backend_action = backend_menu.menuAction()
+        backend_action.setVisible(bool(self.custom_actions))
+        about_action = application_menu.addAction(i18n['manage_window.settings.about'], self._show_about)
 
-        bt_custom_actions.setVisible(bool(self.custom_actions))
-        self.container_bottom.layout().addWidget(bt_custom_actions)
-        self.comp_manager.register_component(BT_CUSTOM_ACTIONS, bt_custom_actions)
+        def update_menu_button():
+            available = [action for action in application_menu.actions() if action.isVisible()]
+            application_button.setVisible(bool(available))
+            application_button.setEnabled(any(action.isEnabled() for action in available))
 
-        bt_settings = IconButton(action=self.show_settings,
-                                 i18n=self.i18n,
-                                 tooltip=self.i18n['manage_window.bt_settings.tooltip'])
-        bt_settings.setObjectName('settings')
-        self.container_bottom.layout().addWidget(bt_settings)
-        self.comp_manager.register_component(BT_SETTINGS, bt_settings)
+        for component_id, action in ((BT_THEMES, themes_menu.menuAction()),
+                                     (BT_CUSTOM_ACTIONS, backend_action), (BT_ABOUT, about_action)):
+            self.comp_manager.register_component(component_id, action)
+            action.changed.connect(update_menu_button)
 
-        bt_about = IconButton(action=self._show_about,
-                              i18n=self.i18n,
-                              tooltip=self.i18n['manage_window.settings.about'])
-        bt_about.setObjectName('about')
-        self.container_bottom.layout().addWidget(bt_about)
-        self.comp_manager.register_component(BT_ABOUT, bt_about)
-
-        self.layout.addWidget(self.container_bottom)
+        update_menu_button()
 
         self.operation_progress = OperationProgressPanel(self.i18n, self)
         self.bt_cancel_action = self.operation_progress.cancel
@@ -430,7 +417,7 @@ class ManageWindow(QWidget):
         self._bulk_progress = False
         self._action_label = ''
         self._cancel_label_key = 'cancel'
-        self.layout.addWidget(self.operation_progress)
+        operation_layout.addWidget(self.operation_progress)
 
         self.filter_only_apps = True
         self.filter_only_verified = False
@@ -454,10 +441,8 @@ class ManageWindow(QWidget):
         self.thread_load_installed = NotifyInstalledLoaded()
         self.thread_load_installed.signal_loaded.connect(self._finish_loading_installed)
         self._register_groups()
-        self._screen_geometry: Optional[QRect] = None
+        self._work_area: Optional[QRect] = None
         self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
-
-        qt_utils.centralize(self)
 
     def _register_groups(self):
         common_filters = (CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, COMBO_TYPES, INP_NAME)
@@ -546,7 +531,6 @@ class ManageWindow(QWidget):
 
         self._finish_action(ACTION_APPLY_FILTERS)
         self.update_bt_upgrade(selection.installed_only)
-        self._resize()
 
     def _bind_async_action(self, action: AsyncAction, finished_call, only_finished: bool = False) -> AsyncAction:
         action.signal_finished.connect(finished_call)
@@ -603,13 +587,15 @@ class ManageWindow(QWidget):
         if not self.thread_warnings.isFinished():
             self.thread_warnings.start()
 
-        self._screen_geometry = get_current_screen_geometry()
-        self._update_size_limits()
+        self._work_area = QApplication.desktop().availableGeometry(self)
         if self._geometry_pending:
             self._geometry_pending = False
-            self._geometry_restored = qt_utils.restore_preview_geometry(self)
-        if not self._geometry_restored:
-            qt_utils.centralize(self)
+            if not qt_utils.restore_preview_geometry(self):
+                self.resize(self.PREFERRED_SIZE.boundedTo(self._work_area.size()))
+                frame = self.frameGeometry()
+                frame.moveCenter(self._work_area.center())
+                self.move(frame.topLeft())
+        self._fit_to_work_area()
 
     def verify_warnings(self):
         self.thread_warnings.start()
@@ -637,8 +623,10 @@ class ManageWindow(QWidget):
         self._reorganize()
 
     def _update_installed_button(self):
-        available_types = len(self.manager.get_managed_types())
-        self.comp_manager.set_component_visible(BT_INSTALLED, available_types > 0 and self.search_performed)
+        can_return = self.search_performed and bool(self.manager.get_managed_types())
+        self.installed_button.setChecked(not self.search_performed)
+        self.comp_manager.set_component_visible(BT_INSTALLED, True)
+        self.comp_manager.set_component_enabled(BT_INSTALLED, can_return)
 
     def _hide_filters_no_packages(self):
         if not self.pkgs:
@@ -682,32 +670,31 @@ class ManageWindow(QWidget):
             pkg.status = PackageViewStatus.READY
             self.table_apps.update_package(pkg)
 
-    def _update_size_limits(self):
-        self.setMinimumHeight(int(self._screen_geometry.height() * 0.5))
-        self.setMinimumWidth(int(self._screen_geometry.width() * 0.5))
-        self.setMaximumWidth(int(self._screen_geometry.width()))
+    def _fit_to_work_area(self):
+        if self.isMaximized() or self.isFullScreen():
+            return
+
+        area = self._work_area
+        chrome = self.frameGeometry().size() - self.size()
+        self.resize(self.size().boundedTo(area.size() - chrome))
+        frame = self.frameGeometry()
+        x = max(area.left(), min(frame.left(), area.right() - frame.width() + 1))
+        y = max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1))
+        self.move(x, y)
 
     def changeEvent(self, e: QEvent):
         if isinstance(e, QWindowStateChangeEvent):
             self._maximized = self.isMaximized()
             self.table_apps.change_headers_policy(maximized=self._maximized)
 
-            if not self._maximized:
-                self._reorganize()
-                if not self._geometry_restored:
-                    self.adjustSize()
-
     def event(self, e: QEvent) -> bool:
         res = super(ManageWindow, self).event(e)
 
-        if self.isVisible() and e.type() == 216:  # drop event
-            current_geometry = get_current_screen_geometry()
-            if current_geometry != self._screen_geometry:  # only if the display device has changed
-                self._screen_geometry = current_geometry
-                self._update_size_limits()
-                self._reorganize()
-                if not self._geometry_restored:
-                    self.adjustSize()
+        if self.isVisible() and e.type() == 216:  # QEvent::ScreenChangeInternal in Qt 5
+            area = QApplication.desktop().availableGeometry(self)
+            if area != self._work_area:
+                self._work_area = area
+                self._fit_to_work_area()
 
         return res
 
@@ -760,7 +747,6 @@ class ManageWindow(QWidget):
 
         if self.first_refresh:
             self.first_refresh = False
-            qt_utils.centralize(self)
 
     def load_without_packages(self):
         self._handle_console_option(False)
@@ -812,16 +798,12 @@ class ManageWindow(QWidget):
 
     def _change_label_substatus(self, substatus: str):
         self.label_substatus.setText('<p>{}</p>'.format(substatus))
-        if not substatus:
-            self.toolbar_substatus.hide()
-        elif not self.toolbar_substatus.isVisible() and self.operation_progress.isVisible():
-            self.toolbar_substatus.show()
+        self.label_substatus.setVisible(bool(substatus) and self.operation_progress.isVisible())
 
     def _reorganize(self):
         if not self._maximized:
             self.table_apps.change_headers_policy(QHeaderView.Stretch)
             self.table_apps.change_headers_policy()
-            self._resize(accept_lower_width=len(self.pkgs) > 0)
 
     def _update_table(self, selection: PackageSelection):
         self.table_apps.retain_active_package(chain(self.pkgs_available, self.pkgs_installed))
@@ -850,10 +832,7 @@ class ManageWindow(QWidget):
         self.next_page.setEnabled(page.index < page.last_index)
         label = self.i18n['pagination.range'].format(page.first_item, page.last_item, page.total) if page.total else '0'
         self.label_displayed.setText(label)
-        if not self._maximized:
-            self.table_apps.change_headers_policy(QHeaderView.Stretch)
-            self.table_apps.change_headers_policy()
-            self._resize(accept_lower_width=len(self.pkgs) > 0)
+        self._reorganize()
 
     def update_bt_upgrade(self, installed_only: bool = True):
         show_bt_upgrade = not self.search_performed and installed_only and any(
@@ -935,7 +914,6 @@ class ManageWindow(QWidget):
             self.thread_notify_pkgs_ready.pkgs = self.pkgs
             self.thread_notify_pkgs_ready.start()
 
-        self._resize(accept_lower_width=bool(self.pkgs_installed))
 
         if not self.installed_loaded and as_installed:
             self.installed_loaded = True
@@ -1014,24 +992,6 @@ class ManageWindow(QWidget):
                 self.comp_manager.set_component_visible(COMBO_TYPES, len(available_types) > 1)
             else:
                 self.comp_manager.set_component_visible(COMBO_TYPES, False)
-
-    def _resize(self, accept_lower_width: bool = True):
-        if self._geometry_restored:
-            return
-        table_width = self.table_apps.get_width()
-        toolbar_width = self.toolbar_filters.sizeHint().width()
-        topbar_width = self.toolbar_status.sizeHint().width()
-
-        new_width = max(table_width, toolbar_width, topbar_width)
-        new_width *= 1.05  # this extra size is not because of the toolbar button, but the table upgrade buttons
-        new_width = int(new_width)
-
-        if new_width >= self.maximumWidth():
-            new_width = self.maximumWidth()
-
-        if (self.pkgs and accept_lower_width) or new_width > self.width():
-            self.resize(new_width, self.height())
-            self.setMinimumWidth(new_width)
 
     def upgrade_selected(self):
         self._start_upgrade(self.matched_packages)
@@ -1381,7 +1341,6 @@ class ManageWindow(QWidget):
         self.begin_apply_filters(keep_page=True)
         self.table_apps.change_headers_policy(policy=QHeaderView.Stretch, maximized=self._maximized)
         self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
-        self._resize(accept_lower_width=not installing)
 
     def _finish_install(self, res: dict):
         self._finish_action(action_id=ACTION_INSTALL)
@@ -1476,35 +1435,17 @@ class ManageWindow(QWidget):
             self.settings_window.adjustSize()
             self.settings_window.show()
 
-    def _map_custom_action(self, action: CustomSoftwareAction, parent: QWidget) -> QCustomMenuAction:
-
-        if action.icon_path:
-            try:
-                if action.icon_path.startswith('/'):
-                    icon = QIcon(action.icon_path)
-                else:
-                    icon = QIcon.fromTheme(action.icon_path)
-            except Exception:
-                icon = None
-        else:
-            icon = None
-
-        tip = self.i18n[action.i18n_description_key] if action.i18n_description_key else None
-        return QCustomMenuAction(parent=parent,
-                                 label=self.i18n[action.i18n_label_key],
-                                 action=lambda: self.begin_execute_custom_action(None, action),
-                                 tooltip=tip,
-                                 icon=icon)
-
-    def show_custom_actions(self):
-        if self.custom_actions:
-            menu_row = QMenu()
-            menu_row.setCursor(QCursor(Qt.PointingHandCursor))
-            actions = [self._map_custom_action(a, menu_row) for a in self.custom_actions]
-            menu_row.addActions(actions)
-            menu_row.adjustSize()
-            menu_row.popup(QCursor.pos())
-            menu_row.exec_()
+    def _populate_backend_menu(self, menu: QMenu):
+        menu.clear()
+        for action in self.custom_actions:
+            item = menu.addAction(self.i18n[action.i18n_label_key])
+            if action.icon_path:
+                path = action.icon_path
+                item.setIcon(QIcon(path) if os.path.isabs(path) else QIcon.fromTheme(path))
+            if action.i18n_description_key:
+                item.setToolTip(self.i18n[action.i18n_description_key])
+            item.triggered.connect(lambda checked=False, selected=action:
+                                   self.begin_execute_custom_action(None, selected))
 
     def begin_ignore_updates(self, pkg: PackageView):
         status_key = 'ignore_updates' if not pkg.model.is_update_ignored() else 'ignore_updates_reverse'
@@ -1533,50 +1474,32 @@ class ManageWindow(QWidget):
                                 body=self.i18n['action.{}.fail'.format(res['action'])].format(bold(res['pkg'].model.name)),
                                 type_=MessageType.ERROR)
 
-    def _map_theme_action(self, theme: ThemeMetadata, menu: QMenu) -> QCustomMenuAction:
+    def _map_theme_action(self, theme: ThemeMetadata, menu: QMenu) -> QAction:
         def _change_theme():
             set_theme(theme_key=theme.key, app=QApplication.instance(), logger=self.context.logger)
             self.thread_save_theme.theme_key = theme.key
             self.thread_save_theme.start()
 
-        return QCustomMenuAction(label=theme.get_i18n_name(self.i18n),
-                                 action=_change_theme,
-                                 parent=menu,
-                                 tooltip=theme.get_i18n_description(self.i18n))
+        action = QAction(theme.get_i18n_name(self.i18n), menu)
+        description = theme.get_i18n_description(self.i18n)
+        if description:
+            action.setToolTip(description)
+        action.setCheckable(True)
+        action.triggered.connect(_change_theme)
+        return action
 
-    def show_themes(self):
-        menu_row = QMenu()
-        menu_row.setCursor(QCursor(Qt.PointingHandCursor))
-        menu_row.addActions(self._map_theme_actions(menu_row))
-        menu_row.adjustSize()
-        menu_row.popup(QCursor.pos())
-        menu_row.exec_()
-
-    def _map_theme_actions(self, menu: QMenu) -> List[QCustomMenuAction]:
-        core_config = CoreConfigManager().get_config()
-
-        current_theme_key, current_action = core_config['ui']['theme'], None
-
-        actions = []
-
-        for t in read_all_themes_metadata():
-            if not t.abstract:
-                action = self._map_theme_action(t, menu)
-
-                if current_action is None and current_theme_key is not None and current_theme_key == t.key:
-                    action.button.setProperty('current', 'true')
-                    current_action = action
-                else:
-                    actions.append(action)
-
-        if not current_action:
-            invalid_action = QCustomMenuAction(label=self.i18n['manage_window.bt_themes.option.invalid'], parent=menu)
-            invalid_action.button.setProperty('current', 'true')
-            current_action = invalid_action
-
-        actions.sort(key=lambda a: a.get_label())
-        actions.insert(0, current_action)
-        return actions
+    def _populate_themes_menu(self, menu: QMenu):
+        menu.clear()
+        current_key = CoreConfigManager().get_config()['ui']['theme']
+        themes = sorted((theme for theme in read_all_themes_metadata() if not theme.abstract),
+                        key=lambda theme: (theme.key != current_key, theme.get_i18n_name(self.i18n)))
+        if not themes or themes[0].key != current_key:
+            invalid = menu.addAction(self.i18n['manage_window.bt_themes.option.invalid'])
+            invalid.setEnabled(False)
+        for theme in themes:
+            action = self._map_theme_action(theme, menu)
+            action.setChecked(theme.key == current_key)
+            menu.addAction(action)
 
     def reload(self):
         self.thread_reload.start()

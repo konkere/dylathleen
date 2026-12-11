@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QApplication, QStyle, QStyleOptionButton, QVBoxLayout, QWidget
 
 from dylathleen.api.progress import OperationQueue, Outcome, Phase, Progress, ProgressEvent, QueueProgress
 from dylathleen.gems.snap.model import SnapApplication
@@ -98,6 +98,34 @@ class ProgressPanelTest(TestCase):
         self.assertEqual((0, 0), (panel.current.minimum(), panel.current.maximum()))
         self.assertNotIn('100%', panel.current_label.text())
         panel.close()
+
+    def test_long_stop_label_wraps_in_a_narrow_workspace(self):
+        i18n = I18n('ru', get_locale_keys('ru')[1], 'en', {})
+        root = QWidget()
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        root.setFixedSize(185, 280)
+        font = root.font()
+        font.setPointSize(14)
+        root.setFont(font)
+        panel = OperationProgressPanel(i18n, root)
+        layout.addWidget(panel)
+        cancel = panel.cancel
+        cancel.setText(i18n['operation.stop_after_current'])
+        cancel.show()
+        panel.begin('Приложение')
+        root.show()
+        self.addCleanup(root.close)
+        self.app.processEvents()
+
+        self.assertLess(cancel.width(), cancel.sizeHint().width())
+        self.assertTrue(panel.rect().contains(cancel.geometry()))
+        option = QStyleOptionButton()
+        cancel.initStyleOption(option)
+        content = cancel.style().subElementRect(QStyle.SE_PushButtonContents, option, cancel)
+        wrapped = cancel.fontMetrics().boundingRect(content, Qt.TextWordWrap, cancel.text())
+        self.assertGreater(content.height(), cancel.fontMetrics().height())
+        self.assertLessEqual(wrapped.height(), content.height())
 
     def test_stale_worker_events_cannot_change_active_widget(self):
         run = object()

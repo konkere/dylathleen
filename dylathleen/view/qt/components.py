@@ -1,7 +1,7 @@
 import os
 import traceback
 from pathlib import Path
-from typing import Tuple, Dict, Optional, Set
+from typing import Tuple, Dict, Optional, Set, Union
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QIcon, QIntValidator, QCursor, QFocusEvent
@@ -24,7 +24,7 @@ class QtComponentsManager:
         self.group_of_groups = {}
         self._saved_states = {}
 
-    def register_component(self, component_id: int, instance: QWidget, action: Optional[QAction] = None):
+    def register_component(self, component_id: int, instance: Union[QWidget, QAction], action: Optional[QAction] = None):
         comp = (instance, action, {'v': True, 'e': True, 'r': False})
         self.components[component_id] = comp
         self._save_state(comp)
@@ -1192,8 +1192,8 @@ class QSearchBar(QWidget):
 
     def __init__(self, search_callback, parent: Optional[QWidget] = None):
         super(QSearchBar, self).__init__(parent=parent)
-        self.setLayout(QHBoxLayout())
-        self.setContentsMargins(0, 0, 0, 0)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.layout().setSpacing(0)
         self.callback = search_callback
 

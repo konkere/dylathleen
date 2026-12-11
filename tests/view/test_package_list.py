@@ -11,11 +11,13 @@ from unittest.mock import Mock, patch
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyleOptionViewItem, QToolButton, QWidget
+from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
+    QStyleOptionViewItem, QToolButton, QWidget
 
 from dylathleen.api.abstract.controller import SearchResult, TransactionResult
 from dylathleen.api.abstract.model import CustomSoftwareAction
 from dylathleen.api.progress import Outcome, QueueProgress
+from dylathleen.context import set_theme
 from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.model import BinApplication
@@ -76,6 +78,79 @@ class PackageListTest(TestCase):
     def update_toggle(self, row=0):
         table = self.window.table_apps
         return table.indexWidget(table.model().index(row, PackageColumn.UPDATES)).findChild(UpgradeToggleButton)
+
+    def test_workspace_wraps_commands_and_keeps_window_geometry_during_refresh(self):
+        window = self.window
+        self.addCleanup(self.qt.setStyleSheet, self.qt.styleSheet())
+        set_theme('light', self.qt, logging.getLogger(__name__))
+        translation = get_locale_keys('ru')[1]
+        refresh = window.findChild(QPushButton, 'bt_refresh')
+        window.installed_button.setText(translation['manage_window.bt.installed.text'])
+        refresh.setText(translation['manage_window.bt.refresh.text'])
+        window.bt_upgrade.setText(translation['manage_window.bt.upgrade.text'])
+
+        packages = [
+            AppImage(name='Local image', installed=True, install_id='local', i18n=window.i18n),
+            FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, update=True, version='1'),
+        ]
+        window.resize(1280, 620)
+        self.refresh_installed(packages)
+        self.assertTrue(window.navigator.isAncestorOf(window.installed_button))
+        self.assertTrue(window.workspace.isAncestorOf(window.pager))
+        self.assertTrue(window.operation_area.isAncestorOf(window.operation_progress))
+        # A filter and an action share a row at a wide size. At a narrow size the action group wraps.
+        wide_offset = refresh.mapTo(window, refresh.rect().center()).y() - window.input_name.mapTo(
+            window, window.input_name.rect().center()).y()
+        window.resize(640, 480)
+        QTest.qWait(20)
+        narrow_offset = refresh.mapTo(window, refresh.rect().center()).y() - window.input_name.mapTo(
+            window, window.input_name.rect().center()).y()
+        self.assertGreater(narrow_offset, wide_offset + refresh.height() // 2)
+
+        for button in (window.installed_button, refresh, window.bt_upgrade):
+            option = QStyleOptionButton()
+            button.initStyleOption(option)
+            content = button.style().subElementRect(QStyle.SE_PushButtonContents, option, button)
+            extent = button.fontMetrics().horizontalAdvance(button.text())
+            if not button.icon().isNull():
+                extent += button.iconSize().width() + 4
+            self.assertGreaterEqual(content.width(), extent)
+            self.assertTrue(button.parentWidget().rect().contains(button.geometry()))
+
+        geometry = window.geometry()
+        self.refresh_installed(packages)
+        self.assertEqual(window.geometry(), geometry)
+        window._begin_action('Test operation')
+        self.qt.processEvents()
+        self.assertTrue(window.operation_progress.isVisible())
+        self.assertGreater(window.operation_area.y(), window.table_container.y())
+        window._finish_action()
+
+    def test_application_menu_dispatch_and_busy_visibility(self):
+        window = self.window
+        action = CustomSoftwareAction('cancel', 'cancel', None, 'fixture', requires_root=False)
+        window.custom_actions = [action]
+        self.refresh_installed([])
+        button = window.navigator.findChild(QPushButton, 'application_menu')
+        self.assertTrue(button.isVisible())
+        themes, backend, about = button.menu().actions()
+        self.assertTrue(backend.isVisible())
+        self.assertTrue(themes.isVisible())
+        self.assertTrue(about.isVisible())
+
+        submenu = backend.menu()
+        with patch.object(window, 'begin_execute_custom_action') as execute:
+            submenu.popup(button.mapToGlobal(button.rect().bottomLeft()))
+            self.qt.processEvents()
+            submenu.setActiveAction(submenu.actions()[0])
+            QTest.keyClick(submenu, Qt.Key_Return)
+            execute.assert_called_once_with(None, action)
+        window._set_lower_buttons_visible(False)
+        self.assertFalse(button.isVisible())
+        window.custom_actions = []
+        window._set_lower_buttons_visible(True)
+        self.assertTrue(button.isVisible())
+        self.assertFalse(backend.isVisible())
 
     def test_package_keys_distinguish_backend_installations_and_variants(self):
         i18n = self.window.i18n
@@ -804,9 +879,10 @@ class PackageListTest(TestCase):
             self.assertIsNone(self.window.findChild(QWidget, 'suggestions'))
             self.assertIsNone(self.window.findChild(QWidget, 'combo_categories'))
 
-            self.window._begin_loading_installed()
+            QTest.keyClick(self.window.installed_button, Qt.Key_Space)
             self.wait_for_action()
             self.assertTrue(components.is_visible(BT_REFRESH))
+            self.assertTrue(self.window.installed_button.isChecked())
             read.assert_called_once()
 
     def test_manager_filter_and_runtime_filter(self):
