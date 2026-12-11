@@ -297,3 +297,25 @@ class BulkUpgradeTest(TestCase):
         self.assertNotIn('debget-2', confirm.call_args.args[1])
         self.api.BeginUpgrade.assert_called_once_with(['debget-0', 'debget-1'], (), signature='asas', timeout=125)
         self.assertEqual(2, self.debget._native.call_count)
+
+    def test_debget_custom_confirmation_preserves_the_listed_targets(self):
+        first, second, *_ = [row.model for row in self.packages['debget']]
+        selected = [first, second]
+        watcher = Mock(should_stop=lambda: False)
+
+        def confirm(**_):
+            selected.clear()
+            return True
+
+        watcher.request_confirmation.side_effect = confirm
+        self.assertTrue(self.debget._confirm_upgrade(selected, watcher))
+        watcher.set_operation_queue.assert_called_once_with((first, second))
+        self.api.BeginUpgrade.assert_called_once_with(['debget-0', 'debget-1'], (), signature='asas', timeout=125)
+
+    def test_stop_after_debget_custom_confirmation_keeps_the_queue_pending(self):
+        packages = [row.model for row in self.packages['debget'][:2]]
+        watcher = Mock(should_stop=lambda: True, request_confirmation=lambda **_: True)
+        self.assertFalse(self.debget._confirm_upgrade(packages, watcher))
+        watcher.set_operation_queue.assert_called_once_with(tuple(packages))
+        self.api.BeginUpgrade.assert_not_called()
+        self.debget._native.assert_not_called()

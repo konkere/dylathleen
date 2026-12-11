@@ -367,6 +367,7 @@ class DebGetManager(SoftwareManager, SettingsController):
         return self._confirm_upgrade([pkg], watcher)
 
     def _confirm_upgrade(self, packages, watcher):
+        packages = tuple(packages)
         if not packages:
             watcher.print(self.i18n['debget.no_pending_upgrades'])
             return False
@@ -377,6 +378,8 @@ class DebGetManager(SoftwareManager, SettingsController):
             requirements = UpgradeRequirements([], [], [UpgradeRequirement(pkg) for pkg in packages], [])
             watcher.set_operation_queue(packages)
             watcher.report_progress(Progress(Phase.AUTHORIZING))
+            if watcher.should_stop():
+                return False
             with backend.upgrade_session(self.system_upgrade_targets(requirements)):
                 return self.upgrade(requirements, None, watcher)
         except (client.Cancelled, backend.UpgradeCancelled):
