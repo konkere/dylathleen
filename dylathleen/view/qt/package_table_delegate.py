@@ -1,5 +1,5 @@
 from PyQt5.QtCore import QSize, Qt
-from PyQt5.QtGui import QPainter
+from PyQt5.QtGui import QFont, QFontMetrics, QPainter, QPalette
 from PyQt5.QtWidgets import QLabel, QStyledItemDelegate, QStyleOptionViewItem, QToolButton
 
 from dylathleen.view.qt.package_table_model import PackageColumn, can_mark_update
@@ -64,6 +64,14 @@ class PackageTableDelegate(QStyledItemDelegate):
             option.features &= ~(QStyleOptionViewItem.HasDisplay | QStyleOptionViewItem.HasCheckIndicator)
         elif index.column() == PackageColumn.DESCRIPTION:
             option.features &= ~QStyleOptionViewItem.WrapText
+            color = self.parent().description_color
+            if color is not None:
+                option.palette.setColor(QPalette.Text, color)
+                option.palette.setColor(QPalette.HighlightedText, color)
+        elif index.column() == PackageColumn.NAME:
+            option.features &= ~QStyleOptionViewItem.WrapText
+            option.font.setWeight(QFont.DemiBold)
+            option.fontMetrics = QFontMetrics(option.font)
 
     def createEditor(self, parent, option, index):
         editor = self.parent().create_cell_widget(index)

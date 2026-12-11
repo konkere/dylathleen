@@ -1,4 +1,4 @@
-from PyQt5.QtCore import QRect, QSize
+from PyQt5.QtCore import QRect, QSize, Qt
 from PyQt5.QtWidgets import QLayout
 
 
@@ -70,6 +70,8 @@ class FlowLayout(QLayout):
             if place:
                 x = rect.x()
                 for item, width, height in row:
+                    if item.alignment() & Qt.AlignRight:
+                        x = rect.right() - width + 1
                     item.setGeometry(QRect(x, y + (row_height - height) // 2, width, height))
                     x += width + spacing
             y += row_height + spacing

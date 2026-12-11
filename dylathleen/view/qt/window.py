@@ -8,7 +8,7 @@ from typing import List, Type, Set, Tuple, Optional
 
 from PyQt5.QtCore import Qt, pyqtSignal, QRect, QSize
 from PyQt5.QtGui import QIcon, QCursor, QCloseEvent, QShowEvent
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QFrame, QAction, \
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QAction, \
     QLabel, QPlainTextEdit, QPushButton, QComboBox, QApplication, QListView, QSizePolicy, \
     QMenu, QHBoxLayout, QToolButton, QSpacerItem
 
@@ -50,6 +50,7 @@ from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPac
     NotifyInstalledLoaded, \
     IgnorePackageUpdates, SaveTheme, StartAsyncAction
 from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus
+from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style, workspace_theme_key
 from dylathleen.view.util import util, resource
 from dylathleen.view.util.translation import I18n
 
@@ -131,24 +132,27 @@ class ManageWindow(QWidget):
         self.setWindowIcon(self.icon_app)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(4)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         self.navigator = QWidget()
         self.navigator.setObjectName('navigator')
         navigation = QVBoxLayout(self.navigator)
-        navigation.setContentsMargins(0, 0, 0, 0)
-        navigation.addItem(QSpacerItem(self.NAVIGATOR_WIDTH, 0, QSizePolicy.Preferred, QSizePolicy.Fixed))
+        navigation.setContentsMargins(10, 14, 11, 10)
+        navigation.setSpacing(5)
+        navigation.addItem(QSpacerItem(self.NAVIGATOR_WIDTH - 21, 0, QSizePolicy.Minimum, QSizePolicy.Fixed))
         layout.addWidget(self.navigator)
-        separator = QFrame()
-        separator.setFrameShape(QFrame.VLine)
-        separator.setFrameShadow(QFrame.Sunken)
-        layout.addWidget(separator)
 
         self.workspace = QWidget()
         self.workspace.setObjectName('workspace')
         workspace = QVBoxLayout(self.workspace)
         workspace.setContentsMargins(0, 0, 0, 0)
+        workspace.setSpacing(0)
         layout.addWidget(self.workspace, 1)
+
+        overview = QLabel(i18n['manage_window.navigator.overview'].upper())
+        overview.setProperty('nav_heading', True)
+        navigation.addWidget(overview)
+        navigation.addSpacing(3)
 
         self.installed_button = QPushButton(i18n['manage_window.bt.installed.text'].capitalize())
         self.installed_button.setObjectName('bt_installed')
@@ -159,21 +163,37 @@ class ManageWindow(QWidget):
         self.installed_button.setChecked(True)
         self.installed_button.setEnabled(False)
         navigation.addWidget(self.installed_button)
-        navigation.addStretch()
         self.comp_manager.register_component(BT_INSTALLED, self.installed_button)
 
+        content = QWidget()
+        content.setObjectName('workspace_content')
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(15, 14, 15, 9)
+        content_layout.setSpacing(10)
+        workspace.addWidget(content, 1)
+
+        heading_row = QHBoxLayout()
+        heading_row.setSpacing(16)
+        content_layout.addLayout(heading_row)
+        heading = QLabel(i18n['manage_window.workspace.heading'])
+        heading.setObjectName('workspace_heading')
+        heading_row.addWidget(heading, 3)
         self.search_bar = QSearchBar(search_callback=self.search)
+        self.search_bar.setObjectName('catalogue_search')
+        self.search_bar.search_left_corner.hide()
         self.search_bar.set_placeholder(i18n['manage_window.catalogue_search'])
         self.search_bar.set_tooltip(i18n['window_manage.search_bar.tooltip'])
         self.search_bar.set_button_tooltip(i18n['window_manage.search_bar.button_tooltip'])
         self.search_bar.inp_search.setAccessibleName(i18n['manage_window.catalogue_search'])
         self.search_bar.search_button.setAccessibleName(i18n['window_manage.search_bar.button_tooltip'])
-        workspace.addWidget(self.search_bar)
+        self.search_bar.setMaximumWidth(360)
+        heading_row.addWidget(self.search_bar, 2)
         self.comp_manager.register_component(SEARCH_BAR, self.search_bar)
 
         controls = QWidget()
+        controls.setObjectName('workspace_controls')
         controls_layout = FlowLayout(controls, spacing=8)
-        workspace.addWidget(controls)
+        content_layout.addWidget(controls)
         self.toolbar_filters = QWidget()
         self.toolbar_filters.setObjectName('table_filters')
         filters = FlowLayout(self.toolbar_filters)
@@ -218,16 +238,26 @@ class ManageWindow(QWidget):
         self.combo_filter_type.setView(QListView())
         self.combo_filter_type.view().setCursor(QCursor(Qt.PointingHandCursor))
         self.combo_filter_type.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.combo_filter_type.setEditable(True)
-        self.combo_filter_type.lineEdit().setReadOnly(True)
-        self.combo_filter_type.lineEdit().setAlignment(Qt.AlignCenter)
         self.combo_filter_type.activated.connect(self._handle_type_filter)
-        self.combo_filter_type.addItem('--- {} ---'.format(self.i18n['type'].capitalize()), self.any_type_filter)
+        self.combo_filter_type.addItem(i18n['manage_window.navigator.all_formats'], self.any_type_filter)
         self.combo_filter_type.setAccessibleName(i18n['type'].capitalize())
-        self.comp_manager.register_component(COMBO_TYPES, self.combo_filter_type)
+        formats = QWidget()
+        formats.setObjectName('navigator_formats')
+        formats_layout = QVBoxLayout(formats)
+        formats_layout.setContentsMargins(0, 14, 0, 0)
+        formats_layout.setSpacing(7)
+        formats_heading = QLabel(i18n['manage_window.navigator.formats'].upper())
+        formats_heading.setProperty('nav_heading', True)
+        formats_heading.setBuddy(self.combo_filter_type)
+        formats_layout.addWidget(formats_heading)
+        formats_layout.addWidget(self.combo_filter_type)
+        navigation.addWidget(formats)
+        navigation.addStretch()
+        self.comp_manager.register_component(COMBO_TYPES, formats)
 
         self.input_name = QSearchBar(search_callback=self.begin_apply_filters)
         self.input_name.setObjectName('name_filter')
+        self.input_name.search_left_corner.hide()
         self.input_name.set_placeholder(self.i18n['manage_window.name_filter.placeholder'])
         self.input_name.set_tooltip(self.i18n['manage_window.name_filter.tooltip'])
         self.input_name.set_button_tooltip(self.i18n['manage_window.name_filter.button_tooltip'])
@@ -235,13 +265,15 @@ class ManageWindow(QWidget):
         self.input_name.search_button.setAccessibleName(i18n['manage_window.name_filter.button_tooltip'])
         self.comp_manager.register_component(INP_NAME, self.input_name)
 
-        for control in (self.input_name, self.combo_filter_type, self.check_updates, self.check_installed,
+        for control in (self.input_name, self.check_updates, self.check_installed,
                         self.check_apps, self.check_verified):
             filters.addWidget(control)
 
         commands = QWidget()
+        commands.setObjectName('workspace_commands')
         commands_layout = FlowLayout(commands)
         controls_layout.addWidget(commands)
+        controls_layout.setAlignment(commands, Qt.AlignRight)
 
         bt_ref = QPushButton()
         bt_ref.setObjectName('bt_refresh')
@@ -274,12 +306,13 @@ class ManageWindow(QWidget):
         self.table_apps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.table_container.layout().addWidget(self.table_apps)
 
-        workspace.addWidget(self.table_container, 1)
+        content_layout.addWidget(self.table_container, 1)
 
         self.pager = QWidget()
+        self.pager.setObjectName('pager')
         pager_layout = QHBoxLayout(self.pager)
         pager_layout.setContentsMargins(0, 0, 0, 0)
-        workspace.addWidget(self.pager, alignment=Qt.AlignRight)
+        content_layout.addWidget(self.pager, alignment=Qt.AlignRight)
         self.previous_page = QToolButton()
         self.previous_page.setArrowType(Qt.LeftArrow)
         self.previous_page.setToolTip(self.i18n['pagination.previous'])
@@ -302,7 +335,7 @@ class ManageWindow(QWidget):
         self.operation_area = QWidget()
         self.operation_area.setObjectName('operation_area')
         operation_layout = QVBoxLayout(self.operation_area)
-        operation_layout.setContentsMargins(0, 0, 0, 0)
+        operation_layout.setContentsMargins(15, 8, 15, 8)
         workspace.addWidget(self.operation_area)
 
         status_row = QHBoxLayout()
@@ -311,6 +344,7 @@ class ManageWindow(QWidget):
         self.label_status.setObjectName('label_status')
         self.label_status.setWordWrap(True)
         self.label_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._change_status()
         status_row.addWidget(self.label_status, 1)
 
         self.check_details = QCheckBox()
@@ -439,6 +473,15 @@ class ManageWindow(QWidget):
         self.thread_load_installed = NotifyInstalledLoaded()
         self.thread_load_installed.signal_loaded.connect(self._finish_loading_installed)
         self._register_groups()
+        focus_order = (
+            self.installed_button, self.combo_filter_type, settings, application_button,
+            self.search_bar.inp_search, self.search_bar.search_button, self.input_name.inp_search,
+            self.input_name.search_button, self.check_updates, self.check_installed, self.check_apps,
+            self.check_verified, bt_ref, self.bt_upgrade, self.table_apps,
+        )
+        for before, after in zip(focus_order, focus_order[1:]):
+            QWidget.setTabOrder(before, after)
+        apply_workspace_style(self, config['ui']['theme'])
         self._work_area: Optional[QRect] = None
         self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
 
@@ -480,11 +523,16 @@ class ManageWindow(QWidget):
             self.bt_cancel_action.setText(self.i18n[label].capitalize())
 
     def _change_status(self, status: str = None):
+        ready = not status
+        if self.label_status.property('ready') != ready:
+            self.label_status.setProperty('ready', ready)
+            self.label_status.style().unpolish(self.label_status)
+            self.label_status.style().polish(self.label_status)
         if status:
             self.label_status.setText(status + '...')
             self.label_status.setCursor(QCursor(Qt.WaitCursor))
         else:
-            self.label_status.setText('')
+            self.label_status.setText('● ' + self.i18n['manage_window.status.ready'])
             self.label_status.unsetCursor()
 
     def _set_table_enabled(self, enabled: bool):
@@ -1462,6 +1510,7 @@ class ManageWindow(QWidget):
     def _map_theme_action(self, theme: ThemeMetadata, menu: QMenu) -> QAction:
         def _change_theme():
             set_theme(theme_key=theme.key, app=QApplication.instance(), logger=self.context.logger)
+            apply_workspace_style(self, theme.key)
             self.thread_save_theme.theme_key = theme.key
             self.thread_save_theme.start()
 
@@ -1475,8 +1524,9 @@ class ManageWindow(QWidget):
 
     def _populate_themes_menu(self, menu: QMenu):
         menu.clear()
-        current_key = CoreConfigManager().get_config()['ui']['theme']
-        themes = sorted((theme for theme in read_all_themes_metadata() if not theme.abstract),
+        current_key = workspace_theme_key(CoreConfigManager().get_config()['ui']['theme'])
+        themes = sorted((theme for theme in read_all_themes_metadata()
+                         if not theme.abstract and (not theme.default or theme.key in WORKSPACE_PALETTES)),
                         key=lambda theme: (theme.key != current_key, theme.get_i18n_name(self.i18n)))
         if not themes or themes[0].key != current_key:
             invalid = menu.addAction(self.i18n['manage_window.bt_themes.option.invalid'])

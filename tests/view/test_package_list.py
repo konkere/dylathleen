@@ -156,6 +156,32 @@ class PackageListTest(TestCase):
         self.assertEqual(QSize(1020, 650), window.size())
         self.assertTrue(target.availableGeometry().contains(window.frameGeometry()))
 
+    def test_workspace_themes_keep_the_live_package_selection_and_geometry(self):
+        window = self.window
+        table = window.table_apps
+        self.addCleanup(self.qt.setStyleSheet, self.qt.styleSheet())
+        self.refresh_installed([
+            AppImage(name='Local image', installed=True, install_id='local', i18n=window.i18n),
+            FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, version='1'),
+        ])
+        self.assertTrue(window.navigator.isAncestorOf(window.combo_filter_type))
+        window.resize(800, 600)
+        index = table.model().index(0, PackageColumn.NAME)
+        table.setCurrentIndex(index)
+        geometry = window.geometry()
+        themes_menu = window.navigator.findChild(QPushButton, 'application_menu').menu().actions()[0].menu()
+
+        with patch.object(CoreConfigManager, 'get_config', return_value=window.config):
+            window._populate_themes_menu(themes_menu)
+        for label, color in (('Dark', '#242a32'), ('Dracula', '#21222c'), ('Light', '#f4f6f8')):
+            with self.subTest(theme=label), patch.object(window.thread_save_theme, 'start'):
+                next(action for action in themes_menu.actions() if action.text() == label).trigger()
+                QTest.qWait(20)
+                self.assertEqual(color, window.workspace.grab().toImage().pixelColor(1, 1).name())
+                self.assertEqual(geometry, window.geometry())
+                self.assertEqual(index, table.currentIndex())
+                self.assertEqual(0, table.horizontalScrollBar().maximum())
+
     def test_updates_and_actions_fit_when_long_unfiltered_rows_enter_the_table(self):
         window = self.window
         table = window.table_apps

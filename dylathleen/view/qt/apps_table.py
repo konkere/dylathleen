@@ -89,7 +89,10 @@ class PackagesTable(QTableView):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setTabKeyNavigation(False)
         self.setShowGrid(False)
+        self.setAlternatingRowColors(True)
         self.verticalHeader().setVisible(False)
+        self.verticalHeader().setDefaultSectionSize(38)
+        self.description_color = None
         header = self.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         header.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)

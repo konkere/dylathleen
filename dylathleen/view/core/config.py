@@ -57,7 +57,7 @@ class CoreConfigManager(YAMLConfigManager):
                 'hdpi': True,
                 "auto_scale": False,
                 "scale_factor": 1.0,
-                'theme': 'light',
+                'theme': 'workspace-light' if get_profile().preview else 'light',
                 'system_theme': False
 
             },
