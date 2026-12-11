@@ -214,6 +214,7 @@ class PackageListTest(TestCase):
                 self.assertEqual(0, table.horizontalScrollBar().maximum(),
                                  (table.viewport().width(), table.horizontalHeader().length()))
                 self.assertEqual(table.viewport().width(), table.horizontalHeader().length())
+                self.assertEqual(Qt.ElideRight, table.horizontalHeader().textElideMode())
                 self.assertLess(table.columnWidth(PackageColumn.DESCRIPTION), wide_description)
                 row = table.model().row_for(next(pkg for pkg in window.pkgs if pkg.model is updated))
                 for column in (PackageColumn.INSTALLATION, PackageColumn.ACTIONS, PackageColumn.UPDATES):

@@ -95,6 +95,7 @@ class PackagesTable(QTableView):
         self.description_color = None
         header = self.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setTextElideMode(Qt.ElideRight)
         header.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
         header.setMinimumSectionSize(self.ICON_COLUMN_WIDTH)
         header.setSectionResizeMode(QHeaderView.Fixed)
