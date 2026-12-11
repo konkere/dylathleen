@@ -20,7 +20,24 @@ printf '%s\n' 'panel_items = S' 'systray = 1' > "$work/tint2rc"
 tint2 -c "$work/tint2rc" > "$work/tint2.log" 2>&1 &
 
 find_window() {
-    timeout 30 xdotool search --sync --onlyvisible --name "$1" | sed -n '1p'
+    local title=$1 pid=$2 deadline=$((SECONDS + 30)) window
+    while ((SECONDS < deadline)); do
+        # Wait for the window manager to register the client for this process.
+        window=$(wmctrl -lp 2>/dev/null | awk -v pid="$pid" -v title="$title" '
+            $3 == pid {
+                id = $1
+                for (i = 1; i <= 4; i++) sub(/^[^[:space:]]+[[:space:]]+/, "")
+                if ($0 == title) { print id; exit }
+            }
+        ') || window=
+        if [[ -n $window ]] && xprop -id "$window" _NET_WM_PID >/dev/null 2>&1; then
+            printf '%d\n' "$window"
+            return
+        fi
+        sleep .1
+    done
+    printf 'Could not find window "%s" for process %s\n' "$title" "$pid" >&2
+    return 1
 }
 
 close_window() {
@@ -51,8 +68,8 @@ dylathleen --offline --logs > "$work/stable.log" 2>&1 &
 stable_pid=$!
 dylathleen-preview --offline --logs > "$work/preview.log" 2>&1 &
 preview_pid=$!
-stable_window=$(find_window '^Dylath-Leen$')
-preview_window=$(find_window '^Dylath-Leen Preview$')
+stable_window=$(find_window 'Dylath-Leen' "$stable_pid")
+preview_window=$(find_window 'Dylath-Leen Preview' "$preview_pid")
 test "$stable_window" != "$preview_window"
 xprop -id "$stable_window" WM_CLASS _NET_WM_PID | tee "$work/stable.properties"
 xprop -id "$preview_window" WM_CLASS _NET_WM_PID | tee "$work/preview.properties"
@@ -70,14 +87,14 @@ close_window "$preview_window" "$preview_pid"
 grep -q '^manage_window=' "$(dirname "$preview_config")/windows.ini"
 dylathleen-preview --offline --logs > "$work/preview-reopen.log" 2>&1 &
 preview_pid=$!
-preview_window=$(find_window '^Dylath-Leen Preview$')
+preview_window=$(find_window 'Dylath-Leen Preview' "$preview_pid")
 sleep .5
 xdotool getwindowgeometry "$preview_window" | grep 'Geometry: 1040x550'
 close_window "$preview_window" "$preview_pid"
 
 dylathleen-preview --offline --settings > "$work/preview-settings.log" 2>&1 &
 settings_pid=$!
-settings_window=$(find_window '^Settings \(Dylath-Leen Preview\)$')
+settings_window=$(find_window 'Settings (Dylath-Leen Preview)' "$settings_pid")
 close_window "$settings_window" "$settings_pid"
 grep -q '^settings_window=' "$(dirname "$preview_config")/windows.ini"
 
@@ -94,6 +111,6 @@ close_window "$stable_window" "$stable_pid"
 
 dylathleen-preview --offline > "$work/preview-after-reset.log" 2>&1 &
 preview_pid=$!
-preview_window=$(find_window '^Dylath-Leen Preview$')
+preview_window=$(find_window 'Dylath-Leen Preview' "$preview_pid")
 close_window "$preview_window" "$preview_pid"
 printf '%s\n' 'Simultaneous X11 windows, stable tray, separate themes, geometry and Preview reset passed.'
