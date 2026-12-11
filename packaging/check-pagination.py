@@ -7,7 +7,8 @@ from unittest.mock import patch
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.manage import new_manage_panel
 from dylathleen.view.core.config import CoreConfigManager
-from dylathleen.view.qt.apps_table import UpgradeToggleButton
+from dylathleen.view.qt.package_table_delegate import UpgradeToggleButton
+from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.dialog import ConfirmationDialog
 
 config = CoreConfigManager().get_default_config()
@@ -24,8 +25,9 @@ window.update_pkgs(models, as_installed=True)
 assert window.label_displayed.text() == '1–50 of 64'
 window.next_page.click()
 assert window.label_displayed.text() == '51–64 of 64'
-assert window.table_apps.rowCount() == 14 and window.pkgs[-1].model is models[-1]
-window.table_apps.cellWidget(13, 8).findChild(UpgradeToggleButton).click()
+assert window.table_apps.model().rowCount() == 14 and window.pkgs[-1].model is models[-1]
+index = window.table_apps.model().index(13, PackageColumn.UPDATES)
+window.table_apps.indexWidget(index).findChild(UpgradeToggleButton).click()
 assert not window.pkgs[-1].update_checked
 window.previous_page.click()
 assert window.label_displayed.text() == '1–50 of 64'
@@ -50,15 +52,15 @@ def filter_name(text):
 filter_name('STRING')
 assert window.label_displayed.text() == '1–1 of 1' and window.pkgs[0].model is models[-1]
 filter_name('missing')
-assert window.table_apps.rowCount() == 0 and window.label_displayed.text() == '0'
+assert window.table_apps.model().rowCount() == 0 and window.label_displayed.text() == '0'
 filter_name('')
 window.next_page.click()
 window.update_pkgs(models[:50], as_installed=True, keep_filters=True)
 assert window.page_index == 0 and window.label_displayed.text() == '1–50 of 50'
 window.display_limit = 0
 window.update_pkgs(models, as_installed=True)
-assert window.table_apps.rowCount() == 64 and window.next_page.isHidden()
+assert window.table_apps.model().rowCount() == 64 and window.next_page.isHidden()
 filter_name('STRING')
-assert window.table_apps.rowCount() == 1
+assert window.table_apps.model().rowCount() == 1
 window.stop_notifying_package_states()
 print('Pagination, substring matching, page bounds and cross-page update selection passed.')

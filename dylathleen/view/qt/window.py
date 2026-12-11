@@ -678,11 +678,9 @@ class ManageWindow(QWidget):
         self._reorganize()
 
     def _update_package_data(self, pkg: PackageView):
-        idx = pkg.table_index
-        if self.table_apps.isEnabled() and 0 <= idx < len(self.pkgs) and self.pkgs[idx] is pkg:
+        if self.table_apps.isEnabled() and any(row is pkg for row in self.pkgs):
             pkg.status = PackageViewStatus.READY
-            screen_width = get_current_screen_geometry(self).width()
-            self.table_apps.update_package(pkg, screen_width=screen_width)
+            self.table_apps.update_package(pkg)
 
     def _update_size_limits(self):
         self.setMinimumHeight(int(self._screen_geometry.height() * 0.5))

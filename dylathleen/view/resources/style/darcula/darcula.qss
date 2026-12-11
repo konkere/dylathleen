@@ -73,7 +73,7 @@ QPlainTextEdit {
     background-color: @inner_widget.background.color;
 }
 
-QScrollBar, QTableWidget QScrollBar {
+QScrollBar, QTableWidget QScrollBar, PackagesTable QScrollBar {
     background-color: @inner_widget.background.color;
 }
 
@@ -121,23 +121,23 @@ QSpinBox::up-arrow:disabled, QSpinBox::up-arrow:off, QSpinBox::down-arrow:disabl
    image: none;
 }
 
-QTableWidget {
+QTableWidget, PackagesTable {
     border: 1px solid @table.border.color;
     background-color: @inner_widget.background.color;
     selection-background-color: @table.selection.background.color;
 }
 
-QTableWidget * {
+QTableWidget *, PackagesTable * {
     background-color: none;
     color: @font.color;
 }
 
-QTableWidget QHeaderView {
+QTableWidget QHeaderView, PackagesTable QHeaderView {
     background-color: @outer_widget.background.color;
     font-weight: bold;
 }
 
-QTableWidget QToolButton:hover {
+QTableWidget QToolButton:hover, PackagesTable QToolButton:hover {
     background-color: @table.button.hover.background.color;
 }
 

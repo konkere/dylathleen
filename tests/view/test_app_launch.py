@@ -14,6 +14,7 @@ from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.bin.model import BinApplication
 from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.view.qt.apps_table import PackagesTable
+from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.components import FormQt
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
@@ -114,11 +115,9 @@ class LaunchViewTest(TestCase):
         pkg = BinApplication(program, {'version': '1'}, False, self.i18n)
         self.launcher.populate(pkg, DesktopCatalogue(()), {}, managed_path=program)
         view = PackageView(pkg, self.i18n)
-        view.table_index = 0
-        table.setRowCount(1)
-        column = table.ACTIONS_COLUMN
-        table._set_col_actions(column, view)
-        button = table.cellWidget(0, column).findChild(QToolButton, 'app_run')
+        table.update_packages([view])
+        index = table.model().index(0, PackageColumn.ACTIONS)
+        button = table.indexWidget(index).findChild(QToolButton, 'app_run')
         self.assertFalse(button.isEnabled())
         self.assertEqual(button.toolTip(), self.i18n['launch.unknown'])
         local = QPoint(0, 0)
@@ -128,6 +127,6 @@ class LaunchViewTest(TestCase):
         menu.assert_called_once_with(view, QPoint(10, 10))
         self.launcher.profiles.save(self.launcher.key(pkg), LaunchProfile(mode='gui'))
         self.launcher.populate(pkg, DesktopCatalogue(()), self.launcher.profiles.read(), managed_path=program)
-        table._set_col_actions(column, view)
-        button = table.cellWidget(0, column).findChild(QToolButton, 'app_run')
+        table.update_package(view)
+        button = table.indexWidget(index).findChild(QToolButton, 'app_run')
         self.assertTrue(button.isEnabled())

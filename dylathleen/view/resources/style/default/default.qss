@@ -44,7 +44,7 @@ QProgressBar#progress_operation_overall {
     max-height: 22px;
 }
 
-QTableWidget QToolButton {
+QTableWidget QToolButton, PackagesTable QToolButton {
     padding: 5px;
     margin-top: 3px;
     margin-bottom: 3px;
@@ -55,7 +55,7 @@ QTableWidget QToolButton#bt_task {
     margin-bottom: 1px;
 }
 
-QTableWidget QToolButton[text_only = "true"] {
+QTableWidget QToolButton[text_only = "true"], PackagesTable QToolButton[text_only = "true"] {
     min-width: 80px;
     max-width: 150px;
 }

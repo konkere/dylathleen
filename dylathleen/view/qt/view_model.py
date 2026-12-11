@@ -35,7 +35,6 @@ class PackageView:
     def __init__(self, model: SoftwarePackage, i18n: I18n, excluded_updates: set[PackageKey] | None = None):
         self._excluded_updates = set() if excluded_updates is None else excluded_updates
         self.update_model(model)
-        self.table_index = -1
         self.i18n = i18n
 
     def get_type_label(self) -> str:

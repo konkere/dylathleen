@@ -1,27 +1,25 @@
-import operator
 import os
-from functools import reduce
 from html import escape
 from logging import Logger
-from threading import Lock
-from typing import Dict, Iterable, List, Optional
+from typing import Iterable, List, Optional
 
-from PyQt5.QtCore import Qt, QSize, QSignalBlocker
-from PyQt5.QtGui import QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
-from PyQt5.QtWidgets import QTableWidget, QTableView, QMenu, QToolButton, QWidget, \
+from PyQt5.QtCore import QItemSelectionModel, Qt, QSize, QSignalBlocker
+from PyQt5.QtGui import QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
+from PyQt5.QtWidgets import QAbstractItemView, QTableView, QMenu, QToolButton, QWidget, \
     QHeaderView, QMessageBox, QLabel, QHBoxLayout, QToolBar, QSizePolicy
 
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.model import PackageStatus, CustomSoftwareAction
 from dylathleen.api.abstract.view import MessageType
-from dylathleen.commons.html import strip_html, bold
+from dylathleen.commons.html import bold
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustomToolbar
 from dylathleen.view.qt.dialog import ConfirmationDialog
+from dylathleen.view.qt.package_table_delegate import PackageTableDelegate, UpgradeToggleButton
+from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
-from dylathleen.view.util.translation import I18n
 
 
 class RuntimePinButton(QToolButton):
@@ -32,6 +30,7 @@ class RuntimePinButton(QToolButton):
         self.setAccessibleName(action_label)
         self.setToolTip(tooltip)
         self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setFixedSize(26, 26)
         self.clicked.connect(callback)
 
@@ -67,68 +66,23 @@ class RuntimePinButton(QToolButton):
             painter.drawLine(-9, -9, 9, 9)
 
 
-class UpgradeToggleButton(QToolButton):
-
-    def __init__(self, pkg: Optional[PackageView], root: QWidget, i18n: I18n, checked: bool = True,
-                 clickable: bool = True):
-        super(UpgradeToggleButton, self).__init__()
-        self.app_view = pkg
-        self.root = root
-
-        self.setCursor(QCursor(Qt.PointingHandCursor))
-        self.setCheckable(True)
-
-        if clickable:
-            self.clicked.connect(self.change_state)
-
-        if not clickable and not checked:
-            self.setProperty('enabled', 'false')
-
-        if not checked:
-            self.setChecked(True)
-            if clickable:
-                self.setProperty('toggled', 'false')
-
-        if clickable:
-            self.setToolTip('{} {}'.format(i18n['manage_window.apps_table.upgrade_toggle.tooltip'],
-                                           i18n['manage_window.apps_table.upgrade_toggle.enabled.tooltip']))
-        else:
-            if not checked:
-                self.setEnabled(False)
-
-                tooltip = i18n['{}.update.disabled.tooltip'.format(pkg.model.gem_name)]
-
-                if tooltip:
-                    self.setToolTip(tooltip)
-                else:
-                    self.setToolTip('{} {}'.format(i18n['manage_window.apps_table.upgrade_toggle.tooltip'],
-                                                   i18n['manage_window.apps_table.upgrade_toggle.disabled.tooltip']))
-            else:
-                self.setCheckable(False)
-
-    def change_state(self, not_checked: bool):
-        self.app_view.update_checked = not not_checked
-        self.setProperty('toggled', str(self.app_view.update_checked).lower())
-        self.root.update_bt_upgrade()
-        self.style().unpolish(self)
-        self.style().polish(self)
-
-
-class PackagesTable(QTableWidget):
-    COL_NUMBER = 9
-    ACTIONS_COLUMN = 7
+class PackagesTable(QTableView):
     DEFAULT_ICON_SIZE = QSize(16, 16)
 
     def __init__(self, parent: QWidget, icon_cache: MemoryCache, download_icons: bool, logger: Logger):
-        super(PackagesTable, self).__init__()
+        super().__init__(parent)
         self.setObjectName('table_packages')
-        self.setParent(parent)
         self.window = parent
         self.i18n = self.window.i18n
         self.download_icons = download_icons
         self.logger = logger
-        self.setColumnCount(self.COL_NUMBER)
-        self.setFocusPolicy(Qt.NoFocus)
+        self._table_model = PackageTableModel(self.i18n, self)
+        self.setModel(self._table_model)
+        self.setItemDelegate(PackageTableDelegate(self))
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setTabKeyNavigation(False)
+        self.screen_width = get_current_screen_geometry(self).width()
         self.setShowGrid(False)
         self.verticalHeader().setVisible(False)
         self.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -136,12 +90,9 @@ class PackagesTable(QTableWidget):
         self.setSelectionBehavior(QTableView.SelectRows)
         self._active_key: Optional[PackageKey] = None
         self._active_column = 1
-        self.currentCellChanged.connect(self._remember_active_package)
-        self.itemSelectionChanged.connect(self._remember_active_package)
-        headers = ('name', 'version', 'description', 'publisher', 'type',
-                   'table.packages.installation', 'table.packages.actions', 'updates')
-        self.setHorizontalHeaderLabels(['', *(self.i18n[key].capitalize() for key in headers)])
-        self.hideColumn(self.COL_NUMBER - 1)
+        self.selectionModel().currentChanged.connect(self._remember_active_package)
+        self.selectionModel().selectionChanged.connect(self._remember_active_package)
+        self.hideColumn(PackageColumn.UPDATES)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
         self.horizontalScrollBar().setCursor(QCursor(Qt.PointingHandCursor))
@@ -150,17 +101,15 @@ class PackagesTable(QTableWidget):
         self.file_downloader: Optional[URLFileDownloader] = None
 
         self.icon_cache = icon_cache
-        self.lock_async_data = Lock()
-        self.setRowHeight(80, 80)
         self.cache_type_icon = {}
-        self.cache_default_icon: Dict[str, QIcon] = dict()
+        self.cache_default_icon = {}
 
     def _remember_active_package(self):
         current = self.currentIndex()
         if current.isValid() and self.selectionModel().isSelected(current):
-            toolbar = self.cellWidget(current.row(), self.ACTIONS_COLUMN)
-            if toolbar is not None:
-                self._active_key = toolbar.package_view.key
+            pkg = current.data(PackageTableModel.PackageRole)
+            if pkg is not None:
+                self._active_key = pkg.key
                 self._active_column = current.column()
                 return
 
@@ -182,10 +131,12 @@ class PackagesTable(QTableWidget):
             bool(pkg.model.get_custom_actions())
 
     def contextMenuEvent(self, event):
-        row = self.rowAt(event.pos().y())
-        toolbar = self.cellWidget(row, self.ACTIONS_COLUMN) if row >= 0 else None
-        if toolbar and self.has_any_settings(toolbar.package_view):
-            self.show_pkg_actions(toolbar.package_view, event.globalPos())
+        keyboard = event.reason() == QContextMenuEvent.Keyboard
+        index = self.currentIndex() if keyboard else self.indexAt(event.pos())
+        pkg = index.data(PackageTableModel.PackageRole)
+        if pkg is not None and self.has_any_settings(pkg):
+            position = self.viewport().mapToGlobal(self.visualRect(index).bottomLeft()) if keyboard else event.globalPos()
+            self.show_pkg_actions(pkg, position)
             event.accept()
         else:
             super().contextMenuEvent(event)
@@ -269,16 +220,27 @@ class PackagesTable(QTableWidget):
                                  tooltip=tip,
                                  action=custom_action)
 
-    def refresh(self, pkg: PackageView):
-        screen_width = get_current_screen_geometry(self.parent()).width()
-        self._update_row(pkg, screen_width, update_check_enabled=False, change_update_col=False)
+    def update_package(self, pkg: PackageView):
+        row = self._table_model.row_for(pkg)
+        if row >= 0:
+            previous = self.focusWidget()
+            column = next((col for col in PackageColumn if self._editor_contains(row, col, previous)), None)
+            button_name = previous.objectName() if column is not None else ''
+            self._update_row(row)
+            if column is not None:
+                editor = self.indexWidget(self._table_model.index(row, column))
+                button = editor.findChild(QToolButton, button_name) if editor is not None else None
+                if button is not None and button.isEnabled():
+                    button.setFocus(Qt.OtherFocusReason)
+                else:
+                    self.setFocus(Qt.OtherFocusReason)
+            if self.download_icons and self._should_download_icon(pkg):
+                self._setup_file_downloader(max_workers=1, max_downloads=1)
+                self.file_downloader.get(pkg.model.icon_url, (pkg, pkg.model))
 
-    def update_package(self, pkg: PackageView, screen_width: int, change_update_col: bool = False):
-        if self.download_icons and pkg.model.icon_url and pkg.model.icon_url.startswith("http"):
-            self._setup_file_downloader(max_workers=1, max_downloads=1)
-            self.file_downloader.get(pkg.model.icon_url, pkg.table_index)
-
-        self._update_row(pkg, screen_width, change_update_col=change_update_col)
+    def _editor_contains(self, row, column, widget):
+        editor = self.indexWidget(self._table_model.index(row, column))
+        return editor is not None and widget is not None and editor.isAncestorOf(widget)
 
     def _uninstall(self, pkg: PackageView):
         if ConfirmationDialog(title=self.i18n['manage_window.apps_table.row.actions.uninstall.popup.title'],
@@ -311,99 +273,116 @@ class PackagesTable(QTableWidget):
                               confirmation_icon_type=confirm_icon).ask():
             self.window.install(pkgv)
 
-    def _update_pkg_icon(self, url_: str,  content: Optional[bytes], table_idx: int):
-        if not content:
-            return content
+    def _update_pkg_icon(self, url: str, content: Optional[bytes], target):
+        pkg, model = target
+        row = self._table_model.row_for(pkg)
+        if not content or row < 0 or pkg.model is not model or model.icon_url != url:
+            return
 
-        icon_data = self.icon_cache.get(url_)
-        icon_was_cached = True
-
+        icon_data = self.icon_cache.get(url)
         if not icon_data:
-            icon_bytes = content
-
-            if not icon_bytes:
-                return
-
-            icon_was_cached = False
             pixmap = QPixmap()
-            pixmap.loadFromData(icon_bytes)
+            if not pixmap.loadFromData(content):
+                return
+            icon_data = {'icon': QIcon(pixmap), 'bytes': content}
+            self.icon_cache.add(url, icon_data)
 
-            if not pixmap.isNull():
-                icon = QIcon(pixmap)
-                icon_data = {'icon': icon, 'bytes': icon_bytes}
-                self.icon_cache.add(url_, icon_data)
+        label = self.indexWidget(self._table_model.index(row, PackageColumn.ICON))
+        if label is not None:
+            self._update_icon(label, icon_data['icon'])
+        path = model.get_disk_icon_path()
+        if model.supports_disk_cache() and path and icon_data['bytes'] and not os.path.exists(path):
+            self.window.manager.cache_to_disk(pkg=model, icon_bytes=icon_data['bytes'], only_icon=True)
 
-        if icon_data:
-            for pkg in self.window.pkgs:
-                if pkg.table_index == table_idx and pkg.model.icon_url == url_:
-                    self._update_icon(self.cellWidget(table_idx, 0), icon_data['icon'])
-
-                    if pkg.model.supports_disk_cache() and pkg.model.get_disk_icon_path() and icon_data['bytes']:
-                        if not icon_was_cached or not os.path.exists(pkg.model.get_disk_icon_path()):
-                            self.window.manager.cache_to_disk(pkg=pkg.model, icon_bytes=icon_data['bytes'],
-                                                              only_icon=True)
+    @staticmethod
+    def _should_download_icon(pkg):
+        return bool(pkg.model.status == PackageStatus.READY and pkg.model.icon_url and RE_URL.match(pkg.model.icon_url))
 
     def update_packages(self, pkgs: List[PackageView], update_check_enabled: bool = True):
-        # Rebuilding cells also clears Qt's selection. Preserve the active key until
-        # a user changes the selection or the package leaves the underlying list.
-        with QSignalBlocker(self):
-            self.setRowCount(0)
+        # A page may hide the active package temporarily. Only user selection
+        # and a change to the underlying list clear its saved key.
+        with QSignalBlocker(self.selectionModel()):
+            self.screen_width = get_current_screen_geometry(self).width()
+            self._table_model.set_packages(pkgs, update_check_enabled)
             self.setEnabled(True)
-            self.setColumnHidden(self.COL_NUMBER - 1, not (pkgs and update_check_enabled))
-
-            if not pkgs:
-                return
-
-            screen_width = get_current_screen_geometry(self.parent()).width()
-            self.setRowCount(len(pkgs))
-            file_downloader_defined = False
+            self.setColumnHidden(PackageColumn.UPDATES, not (pkgs and update_check_enabled))
             active_row = -1
+            if self.download_icons and any(map(self._should_download_icon, pkgs)):
+                self._setup_file_downloader()
+                for pkg in pkgs:
+                    if self._should_download_icon(pkg):
+                        self.file_downloader.get(pkg.model.icon_url, (pkg, pkg.model))
 
-            for idx, pkg in enumerate(pkgs):
-                pkg.table_index = idx
+            for row, pkg in enumerate(pkgs):
+                self._update_row(row)
                 if active_row < 0 and pkg.key == self._active_key:
-                    active_row = idx
-
-                if self.download_icons and pkg.model.status == PackageStatus.READY and pkg.model.icon_url \
-                        and RE_URL.match(pkg.model.icon_url):
-                    if not file_downloader_defined:
-                        self._setup_file_downloader()
-                        file_downloader_defined = True
-
-                    self.file_downloader.get(pkg.model.icon_url, idx)
-
-                self._update_row(pkg, screen_width, update_check_enabled)
+                    active_row = row
 
             self.scrollToTop()
             if active_row >= 0:
-                column = 1 if self.isColumnHidden(self._active_column) else self._active_column
-                self.setCurrentCell(active_row, column)
+                column = PackageColumn.NAME if self.isColumnHidden(self._active_column) else self._active_column
+                index = self._table_model.index(active_row, column)
+                self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
 
-    def _update_row(self, pkg: PackageView, screen_width: int,
-                    update_check_enabled: bool = True, change_update_col: bool = True):
-        self._set_col_icon(0, pkg)
-        self._set_col_name(1, pkg, screen_width)
-        self._set_col_version(2, pkg, screen_width)
-        self._set_col_description(3, pkg, screen_width)
-        self._set_col_publisher(4, pkg, screen_width)
-        self._set_col_type(5, pkg)
-        self._set_col_installed(6, pkg)
-        self._set_col_actions(self.ACTIONS_COLUMN, pkg)
+    def uses_cell_widget(self, index):
+        column = index.column()
+        if column == PackageColumn.NAME:
+            return False
+        if column == PackageColumn.DESCRIPTION:
+            pkg = index.data(PackageTableModel.PackageRole)
+            return pkg is not None and is_installed_runtime(pkg)
+        if column == PackageColumn.UPDATES:
+            return index.data(Qt.CheckStateRole) is not None
+        return index.isValid()
 
-        if change_update_col and update_check_enabled:
-            if pkg.model.installed and not pkg.model.is_update_ignored() and pkg.model.update:
-                col_update = QCustomToolbar()
-                col_update.add_space()
-                col_update.add_widget(UpgradeToggleButton(pkg=pkg,
-                                                          root=self.window,
-                                                          i18n=self.i18n,
-                                                          checked=pkg.update_checked if pkg.model.can_be_updated() else False,
-                                                          clickable=pkg.model.can_be_updated()))
-                col_update.add_space()
-            else:
-                col_update = QLabel()
+    def create_cell_widget(self, index):
+        column = index.column()
+        pkg = index.data(PackageTableModel.PackageRole)
+        if column == PackageColumn.ICON:
+            return self._icon_widget(pkg)
+        if column == PackageColumn.VERSION:
+            return self._version_widget(pkg)
+        if column == PackageColumn.DESCRIPTION:
+            return self._runtime_widget(pkg, index.data(), index.data(Qt.ToolTipRole))
+        if column == PackageColumn.PUBLISHER:
+            return self._publisher_widget(pkg)
+        if column == PackageColumn.TYPE:
+            return self._type_widget(pkg)
+        if column == PackageColumn.INSTALLATION:
+            return self._installation_widget(pkg)
+        if column == PackageColumn.ACTIONS:
+            return self._actions_widget(pkg)
+        if column == PackageColumn.UPDATES:
+            toolbar = QCustomToolbar()
+            toolbar.add_space()
+            toolbar.add_widget(UpgradeToggleButton(pkg, self.i18n, lambda checked: self._mark_update(pkg, checked)))
+            toolbar.add_space()
+            return toolbar
+        return None
 
-            self.setCellWidget(pkg.table_index, 8, col_update)
+    def _mark_update(self, pkg, checked):
+        index = self._table_model.index(self._table_model.row_for(pkg), PackageColumn.UPDATES)
+        if self.isEnabled() and self._table_model.setData(index, Qt.Checked if checked else Qt.Unchecked, Qt.CheckStateRole):
+            self.window.update_bt_upgrade()
+
+    def _update_row(self, row):
+        for column in PackageColumn:
+            index = self._table_model.index(row, column)
+            if self.isPersistentEditorOpen(index):
+                self.closePersistentEditor(index)
+            if self.uses_cell_widget(index):
+                self.openPersistentEditor(index)
+
+        first = self._table_model.index(row, PackageColumn.ICON)
+        last = self._table_model.index(row, PackageColumn.UPDATES)
+        self._table_model.dataChanged.emit(first, last)
+        height = self.verticalHeader().defaultSectionSize()
+        if is_installed_runtime(self._table_model.package_at(row)):
+            for column in (PackageColumn.VERSION, PackageColumn.DESCRIPTION):
+                editor = self.indexWidget(self._table_model.index(row, column))
+                if editor is not None:
+                    height = max(height, editor.sizeHint().height())
+        self.setRowHeight(row, height)
 
     def _gen_row_button(self, text: str, name: str, callback, tip: Optional[str] = None) -> QToolButton:
         col_bt = QToolButton()
@@ -411,6 +390,7 @@ class PackagesTable(QTableWidget):
         col_bt.setObjectName(name)
         col_bt.setCursor(QCursor(Qt.PointingHandCursor))
         col_bt.setText(text)
+        col_bt.setFocusPolicy(Qt.StrongFocus)
         col_bt.clicked.connect(callback)
 
         if tip:
@@ -418,7 +398,7 @@ class PackagesTable(QTableWidget):
 
         return col_bt
 
-    def _set_col_installed(self, col: int, pkg: PackageView):
+    def _installation_widget(self, pkg: PackageView):
         toolbar = QCustomToolbar()
         toolbar.add_space()
 
@@ -450,9 +430,9 @@ class PackagesTable(QTableWidget):
 
         toolbar.add_widget(item)
         toolbar.add_space()
-        self.setCellWidget(pkg.table_index, col, toolbar)
+        return toolbar
 
-    def _set_col_type(self, col: int, pkg: PackageView):
+    def _type_widget(self, pkg: PackageView):
         icon_data = self.cache_type_icon.get(pkg.model.get_type())
 
         if icon_data is None:
@@ -466,9 +446,9 @@ class PackagesTable(QTableWidget):
         col_type_icon.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
         col_type_icon.setPixmap(icon_data['px'])
         col_type_icon.setToolTip(icon_data['tip'])
-        self.setCellWidget(pkg.table_index, col, col_type_icon)
+        return col_type_icon
 
-    def _set_col_version(self, col: int, pkg: PackageView, screen_width: int):
+    def _version_widget(self, pkg: PackageView):
         label_version = QLabel(str(pkg.model.version if pkg.model.version else '?'))
         label_version.setObjectName('app_version')
         label_version.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -500,7 +480,7 @@ class PackagesTable(QTableWidget):
                       f"{self.i18n['version.latest']}: {pkg.model.latest_version})"
             label_version.setText(f"{label_version.text()} > {pkg.model.latest_version}")
 
-            if label_version.sizeHint().width() / screen_width > 0.22:
+            if label_version.sizeHint().width() / self.screen_width > 0.22:
                 label_version.setText(pkg.model.latest_version)
 
         if pkg.model.update and not pkg.model.is_update_ignored():
@@ -518,7 +498,7 @@ class PackagesTable(QTableWidget):
             else:
                 label_version.setText(f'{label_version.text()}\n{status or check_message}')
 
-        if getattr(pkg.model, 'runtime', False) and pkg.model.installed and pkg.model.get_type() == 'flatpak':
+        if is_installed_runtime(pkg):
             model = pkg.model
             if model.branch:
                 branch = self.i18n['flatpak.runtime.branch'].format(model.branch)
@@ -541,7 +521,7 @@ class PackagesTable(QTableWidget):
                 item.layout().addWidget(QLabel(self.i18n['flatpak.pin.unknown']))
 
         item.setToolTip(tooltip)
-        self.setCellWidget(pkg.table_index, col, item)
+        return item
 
     def _read_default_icon(self, pkgv: PackageView):
         icon_path = pkgv.model.get_default_icon_path()
@@ -553,7 +533,7 @@ class PackagesTable(QTableWidget):
 
         return icon
 
-    def _set_col_icon(self, col: int, pkg: PackageView):
+    def _icon_widget(self, pkg: PackageView):
         icon_path = pkg.model.get_disk_icon_path()
         if pkg.model.installed and pkg.model.supports_disk_cache() and icon_path:
             if icon_path.startswith('/'):
@@ -588,28 +568,7 @@ class PackagesTable(QTableWidget):
         col_icon.setProperty('icon', 'true')
         col_icon.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
         self._update_icon(col_icon, icon)
-        self.setCellWidget(pkg.table_index, col, col_icon)
-
-    def _set_col_name(self, col: int, pkg: PackageView, screen_width: int):
-        col_name = QLabel()
-        col_name.setObjectName('app_name')
-        col_name.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
-
-        name = pkg.model.get_display_name().strip()
-        if name:
-            col_name.setToolTip('{}: {}'.format(self.i18n['app.name'].lower(), pkg.model.get_name_tooltip()))
-        else:
-            name = '...'
-            col_name.setToolTip(self.i18n['app.name'].lower())
-
-        col_name.setText(name)
-        screen_perc = col_name.sizeHint().width() / screen_width
-
-        if screen_perc > 0.15:
-            max_chars = int(len(name) * 0.15 / screen_perc) - 3
-            col_name.setText(name[0:max_chars] + '...')
-
-        self.setCellWidget(pkg.table_index, col, col_name)
+        return col_icon
 
     def _update_icon(self, label: QLabel, icon: QIcon):
         label.setPixmap(icon.pixmap(self._get_icon_size(icon)))
@@ -618,55 +577,30 @@ class PackagesTable(QTableWidget):
         sizes = icon.availableSizes()
         return sizes[-1] if sizes else self.DEFAULT_ICON_SIZE
 
-    def _set_col_description(self, col: int, pkg: PackageView, screen_width: int):
-        item = QLabel()
+    def _runtime_widget(self, pkg, description, tooltip):
+        model = pkg.model
+        item = QLabel(description)
         item.setObjectName('app_description')
         item.setTextFormat(Qt.PlainText)
+        item.setToolTip(tooltip or '')
+        item.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        item.setMinimumWidth(0)
+        item.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
-        if pkg.model.description is not None or not pkg.model.is_application() or pkg.model.status == PackageStatus.READY:
-            desc = pkg.model.description.split('\n')[0] if pkg.model.description else pkg.model.description
+        toolbar = QCustomToolbar(spacing=8, alignment=Qt.AlignVCenter)
+        toolbar.layout().addWidget(item, 1)
+        if model.runtime_apps is None:
+            toolbar.add_widget(QLabel(self.i18n['flatpak.runtime.unknown']))
         else:
-            desc = '...'
-
-        if desc and desc != '...':
-            desc = strip_html(desc)
-
-        item.setText(desc)
-
-        current_width_perc = item.sizeHint().width() / screen_width
-        if current_width_perc > 0.18:
-            max_width = int(len(desc) * 0.18 / current_width_perc) - 3
-            desc = desc[0:max_width] + '...'
-            item.setText(desc)
-
-        if pkg.model.description:
-            item.setToolTip('<p>' + escape(pkg.model.description).replace('\n', '<br>') + '</p>')
-
-        if getattr(pkg.model, 'runtime', False) and pkg.model.installed and pkg.model.get_type() == 'flatpak':
-            model = pkg.model
-            toolbar = QCustomToolbar(spacing=8, alignment=Qt.AlignVCenter)
-            item.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-            item.setMinimumWidth(0)
-            item.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-            toolbar.layout().addWidget(item, 1)
-            if model.runtime_apps is None:
-                toolbar.add_widget(QLabel(self.i18n['flatpak.runtime.unknown']))
-            else:
-                label = self.i18n['flatpak.runtime.apps'].format(len(model.runtime_apps))
-                details = [f'{model.ref} ({model.installation})']
-                if model.extension_parents:
-                    details.extend([self.i18n['flatpak.runtime.parents'], *model.extension_parents])
-                button = self._gen_row_button(label, 'flatpak_runtime_apps',
-                                              lambda: self._show_runtime_apps(model), '\n'.join(details))
-                button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-                toolbar.add_widget(button)
-            item = toolbar
-            version_cell = self.cellWidget(pkg.table_index, 2)
-            if version_cell:
-                height = max(version_cell.sizeHint().height(), toolbar.sizeHint().height())
-                self.setRowHeight(pkg.table_index, max(self.verticalHeader().defaultSectionSize(), height))
-
-        self.setCellWidget(pkg.table_index, col, item)
+            label = self.i18n['flatpak.runtime.apps'].format(len(model.runtime_apps))
+            details = [f'{model.ref} ({model.installation})']
+            if model.extension_parents:
+                details.extend([self.i18n['flatpak.runtime.parents'], *model.extension_parents])
+            button = self._gen_row_button(label, 'flatpak_runtime_apps',
+                                          lambda: self._show_runtime_apps(model), '\n'.join(details))
+            button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            toolbar.add_widget(button)
+        return toolbar
 
     def _show_runtime_apps(self, model):
         lines = [f'{model.ref} ({model.installation})']
@@ -679,7 +613,7 @@ class PackagesTable(QTableWidget):
             lines.append(self.i18n['flatpak.runtime.none'])
         QMessageBox.information(self, self.i18n['flatpak.runtime.title'], '<br>'.join(map(escape, lines)))
 
-    def _set_col_publisher(self, col: int, pkg: PackageView, screen_width: int):
+    def _publisher_widget(self, pkg: PackageView):
         item = QToolBar()
 
         publisher = pkg.model.get_publisher()
@@ -694,7 +628,7 @@ class PackagesTable(QTableWidget):
 
             if publisher:
                 lb_name.setText(publisher)
-                screen_perc = lb_name.sizeHint().width() / screen_width
+                screen_perc = lb_name.sizeHint().width() / self.screen_width
 
                 if screen_perc > 0.12:
                     max_chars = int(len(publisher) * 0.12 / screen_perc) - 3
@@ -723,11 +657,10 @@ class PackagesTable(QTableWidget):
             else:
                 lb_name.setText(lb_name.text() + "   ")
 
-        self.setCellWidget(pkg.table_index, col, item)
+        return item
 
-    def _set_col_actions(self, col: int, pkg: PackageView):
+    def _actions_widget(self, pkg: PackageView):
         toolbar = QCustomToolbar()
-        toolbar.package_view = pkg
         toolbar.setObjectName('app_actions')
         toolbar.add_space()
 
@@ -737,6 +670,8 @@ class PackagesTable(QTableWidget):
 
             bt = IconButton(i18n=self.i18n, action=run, tooltip=self.i18n['action.run.tooltip'])
             bt.setObjectName('app_run')
+            bt.setAccessibleName(self.i18n['action.run.tooltip'])
+            bt.setFocusPolicy(Qt.StrongFocus)
 
             if not pkg.model.can_be_run():
                 bt.setEnabled(False)
@@ -755,6 +690,8 @@ class PackagesTable(QTableWidget):
 
             bt = IconButton(i18n=self.i18n, action=handle_custom_actions, tooltip=self.i18n['action.settings.tooltip'])
             bt.setObjectName('app_actions')
+            bt.setAccessibleName(self.i18n['action.settings.tooltip'])
+            bt.setFocusPolicy(Qt.StrongFocus)
             bt.setEnabled(bool(settings))
             toolbar.layout().addWidget(bt)
 
@@ -765,6 +702,8 @@ class PackagesTable(QTableWidget):
             bt = IconButton(i18n=self.i18n, action=show_screenshots,
                             tooltip=self.i18n['action.screenshots.tooltip'])
             bt.setObjectName('app_screenshots')
+            bt.setAccessibleName(self.i18n['action.screenshots.tooltip'])
+            bt.setFocusPolicy(Qt.StrongFocus)
 
             if not pkg.model.has_screenshots():
                 bt.setEnabled(False)
@@ -777,16 +716,18 @@ class PackagesTable(QTableWidget):
 
         bt = IconButton(i18n=self.i18n, action=show_info, tooltip=self.i18n['action.info.tooltip'])
         bt.setObjectName('app_info')
+        bt.setAccessibleName(self.i18n['action.info.tooltip'])
+        bt.setFocusPolicy(Qt.StrongFocus)
         bt.setEnabled(bool(pkg.model.has_info()))
         toolbar.layout().addWidget(bt)
 
-        self.setCellWidget(pkg.table_index, col, toolbar)
+        return toolbar
 
     def change_headers_policy(self, policy: QHeaderView = QHeaderView.ResizeToContents, maximized: bool = False):
         header_horizontal = self.horizontalHeader()
-        for i in range(self.columnCount()):
+        for i in PackageColumn:
             if maximized:
-                if i == 3:
+                if i == PackageColumn.DESCRIPTION:
                     header_horizontal.setSectionResizeMode(i, QHeaderView.Stretch)
                 else:
                     header_horizontal.setSectionResizeMode(i, QHeaderView.ResizeToContents)
@@ -794,7 +735,7 @@ class PackagesTable(QTableWidget):
                 header_horizontal.setSectionResizeMode(i, policy)
 
     def get_width(self):
-        return reduce(operator.add, [self.columnWidth(i) for i in range(self.columnCount())])
+        return self.horizontalHeader().length()
 
     def _setup_file_downloader(self, max_workers: int = 50, max_downloads: int = -1) -> None:
         self.file_downloader = URLFileDownloader(logger=self.logger,

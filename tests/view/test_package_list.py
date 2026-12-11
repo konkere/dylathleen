@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QPushButton, QTableWidget, QWidget
+from PyQt5.QtWidgets import QApplication, QPushButton, QStyleOptionViewItem, QWidget
 
 from dylathleen.api.abstract.controller import SearchResult, TransactionResult
 from dylathleen.api.abstract.model import CustomSoftwareAction
@@ -25,8 +25,10 @@ from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.manage import new_manage_panel
 from dylathleen.view.core.config import CoreConfigManager
-from dylathleen.view.qt.apps_table import PackagesTable, UpgradeToggleButton
-from dylathleen.view.qt.view_model import package_view_key
+from dylathleen.view.qt.apps_table import PackagesTable
+from dylathleen.view.qt.package_table_delegate import UpgradeToggleButton
+from dylathleen.view.qt.package_table_model import PackageColumn
+from dylathleen.view.qt.view_model import PackageView, package_view_key
 from dylathleen.view.qt.window import BT_INSTALLED, BT_REFRESH, SEARCH_BAR
 from dylathleen.view.util.translation import get_locale_keys
 
@@ -72,7 +74,7 @@ class PackageListTest(TestCase):
 
     def update_toggle(self, row=0):
         table = self.window.table_apps
-        return table.cellWidget(row, table.COL_NUMBER - 1).findChild(UpgradeToggleButton)
+        return table.indexWidget(table.model().index(row, PackageColumn.UPDATES)).findChild(UpgradeToggleButton)
 
     def test_package_keys_distinguish_backend_installations_and_variants(self):
         i18n = self.window.i18n
@@ -164,39 +166,39 @@ class PackageListTest(TestCase):
 
         name_cell = table.visualRect(table.model().index(0, 1))
         QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=name_cell.center())
-        self.assertEqual(0, table.currentRow())
+        self.assertEqual(0, table.currentIndex().row())
         self.update_toggle().click()
         self.assertFalse(window.pkgs[0].update_checked)
-        self.assertEqual(0, table.currentRow())
+        self.assertEqual(0, table.currentIndex().row())
 
         window.next_page.click()
-        self.assertEqual(-1, table.currentRow())
+        self.assertEqual(-1, table.currentIndex().row())
         self.assertTrue(window.pkgs[0].update_checked)
         window.previous_page.click()
-        self.assertEqual(0, table.currentRow())
-        self.assertEqual(1, table.currentColumn())
+        self.assertEqual(0, table.currentIndex().row())
+        self.assertEqual(1, table.currentIndex().column())
 
         self.filter_name('beta')
-        self.assertEqual(-1, table.currentRow())
+        self.assertEqual(-1, table.currentIndex().row())
         self.filter_name('missing')
-        self.assertEqual(-1, table.currentRow())
+        self.assertEqual(-1, table.currentIndex().row())
         self.filter_name('')
-        self.assertEqual(0, table.currentRow())
-        self.assertIs(window.pkgs[table.currentRow()].model, alpha)
+        self.assertEqual(0, table.currentIndex().row())
+        self.assertIs(window.pkgs[table.currentIndex().row()].model, alpha)
         self.assertTrue(table.selectionModel().isSelected(table.currentIndex()))
         self.assertFalse(window.pkgs[0].update_checked)
 
         self.search_catalogue('beta', installed=[beta])
-        self.assertEqual(-1, table.currentRow())
+        self.assertEqual(-1, table.currentIndex().row())
         window.findChild(QPushButton, 'bt_installed').click()
         self.wait_for_action()
-        self.assertEqual(0, table.currentRow())
+        self.assertEqual(0, table.currentIndex().row())
         self.assertIs(window.pkgs[0].model, alpha)
         self.assertFalse(window.pkgs[0].update_checked)
 
         table.clearSelection()
         self.filter_name('')
-        self.assertEqual(-1, table.currentRow())
+        self.assertEqual(-1, table.currentIndex().row())
 
     def test_active_row_tracks_flatpak_scope_across_snapshots(self):
         def flatpak(scope, version):
@@ -211,18 +213,18 @@ class PackageListTest(TestCase):
 
         refreshed_user, refreshed_system = flatpak('user', '2'), flatpak('system', '2')
         self.refresh_installed([refreshed_user, refreshed_system], pkg_types={FlatpakApplication})
-        self.assertEqual(1, table.currentRow())
+        self.assertEqual(1, table.currentIndex().row())
         self.assertIs(window.pkgs[1].model, refreshed_system)
 
         final_system, final_user = flatpak('system', '3'), flatpak('user', '3')
         self.refresh_installed([final_system, final_user])
-        self.assertEqual(0, table.currentRow())
+        self.assertEqual(0, table.currentIndex().row())
         self.assertIs(window.pkgs[0].model, final_system)
 
         self.refresh_installed([final_user], pkg_types={FlatpakApplication})
-        self.assertEqual(-1, table.currentRow())
+        self.assertEqual(-1, table.currentIndex().row())
         self.refresh_installed([final_system, final_user])
-        self.assertEqual(-1, table.currentRow())
+        self.assertEqual(-1, table.currentIndex().row())
 
     def test_failed_inventory_read_keeps_active_row_and_manual_update_mark(self):
         window = self.window
@@ -238,7 +240,7 @@ class PackageListTest(TestCase):
             self.wait_for_action()
             report_error.assert_called_once()
 
-        self.assertEqual(0, window.table_apps.currentRow())
+        self.assertEqual(0, window.table_apps.currentIndex().row())
         self.assertIs(window.pkgs[0].model, app)
         self.assertFalse(window.pkgs[0].update_checked)
 
@@ -282,8 +284,8 @@ class PackageListTest(TestCase):
         self.assertIs(refreshed, window.pkgs_installed[0].model)
         self.assertIs(flatpak, window.pkgs_installed[1].model)
         self.assertIs(snap, window.pkgs_installed[2].model)
-        self.assertIs(flatpak, window.pkgs[window.table_apps.currentRow()].model)
-        self.assertEqual(0, window.table_apps.currentRow())
+        self.assertIs(flatpak, window.pkgs[window.table_apps.currentIndex().row()].model)
+        self.assertEqual(0, window.table_apps.currentIndex().row())
         self.assertFalse(window.pkgs[0].update_checked)
 
     def search_catalogue(self, word, installed=(), new=()):
@@ -315,7 +317,7 @@ class PackageListTest(TestCase):
 
         self.assertIsNone(source.install_id)
         self.assertEqual('installed-alpha', window.pkgs[0].model.install_id)
-        self.assertEqual(0, window.table_apps.currentRow())
+        self.assertEqual(0, window.table_apps.currentIndex().row())
         self.assertEqual(['Alpha', 'Zulu'], [row.name for row in window.pkgs_installed])
 
     def test_cancelled_install_does_not_apply_staged_model_fields(self):
@@ -338,7 +340,7 @@ class PackageListTest(TestCase):
         self.assertEqual([], window.pkgs_installed)
         self.assertIsNone(source.install_id)
         self.assertEqual(package_view_key(source), window.pkgs[0].key)
-        self.assertEqual(0, window.table_apps.currentRow())
+        self.assertEqual(0, window.table_apps.currentIndex().row())
 
     def test_partial_install_applies_only_confirmed_changes_across_backends(self):
         window = self.window
@@ -389,7 +391,7 @@ class PackageListTest(TestCase):
         self.assertIs(window.pkgs[0].model, first)
         self.assertEqual('1–1 of 1', window.label_displayed.text())
         self.assertTrue(window.next_page.isHidden())
-        self.assertEqual(-1, window.table_apps.currentRow())
+        self.assertEqual(-1, window.table_apps.currentIndex().row())
 
     def test_custom_queue_refreshes_after_a_partial_cancel_but_not_after_preflight_cancel(self):
         window = self.window
@@ -423,7 +425,7 @@ class PackageListTest(TestCase):
             notify.assert_called_once()
 
         self.assertIs(current, window.pkgs[0].model)
-        self.assertEqual(0, window.table_apps.currentRow())
+        self.assertEqual(0, window.table_apps.currentIndex().row())
 
     def test_repeated_inventory_filters_reset_page_and_update_the_range(self):
         window = self.window
@@ -447,7 +449,7 @@ class PackageListTest(TestCase):
 
         self.filter_name('missing')
         self.assertEqual('0', window.label_displayed.text())
-        self.assertEqual(0, window.table_apps.rowCount())
+        self.assertEqual(0, window.table_apps.model().rowCount())
         self.assertTrue(window.previous_page.isHidden())
         self.assertTrue(window.next_page.isHidden())
 
@@ -493,7 +495,7 @@ class PackageListTest(TestCase):
         self.assertEqual(-1, window.combo_filter_type.findData('flatpak'))
         self.refresh_installed([])
         self.assertEqual([], window.pkgs_installed)
-        self.assertEqual(0, window.table_apps.rowCount())
+        self.assertEqual(0, window.table_apps.model().rowCount())
 
     def test_inventory_ordering_preserves_search_relevance_before_pagination(self):
         window = self.window
@@ -517,7 +519,7 @@ class PackageListTest(TestCase):
         self.refresh_installed([exact, substring, AppImage(name='Local', installed=True),
                                 AppImage(name='Extra', installed=True)])
         self.search_catalogue('beta', installed=[substring, exact], new=[other, prefix])
-        update_column = window.table_apps.COL_NUMBER - 1
+        update_column = PackageColumn.UPDATES
         self.assertTrue(window.table_apps.isColumnHidden(update_column))
         window.next_page.click()
 
@@ -573,7 +575,7 @@ class PackageListTest(TestCase):
 
         self.filter_name('beta')
         self.assertEqual('1–2 of 2', window.label_displayed.text())
-        self.assertFalse(window.table_apps.isColumnHidden(window.table_apps.COL_NUMBER - 1))
+        self.assertFalse(window.table_apps.isColumnHidden(PackageColumn.UPDATES))
         window.check_updates.click()
         self.wait_for_action()
         self.assertEqual('1–1 of 1', window.label_displayed.text())
@@ -591,7 +593,7 @@ class PackageListTest(TestCase):
             self.wait_for_action()
             read.assert_called_once()
             self.assertTrue(self.window.installed_loaded)
-            self.assertEqual(0, self.window.table_apps.rowCount())
+            self.assertEqual(0, self.window.table_apps.model().rowCount())
             self.assertEqual('0', self.window.label_displayed.text())
             self.assertTrue(components.is_visible(SEARCH_BAR))
             self.assertTrue(components.is_visible(BT_REFRESH))
@@ -602,7 +604,7 @@ class PackageListTest(TestCase):
                 self.wait_for_action()
                 search.assert_called_once_with(words='missing', disk_loader=None, limit=-1)
 
-            self.assertEqual(0, self.window.table_apps.rowCount())
+            self.assertEqual(0, self.window.table_apps.model().rowCount())
             self.assertTrue(components.is_visible(SEARCH_BAR))
             self.assertTrue(components.is_visible(BT_INSTALLED))
             self.assertIsNone(self.window.findChild(QWidget, 'suggestions'))
@@ -659,9 +661,13 @@ class PackageListTest(TestCase):
         long_summary = 'Detailed package summary. ' * 14
         recipe = catalogue.Recipe('demo', '99-local', '', {'SUMMARY': long_summary})
         locales = Path(catalogue.__file__).parent / 'resources/locale'
-        table = QTableWidget(1, 1)
+        owner = QWidget()
+        owner.i18n = self.window.i18n
+        table = PackagesTable(owner, None, False, logging.getLogger(__name__))
         table.setFixedSize(196, 74)
-        table.setColumnWidth(0, 144)
+        for column in PackageColumn:
+            table.setColumnHidden(column, column != PackageColumn.DESCRIPTION)
+        table.setColumnWidth(PackageColumn.DESCRIPTION, 144)
         table.show()
         self.addCleanup(table.close)
         for language in ('en', 'ru'):
@@ -674,15 +680,16 @@ class PackageListTest(TestCase):
                     manager._set_snapshot({'debget': {'demo': ('1', 'installed', 'github')},
                                            'stale': ['debget:demo'], 'updates': candidate})
                     app, = manager._apps(read_launch=False)
-                    row = SimpleNamespace(model=app, table_index=0)
+                    table.update_packages([PackageView(app, owner.i18n)], update_check_enabled=False)
+                    index = table.model().index(0, PackageColumn.DESCRIPTION)
                     for screen_width in (620, 800):
-                        PackagesTable._set_col_description(table, 0, row, screen_width)
+                        table.screen_width = screen_width
                         self.qt.processEvents()
-                        cell = table.cellWidget(0, 0)
-                        if screen_width == 800:
-                            self.assertEqual(cell.text(), i18n[key])
-                        else:
-                            self.assertTrue(cell.text().startswith(i18n[key].split()[0]))
-                        self.assertTrue(cell.toolTip().startswith('<p>' + i18n[key] + '<br>'))
-                        self.assertLessEqual(cell.sizeHint().width(), table.columnWidth(0))
+                        option = QStyleOptionViewItem()
+                        table.itemDelegate().initStyleOption(option, index)
+                        self.assertEqual(index.data(), i18n[key])
+                        self.assertTrue(option.text.startswith(i18n[key].split()[0]))
+                        self.assertTrue(index.data(Qt.ToolTipRole).startswith('<p>' + i18n[key] + '<br>'))
+                        self.assertLessEqual(option.fontMetrics.horizontalAdvance(option.text),
+                                             table.columnWidth(PackageColumn.DESCRIPTION))
                         self.assertFalse(table.horizontalScrollBar().isVisible())

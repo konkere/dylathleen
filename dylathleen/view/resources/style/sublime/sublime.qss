@@ -3,21 +3,21 @@ QWidget, QWidget QToolTip {
     color: @font.color;
 }
 
-QTableWidget {
+QTableWidget, PackagesTable {
     background-color: @inner_widget.background.color;
     selection-background-color: @menu.item.selected.background.color;
 }
 
-QTableWidget * {
+QTableWidget *, PackagesTable * {
     background-color: none;
     color: @font.color;
 }
 
-QTableWidget QAbstractButton {
+QTableWidget QAbstractButton, PackagesTable QAbstractButton {
     background-color: @outer_widget.background.color;
 }
 
-QTableWidget QHeaderView {
+QTableWidget QHeaderView, PackagesTable QHeaderView {
     background-color: @outer_widget.background.color;
     font-weight: bold;
 }
@@ -66,7 +66,7 @@ QProgressBar::chunk {
     background-color: @progressbar.fill.color;
 }
 
-QScrollBar, QTableWidget QScrollBar {
+QScrollBar, QTableWidget QScrollBar, PackagesTable QScrollBar {
     background-color: @inner_widget.background.color;
 }
 

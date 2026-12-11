@@ -786,30 +786,21 @@ class NotifyPackagesReady(QThread):
     def run(self):
         timeout = datetime.now() + timedelta(seconds=15)
 
-        to_verify = {p.table_index: p for p in self.pkgs}
-        while self.work and datetime.now() < timeout:
-            to_remove = []
-            for idx, pkg in to_verify.items():
+        to_verify = tuple(self.pkgs)
+        while to_verify and self.work and datetime.now() < timeout:
+            waiting = []
+            for pkg in to_verify:
                 if not self.work:
                     break
                 elif pkg.model.status == PackageStatus.READY:
-                    to_remove.append(idx)
                     if pkg.status == PackageViewStatus.LOADING:
                         self.signal_changed.emit(pkg)
+                else:
+                    waiting.append(pkg)
 
-            if not self.work:
-                break
-
-            if datetime.now() >= timeout:
-                break
-
-            for idx in to_remove:
-                del to_verify[idx]
-
-            if not to_verify:
-                break
-
-            self.msleep(100)
+            to_verify = waiting
+            if to_verify and self.work:
+                self.msleep(100)
 
         self.pkgs = None
         self.work = True
