@@ -176,12 +176,16 @@ class PackageListTest(TestCase):
         for label, color in (('Dark', '#242a32'), ('Dracula', '#21222c'), ('Light', '#f4f6f8')):
             with self.subTest(theme=label), patch.object(window.thread_save_theme, 'start'):
                 next(action for action in themes_menu.actions() if action.text() == label).trigger()
-                QTest.qWait(60)
                 self.assertEqual(color, window.workspace.grab().toImage().pixelColor(1, 1).name())
+                deadline = monotonic() + 2
+                while (table.horizontalHeader().length() != table.viewport().width() or
+                       table.horizontalScrollBar().maximum()):
+                    if monotonic() >= deadline:
+                        self.fail((table.viewport().width(), table.horizontalHeader().length(),
+                                   table.horizontalScrollBar().maximum()))
+                    QTest.qWait(10)
                 self.assertEqual(geometry, window.geometry())
                 self.assertEqual(index, table.currentIndex())
-                self.assertEqual(0, table.horizontalScrollBar().maximum(),
-                                 (table.viewport().width(), table.horizontalHeader().length()))
 
     def test_updates_and_actions_fit_when_long_unfiltered_rows_enter_the_table(self):
         window = self.window
