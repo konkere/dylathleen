@@ -62,6 +62,8 @@ class PackageTableDelegate(QStyledItemDelegate):
         if self.parent().uses_cell_widget(index):
             option.text = ''
             option.features &= ~(QStyleOptionViewItem.HasDisplay | QStyleOptionViewItem.HasCheckIndicator)
+        elif index.column() == PackageColumn.DESCRIPTION:
+            option.features &= ~QStyleOptionViewItem.WrapText
 
     def createEditor(self, parent, option, index):
         editor = self.parent().create_cell_widget(index)

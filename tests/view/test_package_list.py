@@ -9,10 +9,10 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QPoint, QRect, QSize, Qt, QTimer
-from PyQt5.QtGui import QIcon, QPixmap
+from PyQt5.QtGui import QHelpEvent, QIcon, QPixmap
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
-    QStyleOptionViewItem, QToolButton, QWidget
+    QStyleOptionViewItem, QToolButton, QToolTip, QWidget
 
 from dylathleen.api.abstract.controller import SearchResult, TransactionResult
 from dylathleen.api.abstract.model import CustomSoftwareAction
@@ -164,10 +164,12 @@ class PackageListTest(TestCase):
         window.resize(1550, 850)
         updated = FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, update=True,
                                      version='0.22~ubuntu22.04', latest_version='0.23~ubuntu22.04')
+        summary = ('Long description from the catalogue. ' * 14).rstrip()
+        description = summary + '\nFull catalogue details & notes.'
         others = [AppImage(name='Long package name from the installed list ' + str(row), installed=True,
                            install_id=str(row), version='0.30.0-build20261211-linux-x86_64-testing-' + str(row),
                            author='Publisher with a long name from the backend catalogue',
-                           description='Long description from the catalogue. ' * 14, i18n=window.i18n)
+                           description=description, i18n=window.i18n)
                   for row in range(32)]
         self.refresh_installed([updated, *others])
         self.assertTrue(window.check_updates.isChecked())
@@ -194,6 +196,23 @@ class PackageListTest(TestCase):
                     for button in editor.findChildren(QToolButton):
                         self.assertTrue(editor.rect().contains(button.geometry()),
                                         (column, editor.rect(), button.objectName(), button.geometry()))
+
+        row = table.model().row_for(next(pkg for pkg in window.pkgs if pkg.model is others[0]))
+        index = table.model().index(row, PackageColumn.DESCRIPTION)
+        table.scrollTo(index)
+        option = table.viewOptions()
+        option.rect = table.visualRect(index)
+        table.itemDelegate().initStyleOption(option, index)
+        self.assertEqual(summary, option.text)
+        self.assertGreater(option.fontMetrics.horizontalAdvance(summary), option.rect.width())
+        self.assertFalse(option.features & QStyleOptionViewItem.WrapText)
+        self.assertEqual(Qt.ElideRight, option.textElideMode)
+
+        point = option.rect.center()
+        self.addCleanup(QToolTip.hideText)
+        self.qt.sendEvent(table.viewport(), QHelpEvent(QHelpEvent.ToolTip, point,
+                                                      table.viewport().mapToGlobal(point)))
+        self.assertEqual(f'<p>{summary}<br>Full catalogue details &amp; notes.</p>', QToolTip.text())
 
     def test_application_menu_dispatch_and_busy_visibility(self):
         window = self.window
