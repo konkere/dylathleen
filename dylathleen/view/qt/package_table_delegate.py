@@ -1,16 +1,30 @@
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QToolButton
+from PyQt5.QtCore import QSize, Qt
+from PyQt5.QtGui import QPainter
+from PyQt5.QtWidgets import QLabel, QStyledItemDelegate, QStyleOptionViewItem, QToolButton
 
 from dylathleen.view.qt.package_table_model import PackageColumn, can_mark_update
 
 
-def limit_cell_text(text, metrics, width):
-    text_width = metrics.horizontalAdvance(text)
-    if text_width > width:
-        # Preserve the table's screen-relative limits for long names and descriptions.
-        length = max(0, int(len(text) * width / text_width) - 3)
-        return text[:length] + '...'
-    return text
+class ElidedLabel(QLabel):
+    """Keep the original cell text and elide each line at its allocated width."""
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def displayed_text(self):
+        metrics = self.fontMetrics()
+        width = self.contentsRect().width()
+        return '\n'.join(metrics.elidedText(line, Qt.ElideRight, width) for line in self.text().split('\n'))
+
+    def paintEvent(self, event):
+        text = self.displayed_text()
+        if text == self.text():
+            super().paintEvent(event)
+            return
+
+        painter = QPainter(self)
+        self.style().drawItemText(painter, self.contentsRect(), self.alignment(), self.palette(),
+                                  self.isEnabled(), text, self.foregroundRole())
 
 
 class UpgradeToggleButton(QToolButton):
@@ -48,10 +62,6 @@ class PackageTableDelegate(QStyledItemDelegate):
         if self.parent().uses_cell_widget(index):
             option.text = ''
             option.features &= ~(QStyleOptionViewItem.HasDisplay | QStyleOptionViewItem.HasCheckIndicator)
-        elif option.text:
-            limit = 0.15 if index.column() == PackageColumn.NAME else 0.18
-            width = self.parent().screen_width * limit
-            option.text = limit_cell_text(option.text, option.fontMetrics, width)
 
     def createEditor(self, parent, option, index):
         editor = self.parent().create_cell_widget(index)

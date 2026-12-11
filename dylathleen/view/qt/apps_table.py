@@ -3,10 +3,10 @@ from html import escape
 from logging import Logger
 from typing import Iterable, List, Optional
 
-from PyQt5.QtCore import QItemSelectionModel, Qt, QSize, QSignalBlocker
+from PyQt5.QtCore import QEvent, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer
 from PyQt5.QtGui import QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, QToolButton, QWidget, \
-    QHeaderView, QMessageBox, QLabel, QHBoxLayout, QToolBar, QSizePolicy
+    QHeaderView, QMessageBox, QLabel, QHBoxLayout, QSizePolicy
 
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.model import PackageStatus, CustomSoftwareAction
@@ -15,9 +15,8 @@ from dylathleen.commons.html import bold
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustomToolbar
 from dylathleen.view.qt.dialog import ConfirmationDialog
-from dylathleen.view.qt.package_table_delegate import PackageTableDelegate, UpgradeToggleButton, limit_cell_text
+from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
-from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
 from dylathleen.view.util import resource
@@ -71,6 +70,10 @@ class PackagesTable(QTableView):
     DEFAULT_ICON_SIZE = QSize(16, 16)
     ICON_COLUMN_WIDTH = 24
     LAUNCH_COLUMN_WIDTH = 28
+    FIXED_COLUMNS = {PackageColumn.ICON: ICON_COLUMN_WIDTH, PackageColumn.LAUNCH: LAUNCH_COLUMN_WIDTH}
+    CONTROL_COLUMNS = (PackageColumn.INSTALLATION, PackageColumn.ACTIONS, PackageColumn.UPDATES)
+    TEXT_COLUMNS = (PackageColumn.DESCRIPTION, PackageColumn.PUBLISHER, PackageColumn.VERSION, PackageColumn.NAME)
+    TEXT_WIDTH_LIMITS = {PackageColumn.PUBLISHER: 0.12, PackageColumn.VERSION: 0.22, PackageColumn.NAME: 0.18}
 
     def __init__(self, parent: QWidget, icon_cache: MemoryCache, download_icons: bool, logger: Logger):
         super().__init__(parent)
@@ -85,16 +88,14 @@ class PackagesTable(QTableView):
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setTabKeyNavigation(False)
-        self.screen_width = get_current_screen_geometry(self).width()
         self.setShowGrid(False)
         self.verticalHeader().setVisible(False)
         header = self.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         header.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
         header.setMinimumSectionSize(self.ICON_COLUMN_WIDTH)
-        for column, width in ((PackageColumn.ICON, self.ICON_COLUMN_WIDTH),
-                              (PackageColumn.LAUNCH, self.LAUNCH_COLUMN_WIDTH)):
-            header.setSectionResizeMode(column, QHeaderView.Fixed)
+        header.setSectionResizeMode(QHeaderView.Fixed)
+        for column, width in self.FIXED_COLUMNS.items():
             header.resizeSection(column, width)
         self.setSelectionBehavior(QTableView.SelectRows)
         self._active_key: Optional[PackageKey] = None
@@ -112,6 +113,10 @@ class PackagesTable(QTableView):
         self.cache_type_icon = {}
         self._placeholder_icon = QIcon(resource.get_path('img/application-placeholder.svg'))
         self._launch_icon = QIcon(resource.get_path('img/lucide/play.svg'))
+        self._column_hints = None
+        self._column_timer = QTimer(self, singleShot=True)
+        self._column_timer.timeout.connect(self._fit_columns)
+        self._column_timer.start(0)
 
     def _remember_active_package(self):
         current = self.currentIndex()
@@ -259,6 +264,7 @@ class PackagesTable(QTableView):
             column = next((col for col in PackageColumn if self._editor_contains(row, col, previous)), None)
             button_name = previous.objectName() if column is not None else ''
             self._update_row(row)
+            self._invalidate_column_sizes()
             if column is not None:
                 editor = self.indexWidget(self._table_model.index(row, column))
                 button = editor.findChild(QToolButton, button_name) if editor is not None else None
@@ -335,7 +341,6 @@ class PackagesTable(QTableView):
         # A page may hide the active package temporarily. Only user selection
         # and a change to the underlying list clear its saved key.
         with QSignalBlocker(self.selectionModel()):
-            self.screen_width = get_current_screen_geometry(self).width()
             self._table_model.set_packages(pkgs, update_check_enabled)
             self.setEnabled(True)
             self.setColumnHidden(PackageColumn.UPDATES, not (pkgs and update_check_enabled))
@@ -356,6 +361,7 @@ class PackagesTable(QTableView):
                 column = PackageColumn.NAME if self.isColumnHidden(self._active_column) else self._active_column
                 index = self._table_model.index(active_row, column)
                 self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+        self._invalidate_column_sizes()
 
     def uses_cell_widget(self, index):
         column = index.column()
@@ -416,13 +422,6 @@ class PackagesTable(QTableView):
         first = self._table_model.index(row, PackageColumn.ICON)
         last = self._table_model.index(row, PackageColumn.UPDATES)
         self._table_model.dataChanged.emit(first, last)
-        height = self.verticalHeader().defaultSectionSize()
-        if is_installed_runtime(self._table_model.package_at(row)):
-            for column in (PackageColumn.VERSION, PackageColumn.DESCRIPTION):
-                editor = self.indexWidget(self._table_model.index(row, column))
-                if editor is not None:
-                    height = max(height, editor.minimumHeight(), editor.sizeHint().height())
-        self.setRowHeight(row, height)
 
     def _gen_row_button(self, text: str, name: str, callback, tip: Optional[str] = None) -> QToolButton:
         col_bt = QToolButton()
@@ -489,7 +488,7 @@ class PackagesTable(QTableView):
         return col_type_icon
 
     def _version_widget(self, pkg: PackageView):
-        label_version = QLabel(str(pkg.model.version if pkg.model.version else '?'))
+        label_version = ElidedLabel(str(pkg.model.version if pkg.model.version else '?'))
         label_version.setObjectName('app_version')
         label_version.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         label_version.setTextFormat(Qt.PlainText)
@@ -519,9 +518,6 @@ class PackagesTable(QTableView):
             tooltip = f"{tooltip} ({self.i18n['version.installed']}: {pkg.model.version}  |  " \
                       f"{self.i18n['version.latest']}: {pkg.model.latest_version})"
             label_version.setText(f"{label_version.text()} > {pkg.model.latest_version}")
-
-            if label_version.sizeHint().width() / self.screen_width > 0.22:
-                label_version.setText(pkg.model.latest_version)
 
         if pkg.model.update and not pkg.model.is_update_ignored():
             preview = pkg.model.update_version_label(self.i18n)
@@ -560,6 +556,7 @@ class PackagesTable(QTableView):
             elif model.ref:
                 item.layout().addWidget(QLabel(self.i18n['flatpak.pin.unknown']))
 
+        label_version.setToolTip(tooltip)
         item.setToolTip(tooltip)
         return item
 
@@ -616,10 +613,10 @@ class PackagesTable(QTableView):
 
     def _runtime_widget(self, pkg, description, tooltip):
         model = pkg.model
-        item = QLabel()
+        item = ElidedLabel()
         item.setObjectName('app_description')
         item.setTextFormat(Qt.PlainText)
-        item.setText(limit_cell_text(description, item.fontMetrics(), self.screen_width * 0.18))
+        item.setText(description)
         item.setToolTip(tooltip or '')
         item.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         item.setMinimumWidth(0)
@@ -654,48 +651,24 @@ class PackagesTable(QTableView):
         QMessageBox.information(self, self.i18n['flatpak.runtime.title'], '<br>'.join(map(escape, lines)))
 
     def _publisher_widget(self, pkg: PackageView):
-        item = QToolBar()
-
-        publisher = pkg.model.get_publisher()
-        full_publisher = None
-
-        lb_name = QLabel()
+        item = QCustomToolbar(spacing=4, alignment=Qt.AlignVCenter)
+        item.layout().setContentsMargins(2, 0, 2, 0)
+        publisher = (pkg.model.get_publisher() or '').strip()
+        lb_name = ElidedLabel(publisher or self.i18n['unknown'])
         lb_name.setObjectName('app_publisher')
+        lb_name.setTextFormat(Qt.PlainText)
+        if not publisher and not pkg.model.installed:
+            lb_name.setProperty('publisher_known', 'false')
+        item.layout().addWidget(lb_name, 1)
 
         if publisher:
-            publisher = publisher.strip()
-            full_publisher = publisher
-
-            if publisher:
-                lb_name.setText(publisher)
-                screen_perc = lb_name.sizeHint().width() / self.screen_width
-
-                if screen_perc > 0.12:
-                    max_chars = int(len(publisher) * 0.12 / screen_perc) - 3
-                    publisher = publisher[0: max_chars] + '...'
-                    lb_name.setText(publisher)
-
-        if not publisher:
-            if not pkg.model.installed:
-                lb_name.setProperty('publisher_known', 'false')
-
-            publisher = self.i18n['unknown']
-
-        lb_name.setText(f'  {publisher}')
-        item.addWidget(lb_name)
-
-        if publisher and full_publisher:
-            lb_name.setToolTip(
-                self.i18n['publisher'].capitalize() + ((': ' + full_publisher) if full_publisher else ''))
-
+            lb_name.setToolTip(f"{self.i18n['publisher'].capitalize()}: {escape(publisher)}")
             if pkg.model.is_trustable():
                 lb_verified = QLabel()
                 lb_verified.setObjectName('icon_publisher_verified')
                 lb_verified.setCursor(QCursor(Qt.WhatsThisCursor))
                 lb_verified.setToolTip(self.i18n['publisher.verified'].capitalize())
-                item.addWidget(lb_verified)
-            else:
-                lb_name.setText(lb_name.text() + "   ")
+                item.add_widget(lb_verified)
 
         return item
 
@@ -761,21 +734,84 @@ class PackagesTable(QTableView):
 
         return toolbar
 
-    def change_headers_policy(self, policy: QHeaderView = QHeaderView.ResizeToContents, maximized: bool = False):
-        header_horizontal = self.horizontalHeader()
-        for i in PackageColumn:
-            if i in (PackageColumn.ICON, PackageColumn.LAUNCH):
-                continue
-            if maximized:
-                if i == PackageColumn.DESCRIPTION:
-                    header_horizontal.setSectionResizeMode(i, QHeaderView.Stretch)
-                else:
-                    header_horizontal.setSectionResizeMode(i, QHeaderView.ResizeToContents)
-            else:
-                header_horizontal.setSectionResizeMode(i, policy)
+    def viewportEvent(self, event):
+        result = super().viewportEvent(event)
+        if event.type() == QEvent.Resize and hasattr(self, '_column_timer'):
+            self._column_timer.start(0)
+        return result
 
-    def get_width(self):
-        return self.horizontalHeader().length()
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange) and hasattr(self, '_column_timer'):
+            self._invalidate_column_sizes()
+
+    def _invalidate_column_sizes(self):
+        self._column_hints = None
+        self._column_timer.start(0)
+
+    def _fit_row_heights(self):
+        default_height = self.verticalHeader().defaultSectionSize()
+        for row in range(self._table_model.rowCount()):
+            height = default_height
+            columns = self.CONTROL_COLUMNS
+            if is_installed_runtime(self._table_model.package_at(row)):
+                columns += (PackageColumn.VERSION, PackageColumn.DESCRIPTION)
+            for column in columns:
+                editor = self.indexWidget(self._table_model.index(row, column))
+                if editor is not None:
+                    height = max(height, editor.minimumHeight(), editor.sizeHint().height())
+            if self.rowHeight(row) != height:
+                self.setRowHeight(row, height)
+
+    def _measure_columns(self, columns):
+        header = self.horizontalHeader()
+        minimums, preferred = {}, {}
+        for column in columns:
+            if column in self.FIXED_COLUMNS:
+                preferred[column] = minimums[column] = self.FIXED_COLUMNS[column]
+                continue
+            heading = max(header.minimumSectionSize(), header.sectionSizeHint(column))
+            editors = (editor for row in range(self._table_model.rowCount())
+                       if (editor := self.indexWidget(self._table_model.index(row, column))) is not None)
+            if column in self.TEXT_COLUMNS:
+                # The description can yield space, but embedded runtime controls must still fit.
+                floor = header.minimumSectionSize() if column == PackageColumn.DESCRIPTION else heading
+                minimums[column] = max(floor, max((editor.minimumSizeHint().width() for editor in editors), default=0))
+                preferred[column] = max(heading, self.sizeHintForColumn(column))
+            else:
+                # Qt's content measurements may sample rows on very large pages.
+                width = max((editor.sizeHint().width() for editor in editors), default=0)
+                preferred[column] = minimums[column] = max(heading, width)
+        return minimums, preferred
+
+    def _fit_columns(self):
+        columns = tuple(column for column in PackageColumn if not self.isColumnHidden(column))
+        if self._column_hints is None or columns != self._column_hints[0]:
+            self._fit_row_heights()
+            self._column_hints = columns, *self._measure_columns(columns)
+        _, minimums, preferred = self._column_hints
+        available = self.viewport().width()
+        if available <= 0:
+            return
+        widths = {column: max(minimums[column], min(preferred[column],
+                                                  int(available * self.TEXT_WIDTH_LIMITS.get(column, 1))))
+                  for column in columns}
+
+        overflow = sum(widths.values()) - available
+        for column in self.TEXT_COLUMNS:
+            if overflow <= 0:
+                break
+            if column in widths:
+                reduction = min(overflow, widths[column] - minimums[column])
+                widths[column] -= reduction
+                overflow -= reduction
+        if overflow < 0 and PackageColumn.DESCRIPTION in widths:
+            widths[PackageColumn.DESCRIPTION] -= overflow
+
+        header = self.horizontalHeader()
+        for column, width in widths.items():
+            if header.sectionSize(column) != width:
+                header.resizeSection(column, width)
 
     def _start_file_downloader(self, max_workers: int = 50, max_downloads: int = -1) -> URLFileDownloader:
         downloader = URLFileDownloader(logger=self.logger, max_workers=max_workers, max_downloads=max_downloads,

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QPoint, QRect, QSize, Qt, QTimer
 from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
@@ -129,6 +129,71 @@ class PackageListTest(TestCase):
         self.assertTrue(window.operation_progress.isVisible())
         self.assertGreater(window.operation_area.y(), window.table_container.y())
         window._finish_action()
+
+    def test_launch_screen_is_selected_before_saved_geometry_is_fitted(self):
+        window = self.window
+        left = QRect(0, 0, 1280, 800)
+        middle = QRect(1280, 25, 1550, 900)
+        target = Mock()
+        target.geometry.return_value = middle
+        target.availableGeometry.return_value = middle.adjusted(0, 0, 0, -25)
+        handle = Mock()
+        launch_point = middle.center()
+        window._launch_position = launch_point
+
+        def restore_saved_size(widget):
+            widget.move(left.topLeft() + QPoint(40, 40))
+            widget.resize(1020, 650)
+            return True
+
+        with (patch.object(QApplication, 'screenAt', return_value=target) as screen_at,
+              patch.object(window, 'windowHandle', return_value=handle),
+              patch('dylathleen.view.qt.window.qt_utils.restore_preview_geometry', side_effect=restore_saved_size)):
+            window._place_on_launch_screen()
+
+        screen_at.assert_called_once_with(launch_point)
+        handle.setScreen.assert_called_once_with(target)
+        self.assertEqual(QSize(1020, 650), window.size())
+        self.assertTrue(target.availableGeometry().contains(window.frameGeometry()))
+
+    def test_updates_and_actions_fit_when_long_unfiltered_rows_enter_the_table(self):
+        window = self.window
+        table = window.table_apps
+        self.addCleanup(self.qt.setStyleSheet, self.qt.styleSheet())
+        set_theme('light', self.qt, logging.getLogger(__name__))
+        window.resize(1550, 850)
+        updated = FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, update=True,
+                                     version='0.22~ubuntu22.04', latest_version='0.23~ubuntu22.04')
+        others = [AppImage(name='Long package name from the installed list ' + str(row), installed=True,
+                           install_id=str(row), version='0.30.0-build20261211-linux-x86_64-testing-' + str(row),
+                           author='Publisher with a long name from the backend catalogue',
+                           description='Long description from the catalogue. ' * 14, i18n=window.i18n)
+                  for row in range(32)]
+        self.refresh_installed([updated, *others])
+        self.assertTrue(window.check_updates.isChecked())
+        self.qt.processEvents()
+        wide_description = table.columnWidth(PackageColumn.DESCRIPTION)
+        self.assertEqual(0, table.horizontalScrollBar().maximum())
+
+        QTest.mouseClick(window.check_updates, Qt.LeftButton)
+        self.wait_for_action()
+        for width in (1550, 1050):
+            with self.subTest(width=width):
+                window.resize(width, 650)
+                QTest.qWait(60)
+                self.assertEqual(len(others) + 1, table.model().rowCount())
+                self.assertEqual(0, table.horizontalScrollBar().maximum(),
+                                 (table.viewport().width(), table.horizontalHeader().length()))
+                self.assertEqual(table.viewport().width(), table.horizontalHeader().length())
+                self.assertLess(table.columnWidth(PackageColumn.DESCRIPTION), wide_description)
+                row = table.model().row_for(next(pkg for pkg in window.pkgs if pkg.model is updated))
+                for column in (PackageColumn.INSTALLATION, PackageColumn.ACTIONS, PackageColumn.UPDATES):
+                    index = table.model().index(row, column)
+                    self.assertLess(table.visualRect(index).right(), table.viewport().width())
+                    editor = table.indexWidget(index)
+                    for button in editor.findChildren(QToolButton):
+                        self.assertTrue(editor.rect().contains(button.geometry()),
+                                        (column, editor.rect(), button.objectName(), button.geometry()))
 
     def test_application_menu_dispatch_and_busy_visibility(self):
         window = self.window
@@ -310,11 +375,11 @@ class PackageListTest(TestCase):
         table.update_packages(views)
         header = table.horizontalHeader()
         self.assertEqual(header.visualIndex(PackageColumn.NAME) - 1, header.visualIndex(PackageColumn.LAUNCH))
-        for maximized in (False, True):
-            table.change_headers_policy(maximized=maximized)
+        for width in (960, 1250):
+            self.window.resize(width, 600)
+            self.qt.processEvents()
             self.assertEqual(table.ICON_COLUMN_WIDTH, table.columnWidth(PackageColumn.ICON))
             self.assertEqual(table.LAUNCH_COLUMN_WIDTH, table.columnWidth(PackageColumn.LAUNCH))
-        table.change_headers_policy()
         placeholders, type_images = [], []
         for row, model in enumerate(models):
             with self.subTest(backend=model.get_type()):
@@ -370,6 +435,7 @@ class PackageListTest(TestCase):
 
     def test_runtime_controls_keep_their_tooltips_and_dispatch(self):
         window = self.window
+        window.resize(1150, 620)
         table = window.table_apps
         runtime = FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
                                      branch='24.08', installation='user', description='Long runtime description ' * 20,
@@ -384,7 +450,8 @@ class PackageListTest(TestCase):
         usage = details.findChild(QToolButton, 'flatpak_runtime_apps')
         self.assertIn('24.08', version.findChild(QLabel, 'app_version').text())
         description = details.findChild(QLabel, 'app_description')
-        self.assertTrue(description.text().endswith('...'))
+        self.assertEqual(runtime.description, description.text())
+        self.assertIn('…', description.displayed_text())
         self.assertIn(runtime.description, description.toolTip())
         self.assertIn(runtime.ref, usage.toolTip())
         with patch.object(window, 'begin_execute_custom_action') as execute:
@@ -956,14 +1023,11 @@ class PackageListTest(TestCase):
                     app, = manager._apps(read_launch=False)
                     table.update_packages([PackageView(app, owner.i18n)], update_check_enabled=False)
                     index = table.model().index(0, PackageColumn.DESCRIPTION)
-                    for screen_width in (620, 800):
-                        table.screen_width = screen_width
-                        self.qt.processEvents()
-                        option = QStyleOptionViewItem()
-                        table.itemDelegate().initStyleOption(option, index)
-                        self.assertEqual(index.data(), i18n[key])
-                        self.assertTrue(option.text.startswith(i18n[key].split()[0]))
-                        self.assertTrue(index.data(Qt.ToolTipRole).startswith('<p>' + i18n[key] + '<br>'))
-                        self.assertLessEqual(option.fontMetrics.horizontalAdvance(option.text),
-                                             table.columnWidth(PackageColumn.DESCRIPTION))
-                        self.assertFalse(table.horizontalScrollBar().isVisible())
+                    self.qt.processEvents()
+                    option = QStyleOptionViewItem()
+                    table.itemDelegate().initStyleOption(option, index)
+                    self.assertEqual(index.data(), i18n[key])
+                    self.assertTrue(option.text.startswith(i18n[key].split()[0]))
+                    self.assertTrue(index.data(Qt.ToolTipRole).startswith('<p>' + i18n[key] + '<br>'))
+                    self.assertEqual(Qt.ElideRight, table.textElideMode())
+                    self.assertFalse(table.horizontalScrollBar().isVisible())

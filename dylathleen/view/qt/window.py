@@ -6,9 +6,9 @@ from itertools import chain
 from pathlib import Path
 from typing import List, Type, Set, Tuple, Optional
 
-from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect, QSize
-from PyQt5.QtGui import QIcon, QWindowStateChangeEvent, QCursor, QCloseEvent, QShowEvent
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QHeaderView, QFrame, QAction, \
+from PyQt5.QtCore import Qt, pyqtSignal, QRect, QSize
+from PyQt5.QtGui import QIcon, QCursor, QCloseEvent, QShowEvent
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QFrame, QAction, \
     QLabel, QPlainTextEdit, QPushButton, QComboBox, QApplication, QListView, QSizePolicy, \
     QMenu, QHBoxLayout, QToolButton, QSpacerItem
 
@@ -108,6 +108,7 @@ class ManageWindow(QWidget):
         self.setObjectName('manage_window')
         self.setWindowTitle(get_profile().title)
         self._geometry_pending = True
+        self._launch_position = QCursor.pos()
         self.comp_manager = QtComponentsManager()
         self.i18n = i18n
         self.logger = logger
@@ -271,7 +272,6 @@ class ManageWindow(QWidget):
                                         download_icons=bool(self.config['download']['icons']),
                                         logger=logger)
         self.table_apps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.table_apps.change_headers_policy()
         self.table_container.layout().addWidget(self.table_apps)
 
         workspace.addWidget(self.table_container, 1)
@@ -361,7 +361,6 @@ class ManageWindow(QWidget):
 
         self.thread_notify_pkgs_ready = NotifyPackagesReady()
         self.thread_notify_pkgs_ready.signal_changed.connect(self._update_package_data)
-        self.thread_notify_pkgs_ready.signal_finished.connect(self._update_state_when_pkgs_ready)
         self.signal_stop_notifying.connect(self.thread_notify_pkgs_ready.stop_working)
 
         self.thread_ignore_updates = IgnorePackageUpdates(i18n=i18n, manager=self.manager)
@@ -424,7 +423,6 @@ class ManageWindow(QWidget):
         self.type_filter = self.any_type_filter
         self.filter_updates = False
         self.filter_installed = False
-        self._maximized = False
         self._post_transaction_failed = None
         self.recent_uninstall = False
 
@@ -522,8 +520,6 @@ class ManageWindow(QWidget):
         self._update_table(selection)
 
         if self.pkgs:
-            self._update_state_when_pkgs_ready()
-
             self.stop_notifying_package_states()
             self.thread_notify_pkgs_ready.pkgs = self.pkgs
             self.thread_notify_pkgs_ready.work = True
@@ -583,19 +579,39 @@ class ManageWindow(QWidget):
             dialog.show_message(title=self.i18n['warning'].capitalize(), body='<p>{}</p>'.format('<br/><br/>'.join(warnings)), type_=MessageType.WARNING)
 
     def showEvent(self, event: Optional[QShowEvent]) -> None:
+        if self._geometry_pending:
+            self._place_on_launch_screen()
+            self._geometry_pending = False
         super().showEvent(event)
         if not self.thread_warnings.isFinished():
             self.thread_warnings.start()
 
-        self._work_area = QApplication.desktop().availableGeometry(self)
-        if self._geometry_pending:
-            self._geometry_pending = False
-            if not qt_utils.restore_preview_geometry(self):
-                self.resize(self.PREFERRED_SIZE.boundedTo(self._work_area.size()))
-                frame = self.frameGeometry()
-                frame.moveCenter(self._work_area.center())
-                self.move(frame.topLeft())
+    def _place_on_launch_screen(self):
+        screen = QApplication.screenAt(self._launch_position) or QApplication.primaryScreen()
+        self._work_area = screen.availableGeometry()
+        restored = qt_utils.restore_preview_geometry(self)
+        saved_frame = self.frameGeometry()
+        saved_size = self.normalGeometry().size() if restored else self.PREFERRED_SIZE
+        state = self.windowState()
+        normal_state = state & ~(Qt.WindowMaximized | Qt.WindowFullScreen)
+        if state != normal_state:
+            self.setWindowState(normal_state)
+
+        handle = self.windowHandle()
+        if handle is not None and handle.screen() != screen:
+            handle.setScreen(screen)
+        self.resize(saved_size.boundedTo(self._work_area.size()))
+        if restored and screen.geometry().contains(saved_frame.center()):
+            self.move(saved_frame.topLeft())
+        else:
+            frame = self.frameGeometry()
+            frame.moveCenter(self._work_area.center())
+            self.move(frame.topLeft())
         self._fit_to_work_area()
+        if state != normal_state:
+            self.setWindowState(state)
+        if handle is not None:
+            handle.screenChanged.connect(self._on_screen_changed)
 
     def verify_warnings(self):
         self.thread_warnings.start()
@@ -620,7 +636,6 @@ class ManageWindow(QWidget):
         self._hide_filters_no_packages()
         self._update_installed_button()
         self._set_lower_buttons_visible(True)
-        self._reorganize()
 
     def _update_installed_button(self):
         can_return = self.search_performed and bool(self.manager.get_managed_types())
@@ -659,12 +674,6 @@ class ManageWindow(QWidget):
         self.combo_filter_type.adjustSize()
         self.begin_apply_filters()
 
-    def _update_state_when_pkgs_ready(self):
-        if self.operation_progress.isVisible():
-            return
-
-        self._reorganize()
-
     def _update_package_data(self, pkg: PackageView):
         if self.table_apps.isEnabled() and any(row is pkg for row in self.pkgs):
             pkg.status = PackageViewStatus.READY
@@ -682,21 +691,10 @@ class ManageWindow(QWidget):
         y = max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1))
         self.move(x, y)
 
-    def changeEvent(self, e: QEvent):
-        if isinstance(e, QWindowStateChangeEvent):
-            self._maximized = self.isMaximized()
-            self.table_apps.change_headers_policy(maximized=self._maximized)
-
-    def event(self, e: QEvent) -> bool:
-        res = super(ManageWindow, self).event(e)
-
-        if self.isVisible() and e.type() == 216:  # QEvent::ScreenChangeInternal in Qt 5
-            area = QApplication.desktop().availableGeometry(self)
-            if area != self._work_area:
-                self._work_area = area
-                self._fit_to_work_area()
-
-        return res
+    def _on_screen_changed(self, screen):
+        if screen is not None:
+            self._work_area = screen.availableGeometry()
+            self._fit_to_work_area()
 
     def _handle_console(self, checked: bool):
         if checked:
@@ -736,7 +734,6 @@ class ManageWindow(QWidget):
         self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'])
         self._hide_filters_no_packages()
         self._update_installed_button()
-        self._reorganize()
 
         if self._post_transaction_failed is not None:
             failed = self._post_transaction_failed
@@ -800,11 +797,6 @@ class ManageWindow(QWidget):
         self.label_substatus.setText('<p>{}</p>'.format(substatus))
         self.label_substatus.setVisible(bool(substatus) and self.operation_progress.isVisible())
 
-    def _reorganize(self):
-        if not self._maximized:
-            self.table_apps.change_headers_policy(QHeaderView.Stretch)
-            self.table_apps.change_headers_policy()
-
     def _update_table(self, selection: PackageSelection):
         self.table_apps.retain_active_package(chain(self.pkgs_available, self.pkgs_installed))
         self.matched_packages = selection.packages
@@ -832,15 +824,11 @@ class ManageWindow(QWidget):
         self.next_page.setEnabled(page.index < page.last_index)
         label = self.i18n['pagination.range'].format(page.first_item, page.last_item, page.total) if page.total else '0'
         self.label_displayed.setText(label)
-        self._reorganize()
 
     def update_bt_upgrade(self, installed_only: bool = True):
         show_bt_upgrade = not self.search_performed and installed_only and any(
             not pkg.model.is_update_ignored() and pkg.update_checked for pkg in self.matched_packages)
         self.comp_manager.set_component_visible(BT_UPGRADE, show_bt_upgrade)
-
-        if show_bt_upgrade:
-            self._reorganize()
 
     def _update_updates_filter(self, pkgs_info: dict, keep_selected: bool, ignore_updates: bool):
         available = pkgs_info['updates'] > 0 and pkgs_info['not_installed'] == 0
@@ -1233,7 +1221,6 @@ class ManageWindow(QWidget):
             self._set_lower_buttons_visible(True)
             self._update_installed_button()
             self._hide_filters_no_packages()
-            self._reorganize()
         else:
             self.comp_manager.restore_state(ACTION_SEARCH)
             dialog.show_message(title=self.i18n['warning'].capitalize(), body=self.i18n[res['error']], type_=MessageType.WARNING)
@@ -1339,8 +1326,6 @@ class ManageWindow(QWidget):
         self._update_installed_filter(installed_available=any(row.model.installed for row in self.pkgs_available),
                                       hide=not self.search_performed)
         self.begin_apply_filters(keep_page=True)
-        self.table_apps.change_headers_policy(policy=QHeaderView.Stretch, maximized=self._maximized)
-        self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
 
     def _finish_install(self, res: dict):
         self._finish_action(action_id=ACTION_INSTALL)

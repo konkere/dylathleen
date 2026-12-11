@@ -74,6 +74,8 @@ class PackageTableModel(QAbstractTableModel):
                     return self.i18n['table.packages.icon']
                 if section == PackageColumn.LAUNCH:
                     return self.i18n['table.packages.launch']
+                if 0 <= section < len(self._headers):
+                    return self._headers[section]
         return super().headerData(section, orientation, role)
 
     def data(self, index, role=Qt.DisplayRole):
