@@ -88,6 +88,7 @@ class PackageListTest(TestCase):
         window.installed_button.setText(translation['manage_window.bt.installed.text'])
         refresh.setText(translation['manage_window.bt.refresh.text'])
         window.bt_upgrade.setText(translation['manage_window.bt.upgrade.text'])
+        window.input_name.set_placeholder(translation['manage_window.name_filter.placeholder'])
 
         packages = [
             AppImage(name='Local image', installed=True, install_id='local', i18n=window.i18n),
@@ -106,6 +107,9 @@ class PackageListTest(TestCase):
         narrow_offset = refresh.mapTo(window, refresh.rect().center()).y() - window.input_name.mapTo(
             window, window.input_name.rect().center()).y()
         self.assertGreater(narrow_offset, wide_offset + refresh.height() // 2)
+        field = window.input_name.inp_search
+        self.assertGreaterEqual(field.contentsRect().width(),
+                                field.fontMetrics().horizontalAdvance(field.placeholderText()))
 
         for button in (window.installed_button, refresh, window.bt_upgrade):
             option = QStyleOptionButton()

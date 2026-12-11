@@ -162,7 +162,7 @@ class ManageWindow(QWidget):
         self.comp_manager.register_component(BT_INSTALLED, self.installed_button)
 
         self.search_bar = QSearchBar(search_callback=self.search)
-        self.search_bar.set_placeholder(i18n['manage_window.catalogue_search'] + '...')
+        self.search_bar.set_placeholder(i18n['manage_window.catalogue_search'])
         self.search_bar.set_tooltip(i18n['window_manage.search_bar.tooltip'])
         self.search_bar.set_button_tooltip(i18n['window_manage.search_bar.button_tooltip'])
         self.search_bar.inp_search.setAccessibleName(i18n['manage_window.catalogue_search'])
@@ -227,7 +227,7 @@ class ManageWindow(QWidget):
 
         self.input_name = QSearchBar(search_callback=self.begin_apply_filters)
         self.input_name.setObjectName('name_filter')
-        self.input_name.set_placeholder(self.i18n['manage_window.name_filter.placeholder'] + '...')
+        self.input_name.set_placeholder(self.i18n['manage_window.name_filter.placeholder'])
         self.input_name.set_tooltip(self.i18n['manage_window.name_filter.tooltip'])
         self.input_name.set_button_tooltip(self.i18n['manage_window.name_filter.button_tooltip'])
         self.input_name.inp_search.setAccessibleName(i18n['manage_window.name_filter.placeholder'])

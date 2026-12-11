@@ -1238,6 +1238,15 @@ class QSearchBar(QWidget):
 
     def set_placeholder(self, placeholder: str):
         self.inp_search.setPlaceholderText(placeholder)
+        self.updateGeometry()
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        field = self.inp_search
+        text_width = field.fontMetrics().horizontalAdvance(field.placeholderText())
+        extra_width = max(0, text_width + field.minimumSizeHint().width() - field.sizeHint().width())
+        size.setWidth(size.width() + extra_width)
+        return size
 
     def _set_focus_in(self):
         self.search_button.setProperty('focused', 'true')
