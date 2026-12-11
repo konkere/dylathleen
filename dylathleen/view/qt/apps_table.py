@@ -15,7 +15,7 @@ from dylathleen.commons.html import bold
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustomToolbar
 from dylathleen.view.qt.dialog import ConfirmationDialog
-from dylathleen.view.qt.package_table_delegate import PackageTableDelegate, UpgradeToggleButton
+from dylathleen.view.qt.package_table_delegate import PackageTableDelegate, UpgradeToggleButton, limit_cell_text
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.thread import URLFileDownloader
@@ -406,7 +406,7 @@ class PackagesTable(QTableView):
             for column in (PackageColumn.VERSION, PackageColumn.DESCRIPTION):
                 editor = self.indexWidget(self._table_model.index(row, column))
                 if editor is not None:
-                    height = max(height, editor.sizeHint().height())
+                    height = max(height, editor.minimumHeight(), editor.sizeHint().height())
         self.setRowHeight(row, height)
 
     def _gen_row_button(self, text: str, name: str, callback, tip: Optional[str] = None) -> QToolButton:
@@ -604,9 +604,10 @@ class PackagesTable(QTableView):
 
     def _runtime_widget(self, pkg, description, tooltip):
         model = pkg.model
-        item = QLabel(description)
+        item = QLabel()
         item.setObjectName('app_description')
         item.setTextFormat(Qt.PlainText)
+        item.setText(limit_cell_text(description, item.fontMetrics(), self.screen_width * 0.18))
         item.setToolTip(tooltip or '')
         item.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         item.setMinimumWidth(0)
@@ -625,6 +626,8 @@ class PackagesTable(QTableView):
                                           lambda: self._show_runtime_apps(model), '\n'.join(details))
             button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             toolbar.add_widget(button)
+        # Keep the runtime controls' height when the editor inherits the table style.
+        toolbar.setMinimumHeight(toolbar.sizeHint().height())
         return toolbar
 
     def _show_runtime_apps(self, model):

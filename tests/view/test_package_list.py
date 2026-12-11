@@ -220,7 +220,7 @@ class PackageListTest(TestCase):
         window = self.window
         table = window.table_apps
         runtime = FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
-                                     branch='24.08', installation='user',
+                                     branch='24.08', installation='user', description='Long runtime description ' * 20,
                                      ref='runtime/org.example.Platform/x86_64/24.08', pin_rules=[],
                                      runtime_apps=[('App', 'app/org.example.App/x86_64/stable', 'user')])
         self.refresh_installed([runtime])
@@ -230,6 +230,9 @@ class PackageListTest(TestCase):
         pin = version.findChild(QToolButton, 'flatpak_pin')
         usage = details.findChild(QToolButton, 'flatpak_runtime_apps')
         self.assertIn('24.08', version.findChild(QLabel, 'app_version').text())
+        description = details.findChild(QLabel, 'app_description')
+        self.assertTrue(description.text().endswith('...'))
+        self.assertIn(runtime.description, description.toolTip())
         self.assertIn(runtime.ref, usage.toolTip())
         with patch.object(window, 'begin_execute_custom_action') as execute:
             QTest.mouseClick(pin, Qt.LeftButton)

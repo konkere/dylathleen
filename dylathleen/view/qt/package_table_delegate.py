@@ -4,6 +4,15 @@ from PyQt5.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QToolButt
 from dylathleen.view.qt.package_table_model import PackageColumn, can_mark_update
 
 
+def limit_cell_text(text, metrics, width):
+    text_width = metrics.horizontalAdvance(text)
+    if text_width > width:
+        # Preserve the table's screen-relative limits for long names and descriptions.
+        length = max(0, int(len(text) * width / text_width) - 3)
+        return text[:length] + '...'
+    return text
+
+
 class UpgradeToggleButton(QToolButton):
     def __init__(self, pkg, i18n, set_checked):
         super().__init__()
@@ -42,11 +51,7 @@ class PackageTableDelegate(QStyledItemDelegate):
         elif option.text:
             limit = 0.15 if index.column() == PackageColumn.NAME else 0.18
             width = self.parent().screen_width * limit
-            text_width = option.fontMetrics.horizontalAdvance(option.text)
-            if text_width > width:
-                # The table has always bounded these columns relative to the screen.
-                length = max(0, int(len(option.text) * width / text_width) - 3)
-                option.text = option.text[:length] + '...'
+            option.text = limit_cell_text(option.text, option.fontMetrics, width)
 
     def createEditor(self, parent, option, index):
         editor = self.parent().create_cell_widget(index)
