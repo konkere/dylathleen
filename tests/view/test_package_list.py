@@ -254,10 +254,13 @@ class PackageListTest(TestCase):
 
         manager = window.manager
         image_backend = Mock()
+        image_backend.get_managed_types.return_value = {AppImage}
         image_backend.read_installed_after_transaction.return_value = SearchResult([refreshed], None, 1)
         flatpak_backend = Mock()
+        flatpak_backend.get_managed_types.return_value = {FlatpakApplication}
         flatpak_backend.read_installed_after_transaction.side_effect = OSError('inventory unavailable')
         snap_backend = Mock()
+        snap_backend.get_managed_types.return_value = {SnapApplication}
         pkg_types = {AppImage, FlatpakApplication}
 
         with (patch.object(manager, 'managers', [image_backend, flatpak_backend, snap_backend]),
