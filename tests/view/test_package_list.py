@@ -61,6 +61,16 @@ class PackageListTest(TestCase):
             QTest.qWait(10)
         self.assertTrue(self.window.operation_progress.isHidden())
 
+    def wait_for_fitted_columns(self):
+        table = self.window.table_apps
+        deadline = monotonic() + 2
+        while (table.horizontalHeader().length() != table.viewport().width() or
+               table.horizontalScrollBar().maximum()):
+            if monotonic() >= deadline:
+                self.fail((table.viewport().width(), table.horizontalHeader().length(),
+                           table.horizontalScrollBar().maximum()))
+            QTest.qWait(10)
+
     def refresh_installed(self, packages, pkg_types=None):
         manager = self.window.manager
         result = SearchResult(installed=packages, new=None, total=len(packages))
@@ -207,13 +217,7 @@ class PackageListTest(TestCase):
             with self.subTest(theme=label), patch.object(window.thread_save_theme, 'start'):
                 next(action for action in themes_menu.actions() if action.text() == label).trigger()
                 self.assertEqual(color, window.workspace.grab().toImage().pixelColor(1, 1).name())
-                deadline = monotonic() + 2
-                while (table.horizontalHeader().length() != table.viewport().width() or
-                       table.horizontalScrollBar().maximum()):
-                    if monotonic() >= deadline:
-                        self.fail((table.viewport().width(), table.horizontalHeader().length(),
-                                   table.horizontalScrollBar().maximum()))
-                    QTest.qWait(10)
+                self.wait_for_fitted_columns()
                 self.assertEqual(geometry, window.geometry())
                 self.assertEqual(index, table.currentIndex())
 
@@ -345,7 +349,7 @@ class PackageListTest(TestCase):
         for width in (1550, 1050, 800):
             with self.subTest(width=width):
                 window.resize(width, 650)
-                QTest.qWait(60)
+                self.wait_for_fitted_columns()
                 self.assertEqual(len(others) + 1, table.model().rowCount())
                 self.assertEqual(0, table.horizontalScrollBar().maximum(),
                                  (table.viewport().width(), table.horizontalHeader().length()))
