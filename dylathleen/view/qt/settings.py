@@ -136,7 +136,9 @@ class SettingsWindow(QWidget):
         elif not self.window:
             QCoreApplication.exit()
 
-        gc.collect()
+        # A close event can be delivered during a protected Qt widget walk.
+        if gc.isenabled():
+            gc.collect()
 
     def handle_display(self):
         if self.isMinimized():

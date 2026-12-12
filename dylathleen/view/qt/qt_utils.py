@@ -79,16 +79,19 @@ def no_cyclic_collection():
 
     Qt holds a snapshot of the widgets it repolishes and calls back into Python on the way. A collection started
     from such a callback may delete a window that is still in that snapshot, and freed memory is read afterwards.
-    Release the garbage before the walk and keep the collector off until it is over.
+    Only the outermost walk may collect. Disable automatic collection first so that a synchronous
+    Qt callback or a finalizer re-entering this guard cannot start another explicit collection.
     """
-    gc.collect()
-    collecting = gc.isenabled()
+    if not gc.isenabled():
+        yield
+        return
+
     gc.disable()
     try:
+        gc.collect()
         yield
     finally:
-        if collecting:
-            gc.enable()
+        gc.enable()
 
 
 def fit_dialog(dialog, scroll=None):

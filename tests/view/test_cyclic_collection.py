@@ -42,7 +42,8 @@ class CyclicCollectionTest(QtTestCase):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
 
     def setUp(self):
-        self.addCleanup(gc.enable)
+        self.addCleanup(gc.enable if gc.isenabled() else gc.disable)
+        gc.enable()
         self.addCleanup(restore_style_sheet, self.qt, self.qt.styleSheet())
         # Repolish events reach a widget only while a style sheet is active.
         set_theme('light', self.qt, getLogger(__name__))
@@ -55,21 +56,75 @@ class CyclicCollectionTest(QtTestCase):
             widget.ensurePolished()
         return widget
 
-    def test_no_cyclic_collection_releases_garbage_first_and_keeps_the_collector_off(self):
-        gc.collect()
-        abandoned = self.probe(polished=False).abandoned
-        self.assertIsNotNone(abandoned())
-        with no_cyclic_collection():
-            self.assertFalse(gc.isenabled())
-            self.assertIsNone(abandoned())
-        self.assertTrue(gc.isenabled())
+    def test_nested_walk_cannot_collect_a_window_even_when_it_raises(self):
+        starts = []
 
-    def test_no_cyclic_collection_restores_a_disabled_collector(self):
+        def observe(phase, info):
+            if phase == 'start':
+                starts.append(info['generation'])
+
+        with no_cyclic_collection():
+            abandoned = closed_window_in_a_cycle()
+            gc.callbacks.append(observe)
+            try:
+                with self.assertRaises(RuntimeError):
+                    with no_cyclic_collection():
+                        raise RuntimeError('nested walk failed')
+                self.assertFalse(gc.isenabled())
+                self.assertIsNotNone(abandoned())
+                self.assertEqual([], starts)
+            finally:
+                gc.callbacks.remove(observe)
+        self.assertTrue(gc.isenabled())
         gc.collect()
+        self.assertIsNone(abandoned())
+
+    def test_no_cyclic_collection_respects_a_disabled_collector(self):
         gc.disable()
+        abandoned = closed_window_in_a_cycle()
         with no_cyclic_collection():
             self.assertFalse(gc.isenabled())
         self.assertFalse(gc.isenabled())
+        self.assertIsNotNone(abandoned())
+
+    def test_reentry_during_preliminary_collection(self):
+        collect = gc.collect
+        states = []
+
+        def reenter():
+            states.append(gc.isenabled())
+            if len(states) == 1:
+                with no_cyclic_collection():
+                    states.append(gc.isenabled())
+            return collect()
+
+        with patch.object(gc, 'collect', side_effect=reenter):
+            with no_cyclic_collection():
+                self.assertFalse(gc.isenabled())
+        self.assertEqual([False, False], states)
+        self.assertTrue(gc.isenabled())
+
+    def test_style_change_can_reenter_dialog_fitting(self):
+        states = []
+        dialog = self.probe(polished=False)
+
+        class ReentrantWidget(QWidget):
+            def changeEvent(self, event):
+                super().changeEvent(event)
+                if event.type() == QEvent.StyleChange and not states:
+                    states.append(gc.isenabled())
+                    fit_dialog(dialog)
+                    states.append(gc.isenabled())
+
+        widget = ReentrantWidget()
+        self.addCleanup(widget.deleteLater)
+        widget.ensurePolished()
+        states.clear()
+        with patch.object(gc, 'collect', wraps=gc.collect) as collect:
+            apply_style_sheet(self.qt, 'QWidget { color: #202020; }')
+        self.assertEqual([False, False], states)
+        collect.assert_called_once_with()
+        self.assertTrue(gc.isenabled())
 
     def test_no_cyclic_collection_releases_the_collector_when_the_walk_fails(self):
         widget = self.probe()

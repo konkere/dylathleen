@@ -3,7 +3,6 @@ import sys
 from logging import Logger
 from typing import Tuple
 
-from PyQt5.QtCore import QCoreApplication
 from PyQt5.QtWidgets import QApplication
 
 from dylathleen.stylesheet import process_theme, read_default_themes, read_user_themes, read_theme_metada
@@ -61,13 +60,13 @@ def update_i18n(app_config, locale_dir: str, i18n: I18n) -> I18n:
     return i18n
 
 
-def apply_style_sheet(app: QCoreApplication, style_sheet: str):
+def apply_style_sheet(app: QApplication, style_sheet: str):
     # Qt walks every widget while the sheet is applied, see no_cyclic_collection.
     with no_cyclic_collection():
         app.setStyleSheet(style_sheet)
 
 
-def set_theme(theme_key: str, app: QCoreApplication, logger: Logger):
+def set_theme(theme_key: str, app: QApplication, logger: Logger):
     if not theme_key:
         logger.warning("config: no theme defined")
     else:

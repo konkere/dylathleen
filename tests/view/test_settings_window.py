@@ -1,3 +1,4 @@
+import gc
 from logging import getLogger
 from unittest.mock import Mock, patch
 
@@ -7,6 +8,7 @@ from dylathleen.api.abstract.controller import SettingsView
 from dylathleen.context import generate_i18n, set_theme
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.settings import GenericSettingsManager
+from dylathleen.view.qt.qt_utils import no_cyclic_collection
 from dylathleen.view.qt.settings import SettingsWindow
 from dylathleen.view.util import resource
 from tests.qt import QtTestCase, restore_style_sheet
@@ -16,6 +18,13 @@ class SettingsWindowTest(QtTestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
+
+    def test_close_respects_a_protected_widget_walk(self):
+        window = Mock(saving=False)
+        with patch('dylathleen.view.qt.settings.save_preview_geometry'), no_cyclic_collection():
+            with patch.object(gc, 'collect') as collect:
+                SettingsWindow.closeEvent(window, Mock())
+                collect.assert_not_called()
 
     def test_general_tab_fits_at_opening_with_russian_locale_and_theme(self):
         self.addCleanup(restore_style_sheet, self.qt, self.qt.styleSheet())
