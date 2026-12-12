@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import QApplication
 
 from dylathleen.stylesheet import process_theme, read_default_themes, read_user_themes, read_theme_metada
 from dylathleen.view.core.profile import get_profile
+from dylathleen.view.qt.qt_utils import no_cyclic_collection
 from dylathleen.view.util import util, translation
 from dylathleen.view.util.translation import I18n
 
@@ -60,6 +61,12 @@ def update_i18n(app_config, locale_dir: str, i18n: I18n) -> I18n:
     return i18n
 
 
+def apply_style_sheet(app: QCoreApplication, style_sheet: str):
+    # Qt walks every widget while the sheet is applied, see no_cyclic_collection.
+    with no_cyclic_collection():
+        app.setStyleSheet(style_sheet)
+
+
 def set_theme(theme_key: str, app: QCoreApplication, logger: Logger):
     if not theme_key:
         logger.warning("config: no theme defined")
@@ -100,7 +107,7 @@ def set_theme(theme_key: str, app: QCoreApplication, logger: Logger):
                                               available_themes=available_themes)
 
                     if processed:
-                        app.setStyleSheet(processed[0])
+                        apply_style_sheet(app, processed[0])
                         logger.info("theme file '{}' loaded".format(theme_file))
                     else:
                         logger.warning("theme file '{}' could not be interpreted and processed".format(theme_file))

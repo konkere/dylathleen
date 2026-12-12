@@ -2,7 +2,6 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import dbus
@@ -23,6 +22,7 @@ from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.qt.thread import UpgradeSelected
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
+from tests.qt import QtTestCase
 
 
 class Package:
@@ -61,7 +61,7 @@ class Package:
         return None
 
 
-class BulkUpgradeTest(TestCase):
+class BulkUpgradeTest(QtTestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])

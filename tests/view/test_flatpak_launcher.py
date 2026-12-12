@@ -1,7 +1,6 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QSize
@@ -17,9 +16,10 @@ from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.qt.components import to_widget
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.util.translation import I18n, get_locale_keys
+from tests.qt import QtTestCase
 
 
-class FlatpakLauncherDialogTest(TestCase):
+class FlatpakLauncherDialogTest(QtTestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])

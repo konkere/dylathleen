@@ -1,4 +1,6 @@
 from bisect import bisect_left
+from contextlib import contextmanager
+import gc
 from typing import Optional, Union
 
 from PyQt5.QtCore import QByteArray, QSettings, Qt, QRect, QPoint, QSize
@@ -71,8 +73,31 @@ def dialog_work_area(dialog):
     return (screen.size() - QSize(24, 48)).boundedTo(dialog.maximumSize())
 
 
+@contextmanager
+def no_cyclic_collection():
+    """Keep the cyclic garbage collector from deleting widgets while Qt walks them.
+
+    Qt holds a snapshot of the widgets it repolishes and calls back into Python on the way. A collection started
+    from such a callback may delete a window that is still in that snapshot, and freed memory is read afterwards.
+    Release the garbage before the walk and keep the collector off until it is over.
+    """
+    gc.collect()
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if collecting:
+            gc.enable()
+
+
 def fit_dialog(dialog, scroll=None):
     """Fit the initial window to its content within the current work area."""
+    with no_cyclic_collection():
+        _fit_dialog(dialog, scroll)
+
+
+def _fit_dialog(dialog, scroll):
     dialog.ensurePolished()
     for child in dialog.findChildren(QWidget):
         child.ensurePolished()

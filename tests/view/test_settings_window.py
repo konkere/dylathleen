@@ -1,5 +1,4 @@
 from logging import getLogger
-from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from PyQt5.QtWidgets import QApplication
@@ -10,15 +9,16 @@ from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.settings import GenericSettingsManager
 from dylathleen.view.qt.settings import SettingsWindow
 from dylathleen.view.util import resource
+from tests.qt import QtTestCase, restore_style_sheet
 
 
-class SettingsWindowTest(TestCase):
+class SettingsWindowTest(QtTestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
 
     def test_general_tab_fits_at_opening_with_russian_locale_and_theme(self):
-        self.addCleanup(self.qt.setStyleSheet, self.qt.styleSheet())
+        self.addCleanup(restore_style_sheet, self.qt, self.qt.styleSheet())
         set_theme('light', self.qt, getLogger(__name__))
         config = CoreConfigManager()
         config_data = config.get_default_config()
