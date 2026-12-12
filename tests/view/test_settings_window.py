@@ -1,20 +1,20 @@
 import gc
 from logging import getLogger
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from PyQt5.QtWidgets import QApplication
 
 from dylathleen.api.abstract.controller import SettingsView
-from dylathleen.context import generate_i18n, set_theme
+from dylathleen.context import apply_style_sheet, generate_i18n, set_theme
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.settings import GenericSettingsManager
 from dylathleen.view.qt.qt_utils import no_cyclic_collection
 from dylathleen.view.qt.settings import SettingsWindow
 from dylathleen.view.util import resource
-from tests.qt import QtTestCase, restore_style_sheet
 
 
-class SettingsWindowTest(QtTestCase):
+class SettingsWindowTest(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
@@ -27,7 +27,7 @@ class SettingsWindowTest(QtTestCase):
                 collect.assert_not_called()
 
     def test_general_tab_fits_at_opening_with_russian_locale_and_theme(self):
-        self.addCleanup(restore_style_sheet, self.qt, self.qt.styleSheet())
+        self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
         set_theme('light', self.qt, getLogger(__name__))
         config = CoreConfigManager()
         config_data = config.get_default_config()

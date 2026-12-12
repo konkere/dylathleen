@@ -1,5 +1,6 @@
 import gc
 from logging import getLogger
+from unittest import TestCase
 from unittest.mock import Mock, patch
 from weakref import ref
 
@@ -8,7 +9,6 @@ from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from dylathleen.context import apply_style_sheet, set_theme
 from dylathleen.view.qt.qt_utils import fit_dialog, no_cyclic_collection
-from tests.qt import QtTestCase, restore_style_sheet
 
 
 class ProbeWidget(QWidget):
@@ -36,7 +36,7 @@ def closed_window_in_a_cycle() -> ref:
     return ref(window)
 
 
-class CyclicCollectionTest(QtTestCase):
+class CyclicCollectionTest(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
@@ -44,7 +44,7 @@ class CyclicCollectionTest(QtTestCase):
     def setUp(self):
         self.addCleanup(gc.enable if gc.isenabled() else gc.disable)
         gc.enable()
-        self.addCleanup(restore_style_sheet, self.qt, self.qt.styleSheet())
+        self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
         # Repolish events reach a widget only while a style sheet is active.
         set_theme('light', self.qt, getLogger(__name__))
 

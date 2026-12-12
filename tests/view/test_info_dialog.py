@@ -1,3 +1,4 @@
+from unittest import TestCase
 from unittest.mock import patch
 
 from PyQt5.QtWidgets import QApplication, QScrollArea, QTableWidget, QToolButton
@@ -10,10 +11,9 @@ from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
-from tests.qt import QtTestCase
 
 
-class InfoDialogTest(QtTestCase):
+class InfoDialogTest(TestCase):
 
     @classmethod
     def setUpClass(cls):

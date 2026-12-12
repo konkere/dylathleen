@@ -1,4 +1,5 @@
 from logging import getLogger
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QPoint, QSize
@@ -6,7 +7,7 @@ from PyQt5.QtWidgets import QApplication, QLabel, QScrollArea, QWidget
 
 from dylathleen.api.abstract.controller import UpgradeRequirement, UpgradeRequirements
 from dylathleen.api.abstract.view import FormComponent, InputOption, SelectViewType, SingleSelectComponent, TextInputComponent
-from dylathleen.context import set_theme
+from dylathleen.context import apply_style_sheet, set_theme
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.components import to_widget
@@ -14,10 +15,9 @@ from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.thread import DowngradePackage, UpgradeSelected
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
-from tests.qt import QtTestCase, restore_style_sheet
 
 
-class ConfirmationDialogTest(QtTestCase):
+class ConfirmationDialogTest(TestCase):
 
     @classmethod
     def setUpClass(cls):
@@ -56,7 +56,7 @@ class ConfirmationDialogTest(QtTestCase):
 
     def test_six_package_upgrade_summary_wraps_without_unnecessary_scrollbars(self):
         i18n = I18n(*get_locale_keys('ru'), *get_locale_keys('en'))
-        self.addCleanup(restore_style_sheet, self.qt, self.qt.styleSheet())
+        self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
         set_theme('light', self.qt, getLogger(__name__))
         packages = [
             FlatpakApplication(name=name, id=name, latest_version=version, installed=True, update=True)

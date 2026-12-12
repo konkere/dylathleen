@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QPoint, QRect, QSize, Qt, QTimer
@@ -16,7 +17,7 @@ from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyle, QS
 from dylathleen.api.abstract.controller import SearchResult, TransactionResult
 from dylathleen.api.abstract.model import CustomSoftwareAction
 from dylathleen.api.progress import Outcome, QueueProgress
-from dylathleen.context import set_theme
+from dylathleen.context import apply_style_sheet, set_theme
 from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.model import BinApplication
@@ -34,10 +35,9 @@ from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableMo
 from dylathleen.view.qt.view_model import PackageView, package_view_key
 from dylathleen.view.qt.window import BT_INSTALLED, BT_REFRESH, SEARCH_BAR
 from dylathleen.view.util.translation import get_locale_keys
-from tests.qt import QtTestCase, restore_style_sheet
 
 
-class PackageListTest(QtTestCase):
+class PackageListTest(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
@@ -90,7 +90,7 @@ class PackageListTest(QtTestCase):
 
     def test_workspace_wraps_commands_and_keeps_window_geometry_during_refresh(self):
         window = self.window
-        self.addCleanup(restore_style_sheet, self.qt, self.qt.styleSheet())
+        self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
         set_theme('light', self.qt, logging.getLogger(__name__))
         translation = get_locale_keys('ru')[1]
         refresh = window.findChild(QPushButton, 'bt_refresh')
@@ -189,7 +189,7 @@ class PackageListTest(QtTestCase):
     def test_workspace_themes_keep_the_live_package_selection_and_geometry(self):
         window = self.window
         table = window.table_apps
-        self.addCleanup(restore_style_sheet, self.qt, self.qt.styleSheet())
+        self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
         self.refresh_installed([
             AppImage(name='Local image', installed=True, install_id='local', i18n=window.i18n),
             FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, version='1'),
@@ -322,7 +322,7 @@ class PackageListTest(QtTestCase):
     def test_updates_and_actions_fit_when_long_unfiltered_rows_enter_the_table(self):
         window = self.window
         table = window.table_apps
-        self.addCleanup(restore_style_sheet, self.qt, self.qt.styleSheet())
+        self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
         set_theme('light', self.qt, logging.getLogger(__name__))
         window.resize(1550, 850)
         updated = FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, update=True,

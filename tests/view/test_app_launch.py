@@ -2,6 +2,7 @@ import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import patch
 
 from PyQt5.QtCore import QPoint, Qt
@@ -17,10 +18,9 @@ from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.components import FormQt
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
-from tests.qt import QtTestCase
 
 
-class LaunchViewTest(QtTestCase):
+class LaunchViewTest(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])

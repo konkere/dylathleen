@@ -1,6 +1,7 @@
 from logging import getLogger
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import patch
 
 from PyQt5.QtWidgets import QApplication, QCheckBox, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QWidget
@@ -14,10 +15,9 @@ from dylathleen.gems.debget.model import ICON
 from dylathleen.view.qt.components import to_widget
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.util.translation import I18n, get_locale_keys
-from tests.qt import QtTestCase
 
 
-class DebGetEditorTest(QtTestCase):
+class DebGetEditorTest(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])

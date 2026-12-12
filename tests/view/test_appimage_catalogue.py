@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from unittest import TestCase
 from unittest.mock import Mock
 
 from PyQt5.QtCore import Qt
@@ -15,10 +16,9 @@ from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.info import InfoDialog
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
-from tests.qt import QtTestCase
 
 
-class AppImageCatalogueViewTest(QtTestCase):
+class AppImageCatalogueViewTest(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])

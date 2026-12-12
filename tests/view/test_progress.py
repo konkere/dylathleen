@@ -10,7 +10,6 @@ from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.window import ManageWindow
 from dylathleen.view.util.translation import I18n, get_locale_keys
-from tests.qt import QtTestCase
 
 
 class QueueProgressTest(TestCase):
@@ -42,7 +41,7 @@ class QueueProgressTest(TestCase):
         self.assertEqual(QueueProgress(2, succeeded=1, failed=1), queue.snapshot())
 
 
-class ProgressPanelTest(QtTestCase):
+class ProgressPanelTest(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])

@@ -4,6 +4,7 @@ import sys
 import time
 from threading import Event
 from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -17,10 +18,9 @@ from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.systray import TrayIcon
 from dylathleen.view.qt.thread import AsyncAction, CustomAction, UpgradeSelected
 from dylathleen.view.qt.window import ManageWindow
-from tests.qt import QtTestCase
 
 
-class OperationCompletionTest(QtTestCase):
+class OperationCompletionTest(TestCase):
     def test_cancel_control_interrupts_the_current_worker(self):
         app = QApplication.instance() or QApplication([])
         started = Event()
