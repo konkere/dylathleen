@@ -806,7 +806,9 @@ class PackageListTest(TestCase):
         second = window.pkgs[0]
         self.assertIs(second.model, scopes[1])
         inspector = self.full_view()
-        table.selectRow(0)
+        table.setCurrentIndex(table.model().index(0, PackageColumn.NAME))
+        self.assertIs(inspector.active, second)
+        self.assertIs(table.active_package(), second)
         card = inspector.widget()
         svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle r="6"/></svg>'
 
