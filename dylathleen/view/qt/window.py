@@ -1067,7 +1067,8 @@ class ManageWindow(QWidget):
         self._update_updates_filter(pkgs_info, keep_selected, ignore_updates)
         if shortcut:
             self.type_filter, updates = shortcut
-            self._set_filter_checkbox(self.check_apps, False, 'filter_only_apps')
+            self.check_apps.setCheckable(True)
+            self._set_filter_checkbox(self.check_apps, not updates, 'filter_only_apps')
             self._set_filter_checkbox(self.check_updates, updates, 'filter_updates')
             if updates:
                 self.comp_manager.set_component_visible(CHECK_UPDATES, True)

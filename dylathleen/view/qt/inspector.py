@@ -61,10 +61,12 @@ class InventorySummary:
 
     def count(self, backend, key):
         names = BACKEND_GLYPHS if backend == ALL_PACKAGE_TYPES else (backend,)
+        # The installed shortcut selects applications. Updates also cover runtimes.
+        metric = 'apps_count' if key == 'installed' else 'updates'
         total = 0
         complete = True
         for name in names:
-            value = self.counts.get(name, {}).get(key, 0)
+            value = self.counts.get(name, {}).get(metric, 0)
             state = self.states.get(name)
             if backend == ALL_PACKAGE_TYPES and state == InventoryState.UNAVAILABLE and not value:
                 continue
@@ -217,7 +219,8 @@ class PackageInspector(QScrollArea):
                 button = QPushButton(value)
                 button.setObjectName(f'{name}_{key}')
                 button.setProperty('counter', 'total' if index == 1 else 'backend')
-                button.setAccessibleName(f'{title} · {self.i18n[key]} · {value}')
+                selection = self.i18n['inspector.apps'] if key == 'installed' else self.i18n[key]
+                button.setAccessibleName(f'{title} · {selection} · {value}')
                 button.setToolTip(self.i18n['inspector.uncertain'] if '?' in value else button.accessibleName())
                 button.setEnabled(value != '—')
                 button.setCursor(Qt.PointingHandCursor)
@@ -226,16 +229,19 @@ class PackageInspector(QScrollArea):
         layout.addLayout(grid)
         stamp = self.summary.last_check
         self._field(layout, self.i18n['inspector.last_check'],
-                    stamp.strftime('%d.%m.%Y %H:%M') if stamp else self.i18n['inspector.unknown'])
+                    stamp.strftime('%d.%m.%Y %H:%M') if stamp else self.i18n['inspector.unknown'],
+                    self.i18n['inspector.check_scope'])
         if any(state != InventoryState.CHECKED for state in self.summary.states.values()) or not stamp:
             layout.addWidget(WrappedLabel(self.i18n['inspector.uncertain'], 'caption'))
 
     @staticmethod
-    def _field(layout, label, value):
+    def _field(layout, label, value, tooltip=None):
         if value:
             layout.addSpacing(5)
-            layout.addWidget(WrappedLabel(label, 'caption'))
-            layout.addWidget(WrappedLabel(value))
+            for item in (WrappedLabel(label, 'caption'), WrappedLabel(value)):
+                if tooltip:
+                    item.setToolTip(tooltip)
+                layout.addWidget(item)
 
     def _card(self, layout, row):
         model = row.model

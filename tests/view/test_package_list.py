@@ -202,6 +202,21 @@ class PackageListTest(TestCase):
         self.assertIsNone(panel.active)
         self.assertEqual('1', panel.summary.count('flatpak', 'installed'))
 
+    def test_installed_application_count_excludes_runtimes_but_updates_include_them(self):
+        window = self.window
+        panel = self.full_view()
+        app = FlatpakApplication(id='org.app', name='Application', installed=True)
+        runtime = FlatpakApplication(id='org.platform', name='Platform', installed=True, runtime=True, update=True)
+        self.refresh_installed([app, runtime])
+        for backend in ('any', 'flatpak'):
+            self.assertEqual('1', panel.summary.count(backend, 'installed'))
+            panel.widget().findChild(QPushButton, backend + '_installed').click()
+            self.assertTrue(window.check_apps.isChecked())
+            self.assertEqual([app], [row.model for row in window.matched_packages])
+            panel.widget().findChild(QPushButton, backend + '_updates').click()
+            self.assertFalse(window.check_apps.isChecked())
+            self.assertEqual([runtime], [row.model for row in window.matched_packages])
+
     def test_inspector_check_quality_and_same_build_version(self):
         window = self.window
         panel = self.full_view()

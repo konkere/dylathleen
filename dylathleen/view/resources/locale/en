@@ -467,3 +467,5 @@ inspector.build=New build available
 inspector.current=Up to date
 inspector.outdated=Update available
 inspector.unverified=Version status unconfirmed
+inspector.apps=Installed applications
+inspector.check_scope=Last complete check across available sources in this session. Includes valid cached results.
