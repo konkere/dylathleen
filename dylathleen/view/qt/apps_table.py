@@ -10,11 +10,9 @@ from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, 
 
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.model import PackageStatus, CustomSoftwareAction
-from dylathleen.api.abstract.view import MessageType
-from dylathleen.commons.html import bold
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustomToolbar
-from dylathleen.view.qt.dialog import ConfirmationDialog
+from dylathleen.view.qt.package_actions import request_custom_action, request_downgrade, request_install, request_uninstall
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
 from dylathleen.view.qt.package_type_list import package_type_icon
@@ -75,6 +73,7 @@ class PackagesTable(QTableView):
     ICON_COLUMN_WIDTH = 24
     LAUNCH_COLUMN_WIDTH = 28
     FIXED_COLUMNS = {PackageColumn.ICON: ICON_COLUMN_WIDTH, PackageColumn.LAUNCH: LAUNCH_COLUMN_WIDTH}
+    ROW_ACTION_COLUMNS = (PackageColumn.INSTALLATION, PackageColumn.ACTIONS)
     CONTROL_COLUMNS = (PackageColumn.INSTALLATION, PackageColumn.ACTIONS, PackageColumn.UPDATES)
     TEXT_COLUMNS = (PackageColumn.DESCRIPTION, PackageColumn.PUBLISHER, PackageColumn.VERSION, PackageColumn.NAME)
     TEXT_WIDTH_LIMITS = {PackageColumn.PUBLISHER: 0.12, PackageColumn.VERSION: 0.22, PackageColumn.NAME: 0.18}
@@ -208,17 +207,9 @@ class PackagesTable(QTableView):
                                                      button_name='app_history'))
 
             if pkg.model.can_be_downgraded():
-
-                def downgrade():
-                    if not pkg.model.requires_downgrade_confirmation() or ConfirmationDialog(
-                            title=self.i18n['manage_window.apps_table.row.actions.downgrade'],
-                            body=self._parag(self.i18n['manage_window.apps_table.row.actions.downgrade.popup.body'].format(self._bold(str(pkg)))),
-                            i18n=self.i18n).ask():
-                        self.window.begin_downgrade(pkg)
-
                 menu_row.addAction(QCustomMenuAction(parent=menu_row,
                                                      label=self.i18n["manage_window.apps_table.row.actions.downgrade"],
-                                                     action=downgrade,
+                                                     action=lambda: request_downgrade(self.window, pkg),
                                                      button_name='app_downgrade'))
 
             if pkg.model.supports_ignored_updates():
@@ -247,24 +238,12 @@ class PackagesTable(QTableView):
         menu_row.exec_(position if position is not None else QCursor.pos())
 
     def _map_custom_action(self, pkg: PackageView, action: CustomSoftwareAction, parent: QWidget) -> QCustomMenuAction:
-        def custom_action():
-            if action.i18n_confirm_key:
-                body = self.i18n[action.i18n_confirm_key].format(bold(pkg.model.name))
-            else:
-                body = '{} ?'.format(self.i18n[action.i18n_label_key])
-
-            if not action.requires_confirmation or ConfirmationDialog(icon=QIcon(pkg.model.get_type_icon_path()),
-                                                                      title=self.i18n[action.i18n_label_key],
-                                                                      body=self._parag(body),
-                                                                      i18n=self.i18n).ask():
-                self.window.begin_execute_custom_action(pkg, action)
-
         tip = self.i18n[action.i18n_description_key] if action.i18n_description_key else None
         return QCustomMenuAction(parent=parent,
                                  label=self.i18n[action.i18n_label_key],
                                  icon=QIcon(action.icon_path) if action.icon_path else None,
                                  tooltip=tip,
-                                 action=custom_action)
+                                 action=lambda: request_custom_action(self.window, pkg, action))
 
     def update_package(self, pkg: PackageView):
         row = self._table_model.row_for(pkg)
@@ -290,35 +269,10 @@ class PackagesTable(QTableView):
         return editor is not None and widget is not None and editor.isAncestorOf(widget)
 
     def _uninstall(self, pkg: PackageView):
-        if ConfirmationDialog(title=self.i18n['manage_window.apps_table.row.actions.uninstall.popup.title'],
-                              body=self._parag(
-                                  self.i18n['manage_window.apps_table.row.actions.uninstall.popup.body'].format(
-                                      self._bold(str(pkg)))),
-                              i18n=self.i18n).ask():
-            self.window.begin_uninstall(pkg)
-
-    def _bold(self, text: str) -> str:
-        return '<span style="font-weight: bold">{}</span>'.format(text)
-
-    def _parag(self, text: str) -> str:
-        return '<p>{}</p>'.format(text)
+        request_uninstall(self.window, pkg)
 
     def _install_app(self, pkgv: PackageView):
-
-        body = self.i18n['manage_window.apps_table.row.actions.install.popup.body'].format(self._bold(str(pkgv)))
-
-        confirm_icon = MessageType.INFO
-        if not pkgv.model.is_trustable():
-            warning = self.i18n["action.install.unverified.warning"]
-            confirm_icon = MessageType.WARNING
-            body += '<br/><br/> {}'.format(
-                '<br/>'.join(('{}.'.format(phrase) for phrase in warning.split('.') if phrase)))
-
-        if ConfirmationDialog(title=self.i18n['manage_window.apps_table.row.actions.install.popup.title'],
-                              body=self._parag(body),
-                              i18n=self.i18n,
-                              confirmation_icon_type=confirm_icon).ask():
-            self.window.install(pkgv)
+        request_install(self.window, pkgv)
 
     def _update_pkg_icon(self, url: str, content: Optional[bytes], target):
         pkg, model = target
@@ -372,7 +326,24 @@ class PackagesTable(QTableView):
                 column = PackageColumn.NAME if self.isColumnHidden(self._active_column) else self._active_column
                 index = self._table_model.index(active_row, column)
                 self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+        if not self.row_actions_visible():
+            self.updateEditorGeometries()
         self._invalidate_column_sizes()
+
+    def row_actions_visible(self) -> bool:
+        return not any(self.isColumnHidden(column) for column in self.ROW_ACTION_COLUMNS)
+
+    def set_row_actions_visible(self, visible: bool):
+        """In the full view the inspector offers these operations. Launch and update marks stay."""
+        focus = QApplication.focusWidget()
+        for column in self.ROW_ACTION_COLUMNS:
+            if self.isColumnHidden(column) == visible:
+                self.setColumnHidden(column, not visible)
+        # Hidden columns keep their editors. Qt hides their controls only at the next geometry pass.
+        self.updateEditorGeometries()
+        self._invalidate_column_sizes()
+        if not visible and focus is not None and not focus.isVisible():
+            self.setFocus(Qt.OtherFocusReason)
 
     def uses_cell_widget(self, index):
         column = index.column()

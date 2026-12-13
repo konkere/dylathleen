@@ -1,10 +1,12 @@
-"""Read-only details for the visible selection and shortcuts to the installed inventory."""
+"""Details and actions for the visible selection, and shortcuts to the installed inventory."""
+import os
 from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QSize, QPointF, pyqtSignal
-from PyQt5.QtGui import QIcon, QPainter, QPixmap, QTextLayout, QTextOption
-from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
+from PyQt5.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextLayout, QTextOption
+from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QStyle, \
+    QStyleOptionButton, QStylePainter, QToolButton, QVBoxLayout, QWidget
 
 from dylathleen.api.abstract.controller import InventoryState
 from dylathleen.commons.html import description_text
@@ -14,6 +16,7 @@ from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.core.profile import get_profile
+from dylathleen.view.qt.package_actions import inspector_actions, run_inspector_action
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES, summarize_packages
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
 from dylathleen.view.qt.view_model import PackageViewStatus
@@ -23,6 +26,7 @@ from dylathleen.view.util import resource
 BACKENDS = {FlatpakApplication: 'flatpak', SnapApplication: 'snap', AppImage: 'AppImage',
             DebGetApplication: 'debget', BinApplication: 'bin'}
 NAMES = {'flatpak': 'Flatpak', 'snap': 'Snap', 'AppImage': 'AppImage', 'debget': 'deb-get', 'bin': 'bin'}
+ICON_AREA = 80
 
 
 class InventorySummary:
@@ -118,8 +122,122 @@ class WrappedLabel(QLabel):
         self._lines(self.width())[0].draw(painter, QPointF())
 
 
+class ActionButton(QPushButton):
+    """A grid cell with a glyph and a label. The label yields before the panel would scroll sideways."""
+
+    def __init__(self, name, label, icon=None, tooltip=None, enabled=True):
+        super().__init__(label)
+        self.setObjectName(name)
+        self.setProperty('action', 'true')
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setAccessibleName(label)
+        self.setToolTip(tooltip)
+        self.setEnabled(enabled)
+        if icon is not None:
+            self.setIcon(icon)
+        self.limit = None  # the width a full row leaves for the label
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        return QSize(min(hint.width(), self.limit), hint.height()) if self.limit else hint
+
+    def label(self):
+        """The label shortened to the room left beside the glyph."""
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        contents = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
+        room = contents.width() - (self.iconSize().width() + 4 if not option.icon.isNull() else 0)
+        return self.fontMetrics().elidedText(self.text(), Qt.ElideRight, max(0, room))
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Enter, Qt.Key_Return):
+            self.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        label = self.label()
+        shortened = label != self.text()
+        if self.toolTip() != (self.text() if shortened else self._tooltip or ''):
+            self.setToolTip(self.text() if shortened else self._tooltip)
+        if shortened:
+            option.text = label
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.CE_PushButton, option)
+
+    def setToolTip(self, tooltip):
+        self._tooltip = tooltip
+        super().setToolTip(tooltip)
+
+
+class LaunchIcon(QToolButton):
+    """The application icon of the card. A Lucide play badge marks it as the launch control."""
+    BADGE = 26
+
+    def __init__(self, pixmap, colors, glyph):
+        super().__init__()
+        self.setFixedSize(ICON_AREA, ICON_AREA)
+        self.setCursor(Qt.PointingHandCursor)
+        self.pixmap = pixmap
+        self.colors = colors
+        self.glyph = glyph
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Enter, Qt.Key_Return):
+            self.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        colors, enabled = self.colors, self.isEnabled()
+        if self.hasFocus() or (enabled and self.underMouse()):
+            painter.setPen(QPen(QColor(colors['accent' if self.hasFocus() else 'line']), 1))
+            painter.setBrush(QColor(colors['hover']) if enabled else Qt.NoBrush)
+            painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 8, 8)
+        painter.drawPixmap(0, 0, self.pixmap)
+        side = self.BADGE
+        # A gap in the panel color keeps the badge readable over any icon.
+        x, y = self.width() - side - 1, self.height() - side - 1
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(colors['surface']))
+        painter.drawEllipse(QRectF(x, y, side, side))
+        painter.setBrush(QColor(colors['primary'] if enabled else colors['soft']))
+        painter.drawEllipse(QRectF(x + 2, y + 2, side - 4, side - 4))
+        size = 12
+        play = self.glyph('play', colors['primary_text'] if enabled else colors['disabled'], size)
+        offset = (side - 4 - size) / 2
+        painter.drawPixmap(QPointF(x + 2 + offset, y + 2 + offset), play)
+
+
+def glyph_pixmap(name, color, size):
+    """A Lucide icon of the workspace resources in a semantic color of the current theme."""
+    svg = Path(resource.get_path(f'img/lucide/{name}.svg')).read_text()
+    svg = svg.replace('currentColor', color).replace('#767676', color).replace('="24"', f'="{size * 2}"')
+    pixmap = QPixmap()
+    pixmap.loadFromData(svg.encode(), 'SVG')
+    pixmap.setDevicePixelRatio(2)
+    return pixmap
+
+
+def backend_icon(model, path, fallback):
+    """A backend operation keeps its own icon. The type icon resolves to the glyph of the navigator."""
+    if path == model.get_type_icon_path():
+        return package_type_icon(model.get_type(), path)
+    icon = QIcon(path) if os.path.isabs(path) else QIcon.fromTheme(path)
+    return fallback if icon.isNull() else icon
+
+
 class PackageInspector(QScrollArea):
     WIDTH = 320
+    MARGINS = (15, 18, 15, 16)
+    INFORMATIVE, WORKING = 'informative', 'working'
     shortcut = pyqtSignal(str, bool)
 
     def __init__(self, table, i18n):
@@ -133,6 +251,13 @@ class PackageInspector(QScrollArea):
         self.i18n = i18n
         self.summary = InventorySummary()
         self.active = None
+        self.state = self.INFORMATIVE
+        self._active_key = None
+        self._focusable = []
+        self._arrangement = None
+        self._focus_name = None
+        self._resume_focus = None
+        self._glyphs = {}
         self.hide()
 
     def render(self, force=False):
@@ -141,8 +266,15 @@ class PackageInspector(QScrollArea):
         row = self.table.active_package()
         if not force and self.widget() and row is self.active:
             return
+        # Another package, or none, brings back the informative view. The same package keeps its state
+        # through a refreshed list or a changed installation identity.
+        changed = row is None or (row is not self.active and row.key != self._active_key)
         scroll = self.verticalScrollBar().value() if row is self.active else 0
+        focus = self._focused_name()
+        if changed:
+            self.state = self.INFORMATIVE
         self.active = row
+        self._active_key = row.key if row is not None else None
         old = self.takeWidget()
         if old:
             old.hide()
@@ -150,8 +282,10 @@ class PackageInspector(QScrollArea):
         body = QWidget()
         body.setObjectName('inspector_body')
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(15, 18, 15, 16)
+        layout.setContentsMargins(*self.MARGINS)
         layout.setSpacing(7)
+        self._focusable = []
+        self._arrangement = None
         if row is None:
             self._overview(layout)
         else:
@@ -159,18 +293,100 @@ class PackageInspector(QScrollArea):
         layout.addStretch(1)
         self.setWidget(body)
         body.show()
+        if self._arrangement is not None:
+            self._arrange(*self._arrangement)
         self.verticalScrollBar().setValue(scroll)
+        self._link_focus()
+        if focus is not None:
+            self._refocus(focus, None if changed else self._state_button())
 
-    def _header(self, layout, icon, title, subtitle):
+    def show_state(self, state):
+        if state == self.state:
+            return
+        self.state = state
+        self.render(force=True)
+        self.verticalScrollBar().setValue(0)
+
+    def _glyph(self, name, color, size):
+        key = name, color, size
+        if key not in self._glyphs:
+            self._glyphs[key] = glyph_pixmap(name, color, size)
+        return self._glyphs[key]
+
+    def glyph_icon(self, name, role='muted'):
+        icon = QIcon()
+        for mode, color in ((QIcon.Normal, role), (QIcon.Disabled, 'disabled')):
+            icon.addPixmap(self._glyph(name, self.colors[color], 16), mode)
+        return icon
+
+    def _track(self, widget):
+        """Follow the control that holds the keyboard focus, to bring it back after a redraw."""
+        widget.setFocusPolicy(Qt.StrongFocus)
+        widget.installEventFilter(self)
+        self._focusable.append(widget)
+        return widget
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind == QEvent.FocusIn:
+            self._focus_name = watched.objectName()
+            self._resume_focus = None
+        elif kind == QEvent.FocusOut and self._focus_name == watched.objectName():
+            # A running operation blocks the inspector and Qt drops the focus. Return it afterwards.
+            self._resume_focus = self._focus_name if self.isDisabled() else None
+            self._focus_name = None
+        return False
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.EnabledChange and self.isEnabled() and self._resume_focus is not None:
+            QTimer.singleShot(0, self._resume)
+
+    def _resume(self):
+        name, self._resume_focus = self._resume_focus, None
+        if name is not None and self.isEnabled() and self.window().focusWidget() is None:
+            self._refocus(name, self._state_button())
+
+    def _focused_name(self):
+        body = self.widget()
+        focused = self.window().focusWidget() if body is not None else None
+        if focused is not None and body.isAncestorOf(focused):
+            return focused.objectName()
+        return None
+
+    def _state_button(self):
+        body = self.widget()
+        if body is not None and self.active is not None:
+            return body.findChild(QWidget, 'inspector_back' if self.state == self.WORKING else 'inspector_actions')
+
+    def _refocus(self, name, fallback):
+        """Keep the keyboard on the same control of a redrawn card, or on its state button."""
+        body = self.widget()
+        if body is None:
+            return
+        widget = body.findChild(QWidget, name) if name else None
+        if widget is None or not (widget.isEnabled() and widget.focusPolicy() & Qt.TabFocus):
+            widget = fallback
+        if widget is not None:
+            widget.setFocus(Qt.OtherFocusReason)
+
+    def _link_focus(self):
+        """Tab passes from the table to the card controls, then on to the rest of the window."""
+        anchor = self
+        for widget in self._focusable:
+            QWidget.setTabOrder(anchor, widget)
+            anchor = widget
+
+    def _header(self, layout, pixmap, title, subtitle, launch=None):
         header = QHBoxLayout()
         header.setSpacing(12)
-        image = QLabel()
-        image.setFixedSize(80, 80)
-        image.setAlignment(Qt.AlignCenter)
-        pixmap = icon.pixmap(self.window().windowHandle(), QSize(80, 80))
-        if pixmap.isNull():
-            pixmap = self.table.placeholder_icon.pixmap(QSize(80, 80))
-        image.setPixmap(pixmap)
+        if launch is None:
+            image = QLabel()
+            image.setFixedSize(ICON_AREA, ICON_AREA)
+            image.setAlignment(Qt.AlignCenter)
+            image.setPixmap(pixmap)
+        else:
+            image = self._launch_control(pixmap, launch)
         header.addWidget(image, 0, Qt.AlignTop)
         text = QVBoxLayout()
         text.setSpacing(4)
@@ -182,9 +398,29 @@ class PackageInspector(QScrollArea):
         layout.addSpacing(8)
         return text
 
+    def _pixmap(self, icon):
+        pixmap = icon.pixmap(self.window().windowHandle(), QSize(ICON_AREA, ICON_AREA))
+        if pixmap.isNull():
+            pixmap = self.table.placeholder_icon.pixmap(QSize(ICON_AREA, ICON_AREA))
+        return pixmap
+
+    def _launch_control(self, pixmap, row):
+        """The card icon launches through the same path and target checks as the Play control of the table."""
+        model = row.model
+        available = model.can_be_run()
+        button = self._track(LaunchIcon(pixmap, self.colors, self._glyph))
+        button.setObjectName('inspector_launch')
+        button.setAccessibleName(f"{self.i18n['table.packages.launch']} — {row.name}")
+        button.setToolTip(self.i18n['action.run.tooltip'] if available
+                          else self.i18n[model.get_launch_disabled_reason() or 'icon_button.tooltip.disabled'])
+        button.setEnabled(available)
+        button.clicked.connect(lambda: self.table.window.begin_launch_package(row))
+        return button
+
     def _overview(self, layout):
         profile = get_profile()
-        header = self._header(layout, QIcon(resource.get_path('img/logo.svg')), profile.title.removesuffix(' Preview'),
+        header = self._header(layout, self._pixmap(QIcon(resource.get_path('img/logo.svg'))),
+                              profile.title.removesuffix(' Preview'),
                               profile.version.replace('+preview', ' · Preview '))
         header.addStretch()
         grid = QGridLayout()
@@ -225,7 +461,7 @@ class PackageInspector(QScrollArea):
                 button.setEnabled(value != '—')
                 button.setCursor(Qt.PointingHandCursor)
                 button.clicked.connect(lambda _, backend=name, updates=col == 2: self.shortcut.emit(backend, updates))
-                grid.addWidget(button, index, col)
+                grid.addWidget(self._track(button), index, col)
         layout.addLayout(grid)
         stamp = self.summary.last_check
         self._field(layout, self.i18n['inspector.last_check'],
@@ -243,12 +479,77 @@ class PackageInspector(QScrollArea):
                     item.setToolTip(tooltip)
                 layout.addWidget(item)
 
+    def _state_switch(self, layout):
+        """Actions opens the working view; Back is its place in the working view."""
+        working = self.state == self.WORKING
+        button = self._track(ActionButton('inspector_back' if working else 'inspector_actions',
+                                          self.i18n['inspector.back' if working else 'inspector.actions'],
+                                          self.glyph_icon('arrow-left' if working else 'list')))
+        button.clicked.connect(lambda: self.show_state(self.INFORMATIVE if working else self.WORKING))
+        layout.addWidget(button)
+        return button
+
+    def _operations(self, layout, row):
+        """Every applicable operation of the package, under the applicability rules of the table."""
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        buttons = []
+        for item in inspector_actions(row, self.i18n):
+            if item.action is None:
+                icon = self.glyph_icon(item.glyph, 'red' if item.group == 'remove' else 'muted')
+            elif item.action.icon_path:
+                icon = backend_icon(row.model, item.action.icon_path, self.glyph_icon('wrench'))
+            else:
+                icon = self.glyph_icon('wrench')
+            button = ActionButton('inspector_' + item.id, item.label, icon, item.tooltip, item.enabled)
+            button.setAccessibleName(f'{item.label} — {row.name}')
+            button.clicked.connect(lambda checked=False, operation=item: run_inspector_action(self.table.window, row, operation))
+            buttons.append((button, item))
+        layout.addLayout(grid)
+        layout.addSpacing(5)
+        self._arrangement = grid, buttons
+
+    def _arrange(self, grid, buttons):
+        """Two equal columns. A label that needs the width of the row takes a row of its own."""
+        margins = self.MARGINS
+        width = self.viewport().width() or self.WIDTH
+        room = width - margins[0] - margins[2] - self.verticalScrollBar().sizeHint().width()
+        half = (room - grid.horizontalSpacing()) // 2
+        body = grid.parentWidget()
+        for button, _ in buttons:
+            # Measure with the font and the style of the panel, not of a parentless widget.
+            button.setParent(body)
+            button.ensurePolished()
+        narrow = [button for button, item in buttons if not item.wide and button.sizeHint().width() <= half]
+        widest = max((button.sizeHint().width() for button in narrow), default=0)
+        line, column = 0, 0
+        for button, item in buttons:
+            if button in narrow:
+                button.setMinimumWidth(widest)
+                span = 1
+            else:
+                button.limit = room
+                span = 2
+                if column:
+                    line, column = line + 1, 0
+            grid.addWidget(button, line, column, 1, span)
+            column += span
+            if column > 1:
+                line, column = line + 1, 0
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+
     def _card(self, layout, row):
         model = row.model
         tr = self.i18n
         backend = model.get_type()
-        header = self._header(layout, self.table.application_icon(row), model.get_display_name() or model.name,
-                              tr['installed' if model.installed else 'not_installed'].capitalize())
+        # Launching is inapplicable to what is not an installed application. An installed application
+        # that cannot be run at the moment shows the blocked control and the reason.
+        launch = row if model.installed and model.is_application() else None
+        header = self._header(layout, self._pixmap(self.table.application_icon(row)),
+                              model.get_display_name() or model.name,
+                              tr['installed' if model.installed else 'not_installed'].capitalize(), launch)
         line = QHBoxLayout()
         glyph = QLabel()
         glyph.setPixmap(package_type_icon(backend, model.get_type_icon_path()).pixmap(16, 16))
@@ -261,6 +562,15 @@ class PackageInspector(QScrollArea):
         line.addWidget(WrappedLabel(label, 'caption'), 1)
         header.addLayout(line)
         header.addStretch()
+        if self.state == self.WORKING:
+            self._operations(layout, row)
+        else:
+            self._details(layout, row)
+        self._state_switch(layout)
+
+    def _details(self, layout, row):
+        model = row.model
+        tr = self.i18n
         self._versions(layout, row)
         if row.status == PackageViewStatus.LOADING:
             layout.addWidget(WrappedLabel(tr['screenshots.image.loading'] + '…', 'caption'))
@@ -308,8 +618,7 @@ class PackageInspector(QScrollArea):
                 self._field(layout, 'Commit', ' → '.join(filter(None, (model.commit, model.target_commit))))
         elif isinstance(model, SnapApplication) and model.rev:
             self._field(layout, tr['inspector.revision'], ' → '.join(str(v) for v in (model.rev, model.target_revision) if v))
-        # Space for the later actions view. Keep the existing table menus in charge.
-        layout.addSpacing(36)
+        layout.addSpacing(14)
 
     def _versions(self, layout, row):
         model = row.model

@@ -192,3 +192,16 @@ QWidget#workspace QWidget#inspector_body QPushButton[counter="total"]:enabled {
 QWidget#workspace QWidget#inspector_body QPushButton[counter]:hover:enabled {
     border-color: $accent; background: $hover;
 }
+QWidget#workspace QWidget#inspector_body QPushButton[action="true"] {
+    text-align: left; padding: 0 9px; min-height: 30px; qproperty-iconSize: 16px 16px;
+}
+QWidget#workspace QWidget#inspector_body QPushButton#inspector_uninstall { color: $red; }
+QWidget#workspace QWidget#inspector_body QPushButton#inspector_uninstall:disabled { color: $disabled; }
+QWidget#workspace QToolButton#inspector_launch {
+    background: transparent; border: 0; padding: 0;
+    min-width: ${icon_area}px; min-height: ${icon_area}px; max-width: ${icon_area}px; max-height: ${icon_area}px;
+}
+QWidget#workspace QToolButton#inspector_launch:hover,
+QWidget#workspace QToolButton#inspector_launch:pressed,
+QWidget#workspace QToolButton#inspector_launch:focus,
+QWidget#workspace QToolButton#inspector_launch:disabled { background: transparent; }

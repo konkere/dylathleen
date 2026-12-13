@@ -4,6 +4,7 @@ from string import Template
 
 from PyQt5.QtGui import QColor
 
+from dylathleen.view.qt.inspector import ICON_AREA
 from dylathleen.view.util import resource
 
 
@@ -52,6 +53,7 @@ def _stylesheet():
 def apply_workspace_style(window, theme_key):
     palette = WORKSPACE_PALETTES.get(workspace_theme_key(theme_key), LIGHT)
     window.table_apps.description_color = QColor(palette['muted'])
-    window.setStyleSheet(_stylesheet().substitute(palette, icons=resource.get_path('img/workspace')))
+    # A style sheet min-height replaces the minimum a widget sets itself, so the sheet owns the launch icon size.
+    window.setStyleSheet(_stylesheet().substitute(palette, icons=resource.get_path('img/workspace'), icon_area=ICON_AREA))
     window.inspector.colors = palette
     window.inspector.render(force=True)

@@ -535,6 +535,8 @@ class ManageWindow(QWidget):
         full = self._view_mode == 'full'
         self.view_actions[self._view_mode].setChecked(True)
         self.table_container.setMinimumWidth(self.table_apps.MIN_FULL_WIDTH if full else 0)
+        # The inspector offers the row operations in the full view. Launch and update marks stay in the table.
+        self.table_apps.set_row_actions_visible(not full)
         self.inspector.setVisible(full)
         if full:
             self.inspector.render(force=True)

@@ -471,3 +471,6 @@ inspector.apps=Installed applications
 inspector.check_scope=Last complete check across available sources in this session. Includes valid cached results.
 launch.image_missing=Could not find the installed AppImage for {}.
 launch.backend_unavailable=The {} backend is unavailable.
+inspector.actions=Actions
+inspector.back=Back
+inspector.screenshots=Screenshots
