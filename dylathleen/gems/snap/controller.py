@@ -12,7 +12,7 @@ from typing import List, Set, Type, Optional, Tuple, Generator
 
 import yaml
 
-from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, ApplicationContext, UpgradeRequirements, \
+from dylathleen.api.abstract.controller import SoftwareManager, InventoryState, SearchResult, ApplicationContext, UpgradeRequirements, \
     TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
@@ -96,7 +96,7 @@ class SnapManager(SoftwareManager, SettingsController):
         if snap.is_installed() and snapd.is_running():
             snapd_client = SnapdClient(self.logger)
             rows = snapd_client.list_all_snaps()
-            updates = self._updates(snapd_client, rows, internet_available)
+            updates, checked = self._updates(snapd_client, rows, internet_available)
             commands = defaultdict(list)
             for app in snapd_client.list_only_apps():
                 commands[app['snap']].append(app)
@@ -117,9 +117,12 @@ class SnapManager(SoftwareManager, SettingsController):
                 if not choices and any(command.get('daemon') for command in pkg.snap_commands):
                     pkg.launch_state = LaunchState(reason='snap.launch.services')
                 installed.append(pkg)
-            return SearchResult(installed, None, len(installed))
+            state = InventoryState.CHECKED if checked and internet_available else InventoryState.UNCHECKED
+            if getattr(snapd_client, 'inventory_failed', False) is True:
+                state = InventoryState.FAILED
+            return SearchResult(installed, None, len(installed), inventory_state=state)
         else:
-            return SearchResult([], None, 0)
+            return SearchResult([], None, 0, inventory_state=InventoryState.UNAVAILABLE)
 
     def downgrade(self, pkg: SnapApplication, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         if not snap.is_installed():
@@ -574,9 +577,10 @@ class SnapManager(SoftwareManager, SettingsController):
         active = {(row['name'], row['id']): row for row in installed
                   if row.get('name') and row.get('id') and row.get('status', 'active') == 'active'}
         if not active:
-            return {}
+            return {}, True
         updates = {}
-        for candidate in self.update_cache.candidates(client, installed, online):
+        candidates, checked = self.update_cache.candidates(client, installed, online)
+        for candidate in candidates:
             if not isinstance(candidate, dict) or not all(isinstance(candidate.get(field), str)
                                                          for field in ('name', 'id')):
                 continue
@@ -588,13 +592,13 @@ class SnapManager(SoftwareManager, SettingsController):
                 if current and target and current != target:
                     version = candidate.get('version')
                     updates[key] = (version if isinstance(version, str) and version else row.get('version'), target)
-        return updates
+        return updates, checked
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         if not snap.is_installed() or not snapd.is_running():
             return []
         client = SnapdClient(self.logger)
-        updates = self._updates(client, client.list_all_snaps(), internet_available)
+        updates, _ = self._updates(client, client.list_all_snaps(), internet_available)
         ignored = self._ignored_updates()
         return [PackageUpdate(pkg_id=snap_id, name=name, version=version, pkg_type='Snap', revision=target)
                 for (name, snap_id), (version, target) in updates.items() if name not in ignored]

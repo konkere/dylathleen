@@ -522,11 +522,12 @@ class RefreshApps(AsyncAction):
                 # The requested types are refreshed even when their new inventory is empty.
                 refreshed_types = self.pkg_types.union(type(pkg) for pkg in (res.installed or ()))
 
-            self.notify_finished({'installed': res.installed, 'total': res.total, 'types': refreshed_types})
+            self.notify_finished({'installed': res.installed, 'total': res.total, 'types': refreshed_types,
+                                  'states': res.inventory_states, 'requested': self.pkg_types})
         except Exception:
             traceback.print_exc()
             # A failed read cannot establish that the previously installed packages disappeared.
-            self.notify_finished({'installed': None, 'total': 0, 'types': None})
+            self.notify_finished({'installed': None, 'total': 0, 'types': None, 'requested': self.pkg_types})
         finally:
             self.pkg_types = None
             self.after_transaction = False

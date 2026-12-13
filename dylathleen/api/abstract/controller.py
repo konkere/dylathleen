@@ -24,10 +24,20 @@ class UpdateCheckStatus:
     review_required: bool = False
 
 
+class InventoryState(Enum):
+    """Quality of an installed list and its update candidates, including valid caches."""
+    CHECKED = 'checked'
+    UNCHECKED = 'unchecked'
+    INCOMPLETE = 'incomplete'
+    FAILED = 'failed'
+    UNAVAILABLE = 'unavailable'
+
+
 class SearchResult:
 
     def __init__(self, installed: Optional[List[P]], new: Optional[List[P]], total: int,
-                 *, refreshed_types: Optional[Set[Type[SoftwarePackage]]] = None):
+                 *, inventory_state: InventoryState = InventoryState.UNCHECKED,
+                 refreshed_types: Optional[Set[Type[SoftwarePackage]]] = None):
         """
         :param installed: already installed packages
         :param new: new packages found
@@ -38,6 +48,8 @@ class SearchResult:
         self.new = new
         self.total = total
         self.refreshed_types = refreshed_types
+        self.inventory_state = inventory_state
+        self.inventory_states: dict[type, InventoryState] = {}
 
     def update_total(self):
         total = 0

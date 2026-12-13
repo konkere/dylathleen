@@ -13,7 +13,7 @@ from zipfile import BadZipFile
 
 import requests
 
-from dylathleen.api.abstract.controller import SearchResult, SettingsController, SettingsView, SoftwareManager, TransactionResult
+from dylathleen.api.abstract.controller import InventoryState, SearchResult, SettingsController, SettingsView, SoftwareManager, TransactionResult
 from dylathleen.api.abstract.model import CustomSoftwareAction, PackageUpdate
 from dylathleen.api.abstract.view import FormComponent, InputOption, MessageType, PanelComponent, SelectViewType, SingleSelectComponent, TextInputComponent
 from dylathleen.daemon import client as backend
@@ -194,7 +194,12 @@ class BinManager(SoftwareManager, SettingsController):
         self._scan(apps, internet_available)
         if limit > 0:
             apps = apps[:limit]
-        return SearchResult(installed=apps, new=[], total=len(apps))
+        state = InventoryState.UNCHECKED
+        if self.registry_errors:
+            state = InventoryState.INCOMPLETE
+        elif internet_available and not self.update_errors:
+            state = InventoryState.CHECKED
+        return SearchResult(installed=apps, new=[], total=len(apps), inventory_state=state)
 
     def read_installed_after_transaction(self, disk_loader, internet_available):
         return self.read_installed(disk_loader, -1, False, None, False)

@@ -11,7 +11,7 @@ from threading import RLock
 
 import requests
 
-from dylathleen.api.abstract.controller import (SearchResult, SettingsController, SettingsView, SoftwareManager,
+from dylathleen.api.abstract.controller import (InventoryState, SearchResult, SettingsController, SettingsView, SoftwareManager,
                                                 TransactionResult, UpgradeRequirement, UpgradeRequirements)
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.api.abstract.view import (FileChooserComponent, FormComponent, InputOption, MessageType, MultipleSelectComponent,
@@ -124,6 +124,7 @@ class DebGetManager(SoftwareManager, SettingsController):
                 result.append(DebGetApplication(name, recipe, status, registry.get(name), available, self.actions, compatible))
         for app in result:
             if app.installed and (warning or 'debget:' + app.deb_name in stale):
+                app.update_unverified = True
                 label = 'debget.stale' if app.update else 'debget.update_unverified'
                 app.description = '\n'.join(filter(None, (self.i18n[label], app.description)))
         installed = [app for app in result if app.installed] if read_launch else []
@@ -164,10 +165,20 @@ class DebGetManager(SoftwareManager, SettingsController):
         if pkg_types and DebGetApplication not in pkg_types:
             return SearchResult.empty()
         self._refresh(internet_available)
-        apps = [p for p in self._read_apps() if p.installed]
+        try:
+            apps = [p for p in self._apps() if p.installed]
+        except FAILURES as error:
+            self.warning = str(error)
+            self.logger.warning('deb-get: %s', error)
+            return SearchResult([], [], 0, inventory_state=InventoryState.FAILED)
         if limit > 0:
             apps = apps[:limit]
-        return SearchResult(installed=apps, new=[], total=len(apps))
+        state = InventoryState.UNCHECKED
+        if self.inventory_warning:
+            state = InventoryState.INCOMPLETE
+        elif internet_available and not any(p.update_unverified for p in apps):
+            state = InventoryState.CHECKED
+        return SearchResult(installed=apps, new=[], total=len(apps), inventory_state=state)
 
     def search(self, words, disk_loader, limit):
         term = words.casefold()

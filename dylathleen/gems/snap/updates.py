@@ -59,26 +59,27 @@ class SnapUpdateCache:
                             ('name', 'id', 'revision', 'tracking-channel', 'status', 'cohort-key')]
                            for row in installed if row.get('id'))
         if not inventory:
-            return []
+            return [], True
         if not online:
             record = self._fresh_record()
-            return self._matching_candidates(record, inventory) if record else []
+            return (self._matching_candidates(record, inventory) if record else []), False
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.with_suffix('.lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 record = self._fresh_record()
                 if record and record.get('inventory') == inventory:
-                    return record['candidates']
+                    return record['candidates'], True
                 result = client.available_updates()
                 if result is None:
-                    return self._matching_candidates(record, inventory) if record else []
+                    return (self._matching_candidates(record, inventory) if record else []), False
                 record = {'inventory': inventory, 'candidates': result, 'checked': time.time()}
                 try:
                     self._write(record)
                 except OSError as error:
                     client.logger.warning('Could not save Snap update candidates: %s', error)
-                return result
+                return result, True
         except OSError as error:
             client.logger.warning('Could not open Snap update cache: %s', error)
-            return client.available_updates() or []
+            result = client.available_updates()
+            return result or [], result is not None

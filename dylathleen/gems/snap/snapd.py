@@ -98,7 +98,9 @@ class SnapdClient:
         return self._get('find', list, {'select': 'refresh'}, STORE_TIMEOUT)
 
     def list_all_snaps(self) -> List[dict]:
-        return self._get('snaps', list) or []
+        rows = self._get('snaps', list)
+        self.inventory_failed = rows is None
+        return rows or []
 
     def list_only_apps(self) -> List[dict]:
         return self._get('apps', list) or []

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import List, Set, Type, Tuple, Optional, Generator, Dict
 
 from dylathleen.api import user
-from dylathleen.api.abstract.controller import SearchResult, SoftwareManager, ApplicationContext, UpgradeRequirements, \
+from dylathleen.api.abstract.controller import InventoryState, SearchResult, SoftwareManager, ApplicationContext, UpgradeRequirements, \
     UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
@@ -121,7 +121,8 @@ class FlatpakManager(SoftwareManager, SettingsController):
         models = []
         loaders = []
         ignored = self._read_ignored_updates()
-        for row in deployments(internet_available):
+        rows, complete, checked = deployments(internet_available, with_status=True)
+        for row in rows:
             model, loader = self._map_to_model(row, True, disk_loader, internet_available)
             model.updates_ignored = model.get_update_ignore_key() in ignored
             models.append(model)
@@ -129,7 +130,12 @@ class FlatpakManager(SoftwareManager, SettingsController):
                 loaders.append(loader)
         for loader in loaders:
             loader.join()
-        return SearchResult(models, None, len(models))
+        state = InventoryState.UNCHECKED
+        if not complete:
+            state = InventoryState.INCOMPLETE
+        elif internet_available and checked:
+            state = InventoryState.CHECKED
+        return SearchResult(models, None, len(models), inventory_state=state)
 
     def downgrade(self, pkg: FlatpakApplication, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         if not self._make_exports_dir(watcher):

@@ -2,7 +2,7 @@ from unittest import TestCase
 from unittest.mock import patch
 import subprocess
 
-from dylathleen.gems.flatpak.inventory import inventory
+from dylathleen.gems.flatpak.inventory import deployments, inventory
 from dylathleen.gems.flatpak.model import FlatpakApplication
 
 
@@ -14,6 +14,18 @@ class PreviewTest(TestCase):
         with patch('dylathleen.gems.flatpak.inventory._read',
                    side_effect=[self.local, remote, refresh, remote]):
             return FlatpakApplication(**inventory('user', True)[0])
+
+    def test_remote_failure_preserves_local_inventory_without_confirming_versions(self):
+        def read(command, *args):
+            if command == 'list':
+                return self.local if '--user' in args else ''
+            raise OSError('offline')
+
+        with patch('dylathleen.gems.flatpak.inventory._read', side_effect=read), patch('dylathleen.gems.flatpak.runtimes.annotate_runtimes'):
+            rows, complete, checked = deployments(True, with_status=True)
+        self.assertEqual([self.ref], [row['ref'] for row in rows])
+        self.assertTrue(complete)
+        self.assertFalse(checked)
 
     def test_unknown_version_survives_stale_cache(self):
         for version in ('', '3.0.6'):

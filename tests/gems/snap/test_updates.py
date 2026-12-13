@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from dylathleen.api.abstract.controller import InventoryState
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.api.progress import Outcome, Phase
@@ -60,6 +61,14 @@ class SnapUpdatesTest(TestCase):
         snap.configman.file_path = str(self.root / 'snap.yml')
         snap.update_cache.path = self.root / 'snap-updates.json'
         return snap
+
+    def test_failed_check_is_distinct_from_an_empty_update_list(self):
+        manager = GenericSoftwareManager([self.manager()], self.context, self.config)
+        for response, expected in ((None, InventoryState.UNCHECKED), ([], InventoryState.CHECKED)):
+            self.snapd.available_updates.return_value = response
+            result = manager.read_installed()
+            self.assertFalse(any(pkg.update for pkg in result.installed))
+            self.assertEqual({type(result.installed[0]): expected}, result.inventory_states)
 
     def test_tray_and_installed_view_share_version_and_revision_updates_with_both_settings(self):
         for select_channel in (False, True):

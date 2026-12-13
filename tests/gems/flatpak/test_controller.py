@@ -19,7 +19,7 @@ class FlatpakManagerStateTest(TestCase):
         row = dict(id='org.example.App', name='Example', origin='fixture', ref='app/org.example.App/x86_64/stable',
                    branch='stable', arch='x86_64', version='1', latest_version='1', update=True,
                    commit='a' * 12, target_commit='b' * 12)
-        deployments.return_value = [dict(row, installation=scope) for scope in ('system', 'user')]
+        deployments.return_value = [dict(row, installation=scope) for scope in ('system', 'user')], True, True
         self.manager._read_ignored_updates.return_value = {'system:org.example.App:stable'}
         installed = self.manager.read_installed(None, internet_available=True).installed
         self.assertTrue(installed[0].is_update_ignored())

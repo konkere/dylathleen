@@ -6,7 +6,7 @@ from threading import Thread
 from typing import List, Set, Type, Tuple, Dict, Optional, Generator
 
 from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, ApplicationContext, UpgradeRequirements, \
-    UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus
+    UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus, InventoryState
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, CustomSoftwareAction
@@ -183,8 +183,16 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
 
         requested = {self.map.get(pkg_type) for pkg_type in pkg_types} if pkg_types else None
         managers = [man for man in self.managers if (requested is None or man in requested) and self._can_work(man)]
+        states = {t: InventoryState.FAILED if man in managers else InventoryState.UNAVAILABLE
+                  for t, man in self.map.items() if not requested or man in requested}
+
+        def inventory_result(packages, count, refreshed=None):
+            result = SearchResult(packages, None, count, refreshed_types=refreshed)
+            result.inventory_states = states
+            return result
+
         if not managers:
-            return SearchResult([], None, 0)
+            return inventory_result([], 0)
 
         net_available = self.context.is_internet_available()
         disk_loader = self.disk_loader_factory.new()
@@ -202,8 +210,11 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                         self.logger.exception('Could not read the inventory from %s', type(man).__name__)
                         continue
 
-                    if result is not None and result.installed is not None:
+                    if result is not None and result.installed is not None and result.inventory_state != InventoryState.FAILED:
                         completed.add(man)
+                        for model_type in states:
+                            if self.map[model_type] is man:
+                                states[model_type] = result.inventory_state
                         installed.extend(result.installed)
                         total += result.total
         finally:
@@ -216,12 +227,12 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                                if man in completed and (not pkg_types or pkg_type in pkg_types)}
             refreshed_types.update(map(type, installed))
             if not refreshed_types:
-                return SearchResult(None, None, 0, refreshed_types=refreshed_types)
+                return inventory_result(None, 0, refreshed_types)
 
         tf = time.time()
         self.logger.info(f'Took {tf - ti:.2f} seconds')
         installed.sort(key=self._get_package_lower_name)
-        return SearchResult(installed, None, total, refreshed_types=refreshed_types)
+        return inventory_result(installed, total, refreshed_types)
 
     def downgrade(self, app: SoftwarePackage, root_password: Optional[str], handler: ProcessWatcher) -> bool:
         man = self._get_manager_for(app)

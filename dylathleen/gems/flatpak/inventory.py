@@ -61,7 +61,7 @@ def catalogue_version(installed, reported):
     return reported or None
 
 
-def inventory(scope, online):
+def inventory(scope, online, check_errors=None):
     columns = 'ref,origin,active,version,name,description,runtime,options'
     output = _read('list', '--' + scope, '--all', '--columns=' + columns)
     rows = {}
@@ -107,13 +107,16 @@ def inventory(scope, online):
                                    latest_version=catalogue_version(row['version'], parts[3])
                                    if fresh and len(parts) == 4 else None)
         except (OSError, subprocess.SubprocessError) as exc:
+            if check_errors is not None:
+                check_errors.append(scope)
             logging.getLogger(__name__).warning('Flatpak update check (%s): %s', scope, exc)
     return list(rows.values())
 
 
-def deployments(online):
+def deployments(online, *, with_status=False):
+    check_errors = []
     with ThreadPoolExecutor(max_workers=2) as pool:
-        tasks = {scope: pool.submit(inventory, scope, online) for scope in ('system', 'user')}
+        tasks = {scope: pool.submit(inventory, scope, online, check_errors) for scope in ('system', 'user')}
         rows = []
         complete = True
         for scope, task in tasks.items():
@@ -124,4 +127,4 @@ def deployments(online):
                 logging.getLogger(__name__).warning('Cannot list Flatpak installation (%s): %s', scope, exc)
         from dylathleen.gems.flatpak.runtimes import annotate_runtimes
         annotate_runtimes(rows, complete)
-        return rows
+        return (rows, complete, not check_errors) if with_status else rows

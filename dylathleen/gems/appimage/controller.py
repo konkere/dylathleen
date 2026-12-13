@@ -18,7 +18,7 @@ from tempfile import NamedTemporaryFile
 from typing import Set, Type, List, Tuple, Optional, Iterable, Generator
 
 from dylathleen.api.abstract.context import ApplicationContext
-from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, UpgradeRequirements, UpgradeRequirement, \
+from dylathleen.api.abstract.controller import SoftwareManager, InventoryState, SearchResult, UpgradeRequirements, UpgradeRequirement, \
     TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
@@ -504,6 +504,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                        pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
                        internet_available: Optional[bool] = None) -> SearchResult:
         installed = []
+        complete = True
         with self._installation_lock() as root:
             ignored = self._read_ignored_updates()
             for path in sorted(root.glob('*/data.json')):
@@ -520,6 +521,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                     pkg.updates_ignored = pkg.name in ignored or f'id:{pkg.install_id}' in ignored
                     installed.append((pkg, path, data))
                 except (OSError, ValueError, TypeError, AttributeError):
+                    complete = False
                     self.logger.warning('Could not read AppImage metadata at %s', path)
         if limit > 0:
             installed = installed[:limit]
@@ -531,7 +533,13 @@ class AppImageManager(SoftwareManager, SettingsController):
                     self.logger.warning('Could not save the update source of %s', pkg.name)
             if not pkg.updates_ignored:
                 self._check_updates(pkg, internet_available)
-        return SearchResult([pkg for pkg, _, _ in installed], [], len(installed))
+        packages = [pkg for pkg, _, _ in installed]
+        state = InventoryState.UNCHECKED
+        if not complete:
+            state = InventoryState.INCOMPLETE
+        elif internet_available and not any(p.source_problem for p in packages):
+            state = InventoryState.CHECKED
+        return SearchResult(packages, [], len(packages), inventory_state=state)
 
     def _downgrade_summary(self, current, target):
         return escape(self.i18n['appimage.downgrade.versions'].format(current=current, target=target))

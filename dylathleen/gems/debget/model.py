@@ -9,6 +9,7 @@ ICON = str(Path(__file__).with_name('resources') / 'img' / 'debget.svg')
 
 class DebGetApplication(LaunchablePackage, SoftwarePackage):
     def __init__(self, name, recipe, state, registered_method, available, actions, compatible=True):
+        self.update_unverified = False
         self.recipe = recipe
         self.deb_name = name
         self.registered_method = registered_method
