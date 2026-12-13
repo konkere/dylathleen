@@ -640,6 +640,17 @@ class SnapManager(SoftwareManager, SettingsController):
         return True
 
     def launch(self, pkg: SnapApplication):
+        # snap run has no separate instance acknowledgement. Check the selected
+        # command against snapd without changing the saved profile or its arguments.
+        if pkg.can_be_run() and pkg.launch_state.command.selector:
+            client = SnapdClient(self.logger)
+            try:
+                commands = client.list_commands(pkg.name)
+            finally:
+                client.session.close()
+            choices = snap.launch_choices(pkg.name, pkg.id, commands)
+            if pkg.launch_state.command.selector not in dict(choices):
+                raise RuntimeError(self.i18n['launch.command_unavailable'])
         self.launcher.launch(pkg)
 
     def configure_launch(self, pkg, root_password, watcher):

@@ -456,7 +456,13 @@ class FlatpakManager(SoftwareManager, SettingsController):
         return True
 
     def launch(self, pkg: FlatpakApplication):
-        flatpak.run(pkg)
+        ref = pkg.ref or '/'.join(filter(None, (pkg.id, pkg.arch, pkg.branch)))
+        try:
+            started = flatpak.run(pkg)
+        except TimeoutError:
+            raise RuntimeError(self.i18n['flatpak.launch.unconfirmed'].format(ref, pkg.installation)) from None
+        if not started:
+            raise RuntimeError(self.i18n['flatpak.launch.failed'].format(ref, pkg.installation))
 
     def configure_launch(self, pkg, root_password, watcher):
         if not pkg.can_be_run():

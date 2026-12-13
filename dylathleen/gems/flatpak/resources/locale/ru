@@ -86,3 +86,5 @@ flatpak.runtime.title=Использование среды Flatpak
 flatpak.pin.unknown=Закрепление неизвестно
 flatpak.progress.unchanged=Пропущено приложение {}. Установленный коммит остался прежним.
 flatpak.progress.unverified=После операции Flatpak не удалось подтвердить установленный коммит приложения {}.
+flatpak.launch.failed=Flatpak не создал экземпляр {0} ({1}). Проверьте, установлены ли выбранное приложение и его среда выполнения.
+flatpak.launch.unconfirmed=Flatpak не успел подтвердить запуск {0} ({1}). Приложение ещё может запуститься.

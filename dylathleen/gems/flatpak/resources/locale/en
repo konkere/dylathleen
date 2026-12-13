@@ -86,3 +86,5 @@ flatpak.runtime.title=Flatpak runtime usage
 flatpak.pin.unknown=Pin state unknown
 flatpak.progress.unchanged=Skipped {} because its deployed commit did not change.
 flatpak.progress.unverified=The deployed commit of {} could not be verified after waiting for Flatpak.
+flatpak.launch.failed=Flatpak could not create an instance for {0} ({1}). Check that the selected application and runtime are installed.
+flatpak.launch.unconfirmed=Flatpak did not confirm the launch of {0} ({1}) in time. The application may still start.

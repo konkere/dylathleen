@@ -1,5 +1,6 @@
 import os
 import re
+import select
 import subprocess
 import traceback
 from datetime import datetime
@@ -8,6 +9,7 @@ from typing import List, Dict, Set, Iterable, Optional, Tuple
 
 from dylathleen.api.exception import NoInternetException
 from dylathleen.commons import system
+from dylathleen.commons.app_launch import start_application
 from dylathleen.commons.system import new_subprocess, run_cmd, SimpleProcess, ProcessHandler, DEFAULT_LANG
 from dylathleen.commons.util import size_to_byte
 from dylathleen.commons.version_util import map_str_version
@@ -356,8 +358,25 @@ def launch_args(app):
     return [*args, app.id]
 
 
-def run(app):
-    subprocess.Popen(launch_args(app))
+def run(app, timeout_ms=10000) -> bool:
+    """Confirm instance allocation, not application readiness or its eventual exit code."""
+    args = launch_args(app)
+    # Flatpak writes the instance ID and closes this dedicated fd during setup.
+    # An unavailable ref exits without writing. Never capture the application's stderr.
+    reader, writer = os.pipe()
+    try:
+        try:
+            args.insert(2, f'--instance-id-fd={writer}')
+            start_application(args, pass_fds=(writer,))
+        finally:
+            os.close(writer)
+        events = select.poll()
+        events.register(reader, select.POLLIN)
+        if not events.poll(timeout_ms):
+            raise TimeoutError
+        return bool(os.read(reader, 64).strip())
+    finally:
+        os.close(reader)
 
 
 def map_update_download_size(app_ids: Iterable[str], installation: str, version: Tuple[str, ...]) -> Dict[str, float]:
