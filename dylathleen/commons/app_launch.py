@@ -114,6 +114,14 @@ class LaunchProfiles:
                 raise
 
 
+def start_application(argv, *, cwd=None, pass_fds=()):
+    """Detach the application from the GUI's terminal and reap only our own child."""
+    child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=pass_fds)
+    # Never join a running application on GUI shutdown or interpret its exit as a launch failure.
+    Thread(target=child.wait, daemon=True).start()
+
+
 def terminal_command():
     found = shutil.which('xdg-terminal-exec')
     if found:
@@ -357,9 +365,7 @@ class ApplicationLauncher:
         terminal = terminal_command() if command.terminal else ()
         if command.terminal and not terminal:
             raise RuntimeError(self.i18n['launch.no_terminal'])
-        child = subprocess.Popen([*terminal, *command.argv], cwd=command.cwd, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        Thread(target=child.wait, daemon=True).start()
+        start_application([*terminal, *command.argv], cwd=command.cwd)
 
     def information(self, pkg):
         command = pkg.launch_state.command

@@ -108,6 +108,14 @@ class ReplacementTest(TestCase):
         view.component.components[0].components[0].set_value(str(self.target))
         return view
 
+    def test_missing_image_and_exec_errors_reach_the_caller(self):
+        with patch.object(self.manager, '_launch_path', return_value=None):
+            with self.assertRaises(FileNotFoundError):
+                self.manager.launch(self.pkg)
+        self.image.chmod(0o644)
+        with self.assertRaises(PermissionError):
+            self.manager.launch(self.pkg)
+
     def test_move_preserves_installation_identity_and_launch_integrations(self):
         view = self._move_settings()
         old, = self.manager.read_installed(None).installed
@@ -134,9 +142,9 @@ class ReplacementTest(TestCase):
         self.assertIn(f'Exec="{image}" --open', self.desktop.read_text())
         self.assertIn(f'Icon={moved / self.icon.name}', self.desktop.read_text())
         self.assertIn(f'Path={moved}', self.desktop.read_text())
-        with patch.object(controller.subprocess, 'Popen') as launch:
+        with patch.object(controller, 'start_application') as launch:
             self.manager.launch(old)
-            self.assertEqual([str(image)], launch.call_args.kwargs['args'])
+            launch.assert_called_once_with([str(image)])
         self.assertTrue(self.manager.uninstall(new, None, self.watcher).success)
         self.assertFalse(image.exists())
         self.assertFalse(self.desktop.exists())

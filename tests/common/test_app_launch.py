@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from dylathleen.commons.app_launch import ApplicationLauncher, LaunchProfile, LaunchProfiles, terminal_command
+from dylathleen.commons.app_launch import ApplicationLauncher, LaunchProfile, LaunchProfiles, start_application, terminal_command
 from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.bin.model import BinApplication
 from dylathleen.gems.debget import catalogue
@@ -126,6 +126,49 @@ class AppLaunchTest(TestCase):
         self.populate(pkg, files=(cli,))
         self.assertFalse(pkg.can_be_run())
         self.assertEqual(pkg.get_launch_disabled_reason(), 'launch.disabled')
+
+    def test_isolated_process_has_no_terminal_streams_and_is_reaped_on_exit(self):
+        probe = """import json, os, sys
+streams = [os.readlink('/proc/self/fd/' + str(fd)) for fd in range(3)]
+os.write(1, b'child stdout')
+os.write(2, b'child stderr')
+with open(sys.argv[1], 'w') as result:
+    json.dump([os.getpid(), os.getsid(0), os.getpgrp(), streams, os.getcwd(), sys.argv[2:]], result)
+sys.exit(23)
+"""
+        for n in range(3):
+            output = self.root / str(n)
+            start_application([os.sys.executable, '-c', probe, str(output), 'a b', '$(false)'], cwd=self.user)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    pid, sid, group, streams, cwd, args = json.loads(output.read_text())
+                    if not Path(f'/proc/{pid}').exists():
+                        break
+                except (FileNotFoundError, json.JSONDecodeError):
+                    pass
+                time.sleep(0.01)
+            else:
+                self.fail('Launched process did not record its state or was not reaped')
+            self.assertEqual((pid, pid), (sid, group))
+            self.assertNotEqual(os.getsid(0), sid)
+            self.assertEqual(['/dev/null'] * 3, streams)
+            self.assertEqual(str(self.user), cwd)
+            self.assertEqual(['a b', '$(false)'], args)
+
+    @patch('dylathleen.commons.app_launch.os.geteuid', return_value=1000)
+    def test_terminal_or_binary_disappears_after_resolution(self, uid):
+        terminal = self.executable('xdg-terminal-exec')
+        pkg = self.bin_app()
+        self.launcher.profiles.save(self.launcher.key(pkg), LaunchProfile('terminal', str(self.binary)))
+        self.populate(pkg, managed=str(self.binary))
+        self.assertTrue(pkg.can_be_run())
+        terminal.unlink()
+        with self.assertRaisesRegex(RuntimeError, 'terminal'):
+            self.launcher.launch(pkg)
+        self.binary.chmod(0o644)
+        with self.assertRaisesRegex(RuntimeError, 'executable'):
+            self.launcher.launch(pkg)
 
     def test_start_gui_directly_and_cli_through_terminal_as_same_user(self):
         result = self.root / 'result'

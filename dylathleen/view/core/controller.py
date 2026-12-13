@@ -493,13 +493,16 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         return True
 
     def launch(self, pkg: SoftwarePackage):
-        self._wait_to_be_ready()
-
-        man = self._get_manager_for(pkg)
-
-        if man:
-            self.logger.info(f'Launching {pkg}')
+        try:
+            self._wait_to_be_ready()
+            man = self._get_manager_for(pkg)
+            if not man:
+                raise RuntimeError(self.i18n['launch.backend_unavailable'].format(pkg.get_type()))
+            self.logger.info('Launching %s', pkg)
             man.launch(pkg)
+        except Exception as error:
+            self.logger.error('Could not launch %s: %s', pkg, error)
+            raise
 
     def get_screenshots(self, pkg: SoftwarePackage) -> Generator[str, None, None]:
         man = self._get_manager_for(pkg)

@@ -469,3 +469,5 @@ inspector.outdated=Доступно обновление
 inspector.unverified=Актуальность версии не подтверждена
 inspector.apps=Установленные приложения
 inspector.check_scope=Последняя полная проверка в этом сеансе по всем доступным источникам. Учитываются действительные данные кеша.
+launch.image_missing=Установленный файл AppImage для {} не найден.
+launch.backend_unavailable=Бэкенд {} недоступен.

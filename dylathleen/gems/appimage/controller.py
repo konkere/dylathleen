@@ -6,7 +6,6 @@ import shlex
 import shutil
 import sqlite3
 import stat
-import subprocess
 from configparser import ConfigParser
 from contextlib import contextmanager
 from copy import copy
@@ -27,6 +26,7 @@ from dylathleen.api.abstract.view import MessageType, FormComponent, TextInputCo
     FileChooserComponent, ViewObserver, InputOption, SingleSelectComponent, SelectViewType
 from dylathleen.api.paths import DESKTOP_ENTRIES_DIR
 from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
+from dylathleen.commons.app_launch import start_application
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.commons.installed_files import InstalledFiles
@@ -943,17 +943,12 @@ class AppImageManager(SoftwareManager, SettingsController):
             return util.find_appimage_file(directory)
 
     def launch(self, pkg: AppImage):
-        try:
-            with self._installation_lock() as root:
-                self._current_installation(pkg, root)
-                path = self._launch_path(pkg)
-                if path:
-                    subprocess.Popen(args=[path], env={**os.environ}, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-                    return
-            self.logger.error('Could not find the installed AppImage for %s', pkg.name)
-        except (OSError, ValueError) as error:
-            self.logger.error('Could not launch %s: %s', pkg.name, error)
+        with self._installation_lock() as root:
+            self._current_installation(pkg, root)
+            path = self._launch_path(pkg)
+            if not path:
+                raise FileNotFoundError(self.i18n['launch.image_missing'].format(pkg.name))
+            start_application([path])
 
     def configure_launch(self, pkg, root_password, watcher):
         if not pkg.can_be_run():
