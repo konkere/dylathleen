@@ -1,0 +1,854 @@
+from contextlib import ExitStack
+from unittest.mock import patch
+
+from PyQt5.QtCore import QRect, QSize, Qt, QTimer
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QLabel, QMenu, QPushButton, QToolButton, QWidget
+
+from dylathleen.api.abstract.model import CustomSoftwareAction
+from dylathleen.api.abstract.view import MessageType
+from dylathleen.commons.app_launch import LaunchState
+from dylathleen.commons.desktop_entry import LaunchCommand
+from dylathleen.gems.appimage.model import AppImage
+from dylathleen.gems.bin.model import BinApplication
+from dylathleen.gems.debget.model import DebGetApplication
+from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.gems.snap.model import SnapApplication
+from dylathleen.view.qt.inspector import ICON_AREA, WrappedLabel
+from dylathleen.view.qt.package_actions import inspector_actions
+from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
+from dylathleen.view.qt.package_table_model import PackageColumn
+from dylathleen.view.qt.view_model import PackageView
+from dylathleen.view.util.translation import I18n, get_locale_keys
+from tests.view.package_window import PackageWindowTest
+
+
+class InspectorTest(PackageWindowTest):
+    def inspector_control(self, name):
+        button = self.window.inspector.findChild(QWidget, name)
+        return button if button is not None and not button.isHidden() else None
+
+    def open_working_state(self):
+        """Open the working state of the selected package with the mouse."""
+        if self.window.inspector.state != self.window.inspector.WORKING:
+            QTest.mouseClick(self.inspector_control('inspector_actions'), Qt.LeftButton)
+            self.qt.processEvents()
+        self.assertEqual(self.window.inspector.WORKING, self.window.inspector.state)
+
+    def tab_walk(self, start, limit=80):
+        """The widgets the Tab key reaches from the focused control before it returns to the start."""
+        reached, widget = [], start
+        for _ in range(limit):
+            QTest.keyClick(widget, Qt.Key_Tab)
+            widget = self.qt.focusWidget()
+            if widget is start:
+                return reached
+            self.assertIsNotNone(widget, [reached_widget.objectName() for reached_widget in reached])
+            reached.append(widget)
+        self.fail('the Tab key did not return to the start: ' + str([reached_widget.objectName() for reached_widget in reached]))
+
+    def card_controls(self, names):
+        """The inspector and the controls of its card with these names, in this order."""
+        for name in names:
+            self.assertIsNotNone(self.inspector_control(name), name)
+        return [self.window.inspector, *(self.inspector_control(name) for name in names)]
+
+    def localized_window(self, locale):
+        """A second window of the same manager with another locale."""
+        first = self.window
+        window = type(first)(I18n(*get_locale_keys(locale), *get_locale_keys('en')), first.icon_cache, first.manager,
+                             first.config, first.context, first.http_client, first.logger, first.icon_app)
+        self.addCleanup(window.close)
+        self.addCleanup(window.stop_notifying_package_states)
+        with patch.object(window.thread_warnings, 'start'):
+            window.show()
+        return window
+
+    def test_full_view_hides_row_actions_and_the_other_views_restore_them(self):
+        window = self.window
+        table = window.table_apps
+        action_columns = (PackageColumn.INSTALLATION, PackageColumn.ACTIONS)
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True, version='1')
+        editor = FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, update=True, version='1')
+        self.refresh_installed([app, editor])
+        self.show_all_packages()
+        self.qt.setActiveWindow(window)
+        self.assertTrue(table.row_actions_visible())
+        table.selectRow(1)
+        info = table.indexWidget(table.model().index(1, PackageColumn.ACTIONS)).findChild(QToolButton, 'app_info')
+        info.setFocus(Qt.TabFocusReason)
+        self.assertIs(info, self.qt.focusWidget())
+        window._on_work_area_changed(QRect(0, 0, 1600, 900))
+        window.resize(1280, 620)
+        window.view_actions['full'].trigger()
+        self.qt.processEvents()
+        self.assertFalse(table.row_actions_visible())
+        for column in action_columns:
+            self.assertTrue(table.isColumnHidden(column), column)
+            editor_widget = table.indexWidget(table.model().index(1, column))
+            self.assertFalse(editor_widget.isVisible(), column)
+            self.assertFalse(editor_widget.findChild(QToolButton).isVisible(), column)
+        for column in (PackageColumn.ICON, PackageColumn.LAUNCH, PackageColumn.NAME, PackageColumn.VERSION,
+                       PackageColumn.DESCRIPTION, PackageColumn.PUBLISHER, PackageColumn.TYPE, PackageColumn.UPDATES):
+            self.assertFalse(table.isColumnHidden(column), column)
+        # The keyboard leaves the control of a hidden column for the table.
+        self.assertIs(table, self.qt.focusWidget())
+        self.assertTrue(window.inspector.isVisible())
+        self.wait_for_fitted_columns()
+        self.assertEqual(0, table.horizontalScrollBar().maximum())
+
+        # A refreshed page keeps the editors of the hidden columns out of sight.
+        self.refresh_installed([app, editor])
+        self.show_all_packages()
+        self.assertFalse(table.row_actions_visible())
+        for column in action_columns:
+            self.assertFalse(table.indexWidget(table.model().index(1, column)).isVisible(), column)
+
+        for view in ('compact', 'normal'):
+            with self.subTest(view=view):
+                window.view_actions[view].trigger()
+                self.qt.processEvents()
+                self.assertTrue(table.row_actions_visible())
+                self.assertFalse(window.inspector.isVisible())
+                for column in action_columns:
+                    self.assertFalse(table.isColumnHidden(column), column)
+                    self.assertTrue(table.indexWidget(table.model().index(1, column)).isVisible(), column)
+                self.wait_for_fitted_columns()
+                self.assertEqual(0, table.horizontalScrollBar().maximum())
+
+    def test_launch_and_update_marks_work_in_every_view(self):
+        window = self.window
+        table = window.table_apps
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True, version='1')
+        editor = FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, update=True,
+                                    version='1', latest_version='2')
+        self.refresh_installed([app, editor])
+        self.show_all_packages()
+        window._on_work_area_changed(QRect(0, 0, 1600, 900))
+        window.resize(1280, 620)
+        self.qt.setActiveWindow(window)
+        rows = {pkg.model.name: row for row, pkg in enumerate(window.pkgs)}
+        for view in ('normal', 'compact', 'full'):
+            with self.subTest(view=view):
+                window.view_actions[view].trigger()
+                self.qt.processEvents()
+                run = table.indexWidget(table.model().index(rows['App'], PackageColumn.LAUNCH)).findChild(
+                    QToolButton, 'app_run')
+                with patch.object(window, 'begin_launch_package') as launch:
+                    QTest.mouseClick(run, Qt.LeftButton)
+                    launch.assert_called_once_with(window.pkgs[rows['App']])
+                table.setFocus()
+                table.selectRow(rows['Editor'])
+                marked = window.pkgs[rows['Editor']]
+                self.assertTrue(marked.update_checked)
+                QTest.keyClick(table, Qt.Key_Space)
+                self.assertFalse(marked.update_checked)
+                self.assertTrue(self.update_toggle(rows['Editor']).isChecked())
+                QTest.keyClick(table, Qt.Key_Space)
+                self.assertTrue(marked.update_checked)
+                self.assertFalse(self.update_toggle(rows['Editor']).isChecked())
+                self.update_toggle(rows['Editor']).click()
+                self.assertFalse(marked.update_checked)
+                self.update_toggle(rows['Editor']).click()
+                self.assertTrue(marked.update_checked)
+        self.assertEqual(table.LAUNCH_COLUMN_WIDTH, table.columnWidth(PackageColumn.LAUNCH))
+        self.assertEqual(table.ICON_COLUMN_WIDTH, table.columnWidth(PackageColumn.ICON))
+
+    def test_inspector_states_switch_in_place_without_side_effects(self):
+        window = self.window
+        panel = self.full_view()
+        window.resize(1280, 560)
+        pkg = FlatpakApplication(id='org.example.Editor', name='Editor', installed=True, version='1.0',
+                                 latest_version='2.0', update=True, origin='flathub',
+                                 ref='app/org.example.Editor/x86_64/stable', branch='stable', arch='x86_64',
+                                 description='Long description. ' * 60)
+        self.refresh_installed([pkg])
+        self.show_all_packages()
+        table = window.table_apps
+        table.selectRow(0)
+        active = panel.active
+        self.assertEqual(panel.INFORMATIVE, panel.state)
+        self.qt.processEvents()
+
+        def geometry():
+            return window.size(), window.table_apps.size(), window.geometry(), panel.geometry()
+
+        before = geometry()
+        self.assertTrue(any(label.text().startswith('Long description. ')
+                            for label in panel.widget().findChildren(WrappedLabel)))
+        panel.verticalScrollBar().setValue(panel.verticalScrollBar().maximum())
+        self.assertGreater(panel.verticalScrollBar().value(), 0)
+        operations = ('upgrade_package', 'begin_show_history', 'begin_downgrade', 'begin_show_info',
+                      'begin_show_screenshots', 'begin_ignore_updates', 'begin_uninstall', 'install',
+                      'begin_launch_package', 'begin_execute_custom_action')
+        with ExitStack() as stack:
+            calls = {name: stack.enter_context(patch.object(window, name)) for name in operations}
+            actions = self.inspector_control('inspector_actions')
+            self.assertEqual(window.i18n['inspector.actions'], actions.text())
+            position = actions.geometry()
+            self.assertFalse(actions.visibleRegion().isEmpty())
+            actions.setFocus(Qt.TabFocusReason)
+            QTest.keyClick(actions, Qt.Key_Space)
+            self.qt.processEvents()
+            self.assertEqual(panel.WORKING, panel.state)
+            self.assertIs(panel.active, active)
+            self.assertIs(table.active_package(), active)
+            self.assertEqual(geometry(), before)
+            self.assertEqual(0, panel.verticalScrollBar().value())
+            self.assertIsNone(self.inspector_control('inspector_actions'))
+            back = self.inspector_control('inspector_back')
+            self.assertEqual(window.i18n['inspector.back'], back.text())
+            self.assertIs(back, self.qt.focusWidget())
+            self.assertEqual(position, back.geometry())
+            self.assertFalse(back.visibleRegion().isEmpty())
+            labels = [label.text() for label in panel.widget().findChildren(WrappedLabel)]
+            # The working state keeps what identifies the object of the operations.
+            self.assertIn(pkg.name, labels)
+            self.assertIn(window.i18n['installed'].capitalize(), labels)
+            self.assertIn(f"Flatpak · {window.i18n['launcher.system']}", labels)
+            self.assertEqual([], panel.widget().findChildren(WrappedLabel, 'inspector_version'))
+            self.assertFalse(any(text.startswith('Long description. ') for text in labels))
+            self.assertIsNotNone(self.inspector_control('inspector_launch'))
+            QTest.keyClick(back, Qt.Key_Return)
+            self.qt.processEvents()
+            self.assertEqual(panel.INFORMATIVE, panel.state)
+            self.assertIs(self.inspector_control('inspector_actions'), self.qt.focusWidget())
+            self.assertEqual(position, self.qt.focusWidget().geometry())
+            self.assertFalse(self.qt.focusWidget().visibleRegion().isEmpty())
+            self.assertEqual(2, len(panel.widget().findChildren(WrappedLabel, 'inspector_version')))
+            self.assertEqual(geometry(), before)
+            QTest.mouseClick(self.inspector_control('inspector_actions'), Qt.LeftButton)
+            self.qt.processEvents()
+            self.assertEqual(panel.WORKING, panel.state)
+            QTest.mouseClick(self.inspector_control('inspector_back'), Qt.LeftButton)
+            self.qt.processEvents()
+            self.assertEqual(panel.INFORMATIVE, panel.state)
+            self.assertIs(table.active_package(), active)
+            self.assertEqual(geometry(), before)
+        for name, call in calls.items():
+            call.assert_not_called()
+
+    def test_inspector_returns_to_informative_for_another_package_and_to_the_summary_without_one(self):
+        window = self.window
+        panel = self.full_view()
+
+        def flatpak(scope, version='1'):
+            return FlatpakApplication(id='org.example.Same', name='Same', installed=True, installation=scope,
+                                      version=version)
+
+        user, system = flatpak('user'), flatpak('system')
+        image = AppImage(name='Other', installed=True, install_id='other', i18n=window.i18n)
+        self.refresh_installed([user, system, image])
+        table = window.table_apps
+
+        def row_of(model):
+            return table.model().row_for(next(pkg for pkg in window.pkgs_installed if pkg.model is model))
+
+        table.selectRow(row_of(user))
+        self.assertIs(panel.active.model, user)
+        self.open_working_state()
+        working = panel.widget()
+        # Another installation of the same name is another package.
+        table.selectRow(row_of(system))
+        self.assertEqual(panel.INFORMATIVE, panel.state)
+        self.assertIs(panel.active.model, system)
+        self.assertIsNot(working, panel.widget())
+        # The same package keeps the working state through a refreshed list.
+        self.open_working_state()
+        self.refresh_installed([flatpak('user', '2'), flatpak('system', '2'), image])
+        self.assertEqual(panel.WORKING, panel.state)
+        self.assertEqual('2', panel.active.model.version)
+        self.refresh_installed([flatpak('system', '3')], {FlatpakApplication})
+        self.assertEqual(panel.WORKING, panel.state)
+        self.assertEqual('3', panel.active.model.version)
+        self.assertCountEqual(['Same', 'Other'], [pkg.name for pkg in window.pkgs])
+
+        # A package that is gone leaves the summary in the informative state.
+        self.refresh_installed([], {FlatpakApplication})
+        self.assertIsNone(panel.active)
+        self.assertEqual(panel.INFORMATIVE, panel.state)
+        self.assertIsNotNone(self.inspector_control('any_installed'))
+        self.assertIsNone(self.inspector_control('inspector_back'))
+        table.selectRow(row_of(image))
+        self.assertIs(panel.active.model, image)
+        self.open_working_state()
+        self.filter_name('nothing')
+        self.assertIsNone(panel.active)
+        self.assertEqual(panel.INFORMATIVE, panel.state)
+        self.assertIsNotNone(self.inspector_control('any_installed'))
+        self.filter_name('')
+        self.assertIs(panel.active.model, image)
+        self.assertEqual(panel.INFORMATIVE, panel.state)
+        self.assertIsNotNone(self.inspector_control('inspector_actions'))
+        table.clearSelection()
+        self.qt.processEvents()
+        self.assertIsNone(panel.active)
+        self.assertEqual(panel.INFORMATIVE, panel.state)
+
+    def test_inspector_offers_the_applicable_operations_of_each_backend_and_state(self):
+        i18n = self.window.i18n
+
+        def offered(model):
+            return [item.id for item in inspector_actions(PackageView(model, i18n), i18n)]
+
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True, update=True, version='1',
+                                 latest_version='2', ref='app/org.example.App/x86_64/stable', branch='stable',
+                                 arch='x86_64')
+        self.assertEqual(['upgrade', 'info', 'history', 'downgrade',
+                          'ignore_updates', 'configure_launch', 'uninstall'], offered(app))
+        app.update = False
+        self.assertNotIn('upgrade', offered(app))
+        app.update, app.updates_ignored = True, True
+        self.assertEqual(['info', 'history', 'downgrade', 'revert_ignore_updates',
+                          'configure_launch', 'uninstall'], offered(app))
+        runtime = FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
+                                     ref='runtime/org.example.Platform/x86_64/24.08', pin_rules=[])
+        self.assertEqual(['info', 'history', 'downgrade', 'ignore_updates',
+                          'pin_runtime', 'uninstall'], offered(runtime))
+        # A new runtime that only an update would install is not offered to install on its own.
+        component = FlatpakApplication(id='org.example.New', name='New', update_component=True)
+        self.assertEqual(['info', 'screenshots'], offered(component))
+        self.assertEqual(['install', 'info', 'screenshots'],
+                         offered(FlatpakApplication(id='org.example.New', name='New')))
+        self.assertNotIn('info', offered(FlatpakApplication(installed=True)))
+
+        image = AppImage(name='Image')
+        self.assertEqual(['info'], offered(image))
+        image.source_problem = 'catalogue_unsupported'
+        self.assertEqual(['install_source', 'info'], offered(image))
+        image.source_problem, image.url_download = None, 'https://example.invalid/image.AppImage'
+        self.assertEqual(['install', 'info'], offered(image))
+        image.url_screenshot = 'https://example.invalid/shot.png'
+        self.assertEqual(['install', 'info', 'screenshots'], offered(image))
+        local = AppImage(name='Local', installed=True, install_id='local', imported=True)
+        self.assertEqual(['info', 'update_file', 'configure_source',
+                          'configure_launch', 'uninstall'], offered(local))
+
+        snap = SnapApplication(id='sample', name='Snap', app=True, installed=True)
+        self.assertEqual(['info', 'downgrade', 'ignore_updates', 'change_channel',
+                          'uninstall'], offered(snap))
+        snap.updates_ignored = True
+        self.assertIn('revert_ignore_updates', offered(snap))
+        online = SnapApplication(id='paint', name='Paint', app=True)
+        self.assertEqual(['install', 'info'], offered(online))
+        online.screenshots = {'shot'}
+        self.assertIn('screenshots', offered(online))
+        binary = BinApplication('/usr/bin/sample', {'version': '4'}, False, i18n)
+        self.assertEqual(['info', 'configure_launch', 'pin', 'uninstall'],
+                         offered(binary))
+        deb = DebGetApplication('demo', None, ('1', 'installed'), 'github', None, {})
+        self.assertEqual(['info', 'configure_launch', 'uninstall'], offered(deb))
+        self.assertEqual(['info', 'screenshots'],
+                         offered(DebGetApplication('demo', None, ('1', 'available'), 'github', None, {})))
+
+    def test_menu_and_inspector_offer_the_same_package_operations(self):
+        window = self.window
+        self.full_view()
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True, update=True,
+                                 ref='app/org.example.App/x86_64/stable', branch='stable', arch='x86_64')
+        self.refresh_installed([app])
+        table = window.table_apps
+        table.selectRow(0)
+        self.open_working_state()
+        QTest.qWait(20)
+        names = ['upgrade', 'info', 'history', 'downgrade', 'ignore_updates', 'configure_launch', 'uninstall']
+        buttons = [self.inspector_control('inspector_' + name) for name in names]
+        self.assertTrue(all(button.isVisible() and not button.icon().isNull() for button in buttons))
+        self.assertEqual(buttons, sorted(buttons, key=lambda button: (button.y(), button.x())))
+        self.assertGreater(buttons[-1].y(), buttons[-2].y())
+        self.assertGreater(buttons[-1].width(), buttons[0].width())
+        labels = []
+        with patch.object(QMenu, 'exec_', lambda menu, pos: labels.extend(a.button.text() for a in menu.actions())):
+            table.show_pkg_actions(window.pkgs[0])
+        self.assertEqual([buttons[i].text() for i in (0, 2, 3, 4, 5)], labels)
+
+    def test_working_inspector_dispatches_each_operation_to_the_window_of_the_right_package(self):
+        window = self.window
+        self.full_view()
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True, update=True, version='1',
+                                 latest_version='2', ref='app/org.example.App/x86_64/stable', branch='stable',
+                                 arch='x86_64')
+        self.refresh_installed([app])
+        self.show_all_packages()
+        window.table_apps.selectRow(0)
+        pkg = window.pkgs[0]
+        self.open_working_state()
+        configure_launch = app.get_custom_actions()[0]
+        methods = {'upgrade': 'upgrade_package', 'history': 'begin_show_history', 'downgrade': 'begin_downgrade',
+                   'info': 'begin_show_info', 'ignore_updates': 'begin_ignore_updates',
+                   'configure_launch': 'begin_execute_custom_action', 'uninstall': 'begin_uninstall'}
+        dialog = 'dylathleen.view.qt.package_actions.ConfirmationDialog'
+        confirmations = {'downgrade': 'manage_window.apps_table.row.actions.downgrade',
+                         'uninstall': 'manage_window.apps_table.row.actions.uninstall.popup.title'}
+        with ExitStack() as stack:
+            calls = {method: stack.enter_context(patch.object(window, method)) for method in methods.values()}
+            for operation, method in methods.items():
+                for confirmed in ((True, False) if operation in confirmations else (True,)):
+                    with self.subTest(operation=operation, confirmed=confirmed), patch(dialog) as confirmation:
+                        confirmation.return_value.ask.return_value = confirmed
+                        QTest.mouseClick(self.inspector_control('inspector_' + operation), Qt.LeftButton)
+                        call = calls[method]
+                        if operation in confirmations:
+                            self.assertEqual(window.i18n[confirmations[operation]],
+                                             confirmation.call_args.kwargs['title'])
+                            self.assertIn(pkg.name, confirmation.call_args.kwargs['body'])
+                        else:
+                            confirmation.assert_not_called()
+                        if confirmed or operation not in confirmations:
+                            expected = (pkg, configure_launch) if operation == 'configure_launch' else (pkg,)
+                            call.assert_called_once_with(*expected)
+                        else:
+                            call.assert_not_called()
+                        call.reset_mock()
+            # Back only changes the view.
+            QTest.mouseClick(self.inspector_control('inspector_back'), Qt.LeftButton)
+            for call in calls.values():
+                call.assert_not_called()
+
+        # Backend actions can require their own confirmation.
+        with patch.object(app, 'get_custom_actions', return_value=(
+                CustomSoftwareAction('snap.action.channel.label', 'snap.action.channel.status', None, 'change_channel',
+                                     requires_root=True,
+                                     i18n_confirm_key='manage_window.apps_table.row.actions.downgrade.popup.body'),)):
+            self.refresh_installed([app])
+            self.show_all_packages()
+            window.table_apps.selectRow(0)
+            pkg = window.pkgs[0]
+            self.open_working_state()
+            action = app.get_custom_actions()[0]
+            with patch.object(window, 'begin_execute_custom_action') as execute, patch(dialog) as confirmation:
+                confirmation.return_value.ask.return_value = False
+                QTest.mouseClick(self.inspector_control('inspector_change_channel'), Qt.LeftButton)
+                execute.assert_not_called()
+                self.assertEqual(window.i18n['snap.action.channel.label'], confirmation.call_args.kwargs['title'])
+                self.assertIn(app.name, confirmation.call_args.kwargs['body'])
+                confirmation.return_value.ask.return_value = True
+                QTest.mouseClick(self.inspector_control('inspector_change_channel'), Qt.LeftButton)
+                execute.assert_called_once_with(pkg, action)
+
+    def test_catalogue_installation_confirms_trust_and_preserves_row_actions(self):
+        window = self.window
+        self.full_view()
+        dialog = 'dylathleen.view.qt.package_actions.ConfirmationDialog'
+
+        self.search_catalogue('new', new=[FlatpakApplication(id='org.example.New', name='New'),
+                                          SnapApplication(id='trusted', name='Trusted', app=True,
+                                                          verified_publisher=True)])
+        window.table_apps.selectRow(0)
+        with patch.object(window, 'install') as install, patch(dialog) as confirmation:
+            confirmation.return_value.ask.return_value = False
+            self.open_working_state()
+            QTest.mouseClick(self.inspector_control('inspector_install'), Qt.LeftButton)
+            install.assert_not_called()
+            self.assertEqual(MessageType.WARNING, confirmation.call_args.kwargs['confirmation_icon_type'])
+            self.assertIn(window.i18n['action.install.unverified.warning'].split('.')[0],
+                          confirmation.call_args.kwargs['body'])
+            self.assertEqual(window.i18n['manage_window.apps_table.row.actions.install.popup.title'],
+                             confirmation.call_args.kwargs['title'])
+        window.table_apps.selectRow(1)
+        with patch.object(window, 'install') as install, patch(dialog) as confirmation:
+            confirmation.return_value.ask.return_value = True
+            self.open_working_state()
+            QTest.mouseClick(self.inspector_control('inspector_install'), Qt.LeftButton)
+            install.assert_called_once_with(window.pkgs[1])
+            self.assertEqual(MessageType.INFO, confirmation.call_args.kwargs['confirmation_icon_type'])
+            self.assertNotIn('unverified', confirmation.call_args.kwargs['body'])
+
+        # The table controls and the row menu of the views without an inspector ask the same way.
+        window.view_actions['normal'].trigger()
+        self.qt.processEvents()
+        table = window.table_apps
+        row = table.model().row_for(window.pkgs[1])
+        with patch.object(window, 'install') as install, patch(dialog) as confirmation:
+            confirmation.return_value.ask.return_value = True
+            QTest.mouseClick(table.indexWidget(table.model().index(row, PackageColumn.INSTALLATION)).findChild(
+                QToolButton, 'bt_install'), Qt.LeftButton)
+            install.assert_called_once_with(window.pkgs[1])
+            self.assertEqual(MessageType.INFO, confirmation.call_args.kwargs['confirmation_icon_type'])
+
+    def test_row_menu_and_uninstall_still_require_confirmation(self):
+        window = self.window
+        table = window.table_apps
+        dialog = 'dylathleen.view.qt.package_actions.ConfirmationDialog'
+        self.refresh_installed([FlatpakApplication(id='org.example.App', name='App', installed=True,
+                                                   ref='app/org.example.App/x86_64/stable')])
+        table.selectRow(0)
+        pkg = window.pkgs[0]
+
+        def choose(name):
+            def pick():
+                menu = self.qt.activePopupWidget()
+                self.assertIsInstance(menu, QMenu)
+                menu.setActiveAction(next(action for action in menu.actions() if action.button.objectName() == name))
+                QTest.keyClick(menu, Qt.Key_Return)
+
+            return pick
+
+        with patch.object(window, 'begin_downgrade') as downgrade, patch(dialog) as confirmation:
+            confirmation.return_value.ask.return_value = False
+            QTimer.singleShot(0, choose('app_downgrade'))
+            QTest.keyClick(table, Qt.Key_F10, Qt.ShiftModifier)
+            downgrade.assert_not_called()
+            confirmation.return_value.ask.return_value = True
+            QTimer.singleShot(0, choose('app_downgrade'))
+            QTest.keyClick(table, Qt.Key_F10, Qt.ShiftModifier)
+            downgrade.assert_called_once_with(pkg)
+        row = table.model().row_for(pkg)
+        with patch.object(window, 'begin_uninstall') as uninstall, patch(dialog) as confirmation:
+            confirmation.return_value.ask.return_value = False
+            QTest.mouseClick(table.indexWidget(table.model().index(row, PackageColumn.INSTALLATION)).findChild(
+                QToolButton, 'bt_uninstall'), Qt.LeftButton)
+            uninstall.assert_not_called()
+            confirmation.return_value.ask.return_value = True
+            QTest.mouseClick(table.indexWidget(table.model().index(row, PackageColumn.INSTALLATION)).findChild(
+                QToolButton, 'bt_uninstall'), Qt.LeftButton)
+            uninstall.assert_called_once_with(pkg)
+
+    def test_catalogue_details_target_the_selected_installation_in_all_views(self):
+        window = self.window
+        table = window.table_apps
+        self.full_view()
+        self.search_catalogue('paint', new=[SnapApplication(id='a', name='A', app=True),
+                                            SnapApplication(id='b', name='B', app=True, screenshots=('shot',))])
+        table.selectRow(0)
+        self.open_working_state()
+        self.assertIsNone(self.inspector_control('inspector_screenshots'))
+        table.selectRow(1)
+        self.open_working_state()
+        for mode in ('full', 'normal', 'compact'):
+            window.view_actions[mode].trigger()
+            for name in ('info', 'screenshots'):
+                with self.subTest(mode=mode, action=name), patch.object(window, 'begin_show_' + name) as call:
+                    if mode == 'full':
+                        button = self.inspector_control('inspector_' + name)
+                    else:
+                        cell = table.indexWidget(table.model().index(1, PackageColumn.ACTIONS))
+                        button = cell.findChild(QToolButton, 'app_' + name)
+                    self.assertTrue(button.isVisible())
+                    QTest.mouseClick(button, Qt.LeftButton)
+                    call.assert_called_once_with(window.pkgs[1])
+
+    def test_inspector_launches_through_the_application_icon_in_both_states(self):
+        window = self.window
+        panel = self.full_view()
+        runnable = SnapApplication(id='sample', name='Sample', app=True, installed=True)
+        runnable.launch_state = LaunchState(LaunchCommand(('/usr/bin/snap', 'run', 'sample'), False, '/usr/bin/snap'), None)
+        blocked = SnapApplication(id='blocked', name='Blocked', app=True, installed=True)
+        blocked.launch_state = LaunchState(reason='launch.disabled')
+        self.refresh_installed([runnable, blocked, FlatpakApplication(id='org.example.Platform', name='Platform',
+                                                                       installed=True, runtime=True)])
+        self.show_all_packages()
+        table = window.table_apps
+        rows = {pkg.model.name: row for row, pkg in enumerate(window.pkgs)}
+        self.qt.setActiveWindow(window)
+        table.selectRow(rows['Sample'])
+        pkg = window.pkgs[rows['Sample']]
+        for state in (panel.INFORMATIVE, panel.WORKING):
+            with self.subTest(state=state):
+                if state == panel.WORKING:
+                    self.open_working_state()
+                launch = self.inspector_control('inspector_launch')
+                self.assertIsInstance(launch, QToolButton)
+                self.assertTrue(launch.isEnabled())
+                self.assertEqual((ICON_AREA, ICON_AREA), (launch.width(), launch.height()))
+                self.assertEqual(f"{window.i18n['table.packages.launch']} — Sample", launch.accessibleName())
+                self.assertEqual(window.i18n['action.run.tooltip'], launch.toolTip())
+                launch.setFocus(Qt.TabFocusReason)
+                with patch.object(window, 'begin_launch_package') as begin:
+                    QTest.mouseClick(launch, Qt.LeftButton)
+                    QTest.keyClick(launch, Qt.Key_Space)
+                    QTest.keyClick(launch, Qt.Key_Return)
+                    self.assertEqual([call.args for call in begin.call_args_list], [(pkg,)] * 3)
+
+        # An installed application that cannot be run at the moment shows the blocked control and its reason.
+        table.selectRow(rows['Blocked'])
+        launch = self.inspector_control('inspector_launch')
+        self.assertIsInstance(launch, QToolButton)
+        self.assertFalse(launch.isEnabled())
+        self.assertEqual(window.i18n['launch.disabled'], launch.toolTip())
+        self.assertIsNone(table.indexWidget(table.model().index(rows['Blocked'], PackageColumn.LAUNCH)))
+        with patch.object(window, 'begin_launch_package') as begin:
+            QTest.mouseClick(launch, Qt.LeftButton)
+            QTest.keyClick(launch, Qt.Key_Space)
+            QTest.keyClick(launch, Qt.Key_Return)
+            begin.assert_not_called()
+        self.open_working_state()
+        self.assertFalse(self.inspector_control('inspector_launch').isEnabled())
+
+        # Launching does not apply to a runtime, to what is not installed, or to the summary.
+        table.selectRow(rows['Platform'])
+        self.assertIsNone(self.inspector_control('inspector_launch'))
+        # The application icon is a plain label here: it shows the icon and takes neither the mouse nor the keyboard.
+        icon = [label for label in panel.widget().findChildren(QLabel)
+                if label.pixmap() and not label.pixmap().isNull() and label.width() == ICON_AREA]
+        self.assertEqual([(ICON_AREA, ICON_AREA, Qt.NoFocus)], [(label.width(), label.height(), label.focusPolicy())
+                                                                for label in icon])
+        self.search_catalogue('new', new=[SnapApplication(id='new', name='New', app=True)])
+        table.selectRow(0)
+        self.assertIsNone(self.inspector_control('inspector_launch'))
+        self.open_working_state()
+        self.assertIsNone(self.inspector_control('inspector_launch'))
+        table.clearSelection()
+        self.qt.processEvents()
+        self.assertIsNone(panel.active)
+        self.assertIsNone(self.inspector_control('inspector_launch'))
+
+    def test_inspector_controls_are_blocked_during_an_operation_and_the_keyboard_returns(self):
+        window = self.window
+        panel = self.full_view()
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True, update=True, version='1',
+                                 ref='app/org.example.App/x86_64/stable', branch='stable', arch='x86_64')
+        self.refresh_installed([app])
+        self.show_all_packages()
+        window.table_apps.selectRow(0)
+        self.qt.setActiveWindow(window)
+        self.open_working_state()
+        controls = ('inspector_launch', 'inspector_upgrade', 'inspector_info', 'inspector_ignore_updates',
+                    'inspector_configure_launch', 'inspector_uninstall', 'inspector_back', 'inspector_actions')
+        methods = ('begin_show_info', 'begin_uninstall', 'upgrade_package', 'begin_launch_package',
+                   'begin_ignore_updates', 'begin_execute_custom_action', 'begin_show_history')
+        for name in controls:
+            with self.subTest(control=name):
+                if name == 'inspector_actions':
+                    QTest.mouseClick(self.inspector_control('inspector_back'), Qt.LeftButton)
+                    self.qt.processEvents()
+                self.inspector_control(name).setFocus(Qt.TabFocusReason)
+                self.assertIs(self.inspector_control(name), self.qt.focusWidget())
+                with ExitStack() as stack:
+                    calls = [stack.enter_context(patch.object(window, method)) for method in methods]
+                    window._begin_action('Test operation')
+                    self.qt.processEvents()
+                    self.assertFalse(panel.isEnabled())
+                    for other in (name, *controls):
+                        widget = self.inspector_control(other)
+                        if widget is not None:
+                            self.assertFalse(widget.isEnabled(), other)
+                    control = self.inspector_control(name)
+                    QTest.mouseClick(control, Qt.LeftButton)
+                    QTest.keyClick(control, Qt.Key_Space)
+                    QTest.keyClick(control, Qt.Key_Return)
+                    window._finish_action()
+                    self.qt.processEvents()
+                    QTest.qWait(20)
+                    for call in calls:
+                        call.assert_not_called()
+                control = self.inspector_control(name)
+                self.assertTrue(control.isEnabled())
+                self.assertIs(control, self.qt.focusWidget())
+        self.open_working_state()
+        with patch.object(window, 'begin_show_info') as info:
+            QTest.mouseClick(self.inspector_control('inspector_info'), Qt.LeftButton)
+            info.assert_called_once_with(panel.active)
+
+        # The keyboard stays where the user moved it during the operation.
+        refresh = window.findChild(QPushButton, 'bt_refresh')
+        self.inspector_control('inspector_info').setFocus(Qt.TabFocusReason)
+        window._begin_action('Test operation')
+        self.qt.processEvents()
+        refresh.setFocus(Qt.OtherFocusReason)
+        window._finish_action()
+        self.qt.processEvents()
+        QTest.qWait(20)
+        self.assertIs(refresh, self.qt.focusWidget())
+
+    def test_tab_passes_from_the_table_through_the_card_controls_of_both_states(self):
+        window = self.window
+        panel = self.full_view()
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True, update=True, version='1',
+                                 ref='app/org.example.App/x86_64/stable', branch='stable', arch='x86_64')
+        self.refresh_installed([app])
+        self.show_all_packages()
+        self.qt.setActiveWindow(window)
+        table = window.table_apps
+        table.setFocus()
+        table.selectRow(0)
+        informative = ['inspector_launch', 'inspector_actions']
+        working = ['inspector_launch', 'inspector_upgrade', 'inspector_info', 'inspector_history',
+                   'inspector_downgrade', 'inspector_ignore_updates', 'inspector_configure_launch',
+                   'inspector_uninstall', 'inspector_back']
+
+        def row_launch():
+            return table.indexWidget(table.model().index(0, PackageColumn.LAUNCH)).findChild(QToolButton, 'app_run')
+
+        hidden = ('bt_uninstall', 'app_info', 'app_actions')
+
+        def assert_card_starts(names):
+            """Tab from the table passes the inspector, the card controls in order, then the launch control of the row."""
+            walk = self.tab_walk(table)
+            controls = self.card_controls(names)
+            self.assertEqual(controls, walk[:len(controls)])
+            # The controls of the hidden columns never take the keyboard.
+            self.assertFalse(any(table.isAncestorOf(widget) and widget.objectName() in hidden for widget in walk),
+                             [widget.objectName() for widget in walk])
+            self.assertIs(row_launch(), walk[len(controls)])
+            self.assertEqual([window.findChild(QPushButton, 'bt_upgrade')], walk[-1:])
+            return walk
+
+        table.setFocus()
+        assert_card_starts(informative)
+        self.open_working_state()
+        table.setFocus()
+        assert_card_starts(working)
+
+        # The keyboard stays on its control through a redraw and a theme change, and the old controls leave the chain.
+        self.inspector_control('inspector_info').setFocus(Qt.TabFocusReason)
+        old = panel.widget()
+        window._update_package_data(panel.active)
+        self.qt.processEvents()
+        self.assertIsNot(old, panel.widget())
+        self.assertIs(self.inspector_control('inspector_info'), self.qt.focusWidget())
+        chain, widget = [], table
+        while True:
+            chain.append(widget)
+            widget = widget.nextInFocusChain()
+            if widget is table:
+                break
+        self.assertFalse(any(old.isAncestorOf(widget) for widget in chain))
+        for theme in WORKSPACE_PALETTES:
+            self.inspector_control('inspector_info').setFocus(Qt.TabFocusReason)
+            apply_workspace_style(window, theme)
+            self.qt.processEvents()
+            self.assertIs(self.inspector_control('inspector_info'), self.qt.focusWidget())
+            table.setFocus()
+            assert_card_starts(working)
+        # The keyboard goes with the state: Actions and Back hand the focus to the control that replaces them.
+        back = self.inspector_control('inspector_back')
+        back.setFocus(Qt.TabFocusReason)
+        QTest.keyClick(back, Qt.Key_Space)
+        self.qt.processEvents()
+        self.assertEqual(panel.INFORMATIVE, panel.state)
+        self.assertIs(self.inspector_control('inspector_actions'), self.qt.focusWidget())
+        # The Tab key continues from the focused control: past the launch control of the row and back through the table.
+        walk = self.tab_walk(self.qt.focusWidget())
+        self.assertIs(row_launch(), walk[0])
+        self.assertEqual([table, *self.card_controls(informative)[:-1]], walk[-1 - len(informative):])
+        table.setFocus()
+        assert_card_starts(informative)
+        # Without a selection the Tab key passes the counters of the summary.
+        table.clearSelection()
+        self.qt.processEvents()
+        self.assertIsNone(panel.active)
+        counters = [button.objectName() for button in panel.widget().findChildren(QPushButton)
+                    if button.isVisible() and button.isEnabled()]
+        self.assertIn('flatpak_installed', counters)
+        assert_card_starts(counters)
+
+    def test_working_inspector_fits_ru_and_en_in_every_theme_without_scrolling_sideways(self):
+        long_label = 'test.long_label'
+        texts = {'en': '🔕 Ignore every future update of this application and its related runtimes',
+                 'ru': 'Игнорировать все будущие обновления этого приложения и связанных с ним сред выполнения'}
+        first = self.window
+        ru = self.localized_window('ru')
+        long_action = (CustomSoftwareAction(long_label, long_label, None, 'fixture', requires_root=False,
+                                            requires_confirmation=False),)
+        for locale, window in (('en', first), ('ru', ru)):
+            window.i18n.current[long_label] = texts[locale]
+            self.addCleanup(window.i18n.current.pop, long_label, None)
+            i18n = window.i18n
+            packages = [
+                BinApplication('/usr/bin/less', {'version': '661'}, False, i18n),
+                DebGetApplication('bat', None, ('0.24', 'installed'), 'github', '0.25', {}),
+                FlatpakApplication(id='org.example.Editor', name='Editor ' + 'W' * 60, installed=True,
+                                   version='1.' + 'x' * 80, latest_version='2.' + 'y' * 90, update=True,
+                                   origin='flathub', description='Long description. ' * 30,
+                                   ref='app/org.example.Editor/x86_64/stable', branch='stable', arch='x86_64'),
+                SnapApplication(id='spotify', name='spotify', installed=True, app=True, version='1.2.74'),
+                AppImage(name='Local image', installed=True, install_id='local', i18n=i18n),
+                FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
+                                   version='24.08', branch='24.08',
+                                   ref='runtime/org.example.Platform/x86_64/24.08', pin_rules=[]),
+            ]
+            with patch.object(BinApplication, 'get_custom_actions', return_value=long_action):
+                self.refresh_installed(packages, window=window)
+                self.show_all_packages(window)
+                window._on_work_area_changed(QRect(0, 0, 1600, 900))
+                window.resize(1280, 620)
+                window.view_actions['full'].trigger()
+                self.qt.processEvents()
+                panel, table = window.inspector, window.table_apps
+                self.assertTrue(panel.isVisible())
+                for theme in WORKSPACE_PALETTES:
+                    apply_workspace_style(window, theme)
+                    for width in (1280, window.minimumSizeHint().width()):
+                        window.resize(width, 620)
+                        for row, pkg in enumerate(window.pkgs):
+                            table.selectRow(row)
+                            for state in (panel.INFORMATIVE, panel.WORKING):
+                                with self.subTest(locale=locale, theme=theme, width=width, package=pkg.name,
+                                                  state=state):
+                                    panel.show_state(state)
+                                    QTest.qWait(20)
+                                    self.wait_for_fitted_columns(table)
+                                    self.check_card_geometry(panel, pkg, texts[locale])
+
+    def check_card_geometry(self, panel, pkg, long_label):
+        body = panel.widget()
+        self.assertEqual(320, panel.width())
+        self.assertEqual(0, panel.horizontalScrollBar().maximum())
+        self.assertLessEqual(body.width(), panel.viewport().width())
+        launch = body.findChild(QToolButton, 'inspector_launch')
+        if launch:
+            self.assertEqual(QSize(80, 80), launch.size())
+        rows = {}
+        for button in body.findChildren(QPushButton):
+            self.assertTrue(body.rect().contains(button.geometry()), button.objectName())
+            self.assertFalse(button.icon().isNull())
+            self.assertGreaterEqual(button.width(), button.sizeHint().width(), button.text())
+            self.assertGreaterEqual(button.height(), button.fontMetrics().lineSpacing() * len(button.text().splitlines()))
+            rows.setdefault(button.y(), []).append(button)
+            self.assertTrue(button.accessibleName().endswith(' — ' + pkg.name))
+        for cells in rows.values():
+            self.assertLessEqual(len(cells), 2)
+            if len(cells) == 2:
+                self.assertFalse(cells[0].geometry().intersects(cells[1].geometry()))
+                self.assertLessEqual(abs(cells[0].width() - cells[1].width()), 1)
+        if panel.state == panel.WORKING and isinstance(pkg.model, BinApplication):
+            button = body.findChild(QPushButton, 'inspector_fixture')
+            self.assertIn('\n', button.text())
+            self.assertEqual(long_label, ' '.join(button.text().splitlines()))
+            self.assertEqual(long_label, button.toolTip())
+            self.assertEqual(f"{long_label} — {pkg.name}", button.accessibleName())
+
+    def test_working_grid_keeps_two_columns_after_a_scrolled_informative_card(self):
+        """The scrollbar of the informative card must not be counted twice when the grid is arranged."""
+        window = self.localized_window('ru')  # «Информация» is narrower than half the row, but only just
+
+        def flatpak(name, description):
+            return FlatpakApplication(id=f'org.example.{name}', name=name, installed=True, update=True, version='1',
+                                      latest_version='2', ref=f'app/org.example.{name}/x86_64/stable', branch='stable',
+                                      arch='x86_64', description=description)
+
+        self.refresh_installed([flatpak('Viewer', 'Short description.'),
+                                flatpak('Editor', 'Long description. ' * 60)], window=window)
+        window._on_work_area_changed(QRect(0, 0, 1600, 900))
+        window.resize(window.minimumSizeHint().width(), 640)
+        window.view_actions['full'].trigger()
+        panel, table = window.inspector, window.table_apps
+
+        def working_positions(model):
+            row = table.model().row_for(next(pkg for pkg in window.pkgs if pkg.model is model))
+            table.selectRow(row)
+            QTest.qWait(20)
+            self.assertEqual(panel.INFORMATIVE, panel.state)
+            scrolled = panel.verticalScrollBar().maximum() > 0
+            QTest.mouseClick(panel.findChild(QPushButton, 'inspector_actions'), Qt.LeftButton)
+            QTest.qWait(20)
+            self.assertEqual(panel.WORKING, panel.state)
+            info = panel.widget().findChild(QPushButton, 'inspector_info')
+            upgrade = panel.widget().findChild(QPushButton, 'inspector_upgrade')
+            self.assertEqual(upgrade.y(), info.y())
+            self.assertLess(upgrade.x(), info.x())
+            positions = [button.geometry() for button in panel.widget().findChildren(QPushButton)]
+            QTest.mouseClick(panel.findChild(QPushButton, 'inspector_back'), Qt.LeftButton)
+            return scrolled, positions
+
+        packages = {pkg.name: pkg.model for pkg in window.pkgs_installed}
+        viewer, editor = packages['Viewer'], packages['Editor']
+        scrolled, short = working_positions(viewer)
+        self.assertFalse(scrolled)
+        scrolled, long = working_positions(editor)
+        self.assertTrue(scrolled)
+        self.assertEqual(short, long)
+        # The other way round: the scrolled card follows the short one.
+        _, short_again = working_positions(viewer)
+        self.assertEqual(long, short_again)
