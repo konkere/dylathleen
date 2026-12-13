@@ -14,7 +14,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
     QStyleOptionViewItem, QToolButton, QToolTip, QWidget
 
-from dylathleen.api.abstract.controller import SearchResult, TransactionResult
+from dylathleen.api.abstract.controller import InventoryState, SearchResult, TransactionResult
 from dylathleen.api.abstract.model import CustomSoftwareAction
 from dylathleen.api.progress import Outcome, QueueProgress
 from dylathleen.context import apply_style_sheet, set_theme
@@ -30,6 +30,8 @@ from dylathleen.manage import new_manage_panel
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt import qt_utils
 from dylathleen.view.qt.apps_table import PackagesTable
+from dylathleen.view.qt.inspector import WrappedLabel
+from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel
 from dylathleen.view.qt.view_model import PackageView, package_view_key
@@ -97,6 +99,143 @@ class PackageListTest(TestCase):
     def update_toggle(self, row=0):
         table = self.window.table_apps
         return table.indexWidget(table.model().index(row, PackageColumn.UPDATES)).findChild(UpgradeToggleButton)
+
+    def full_view(self):
+        window = self.window
+        window._on_work_area_changed(QRect(0, 0, 1600, 900))
+        window.resize(1280, 620)
+        window.view_actions['full'].trigger()
+        self.assertTrue(window.inspector.isVisible())
+        return window.inspector
+
+    def test_full_view_keeps_both_versions_and_long_names_inside_the_inspector(self):
+        window = self.window
+        panel = self.full_view()
+        window.resize(900, 410)
+        self.assertTrue(window.view_actions['full'].isChecked())
+        self.assertGreaterEqual(window.table_apps.width(), window.table_apps.MIN_FULL_WIDTH)
+        pkg = FlatpakApplication(id='org.example.Editor', name='Editor ' + 'W' * 110, installed=True,
+                                 version='1.' + 'x' * 230, latest_version='2.' + 'y' * 280, update=True,
+                                 description='first line\n' + 'Long description. ' * 45)
+        self.refresh_installed([pkg])
+        QTest.qWait(30)
+        geometry = window.size(), window.table_apps.size(), panel.geometry()
+        window.table_apps.selectRow(0)
+        for theme in WORKSPACE_PALETTES:
+            apply_workspace_style(window, theme)
+            QTest.qWait(30)
+            self.assertEqual(geometry, (window.size(), window.table_apps.size(), panel.geometry()))
+            self.assertEqual(320, panel.width())
+            self.assertGreater(panel.verticalScrollBar().maximum(), 0)
+            self.assertEqual(0, panel.horizontalScrollBar().maximum())
+            labels = panel.widget().findChildren(WrappedLabel)
+            self.assertIn(pkg.name, [label.text() for label in labels])
+            versions = panel.widget().findChildren(WrappedLabel, 'inspector_version')
+            self.assertEqual([pkg.version, pkg.latest_version], [label.text() for label in versions])
+            self.assertEqual(['outdated', 'current'], [label.property('detail') for label in versions])
+            for label in labels:
+                self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()) - 1, label.text()[:24])
+                self.assertTrue(panel.widget().rect().contains(label.geometry()))
+            for label in versions:
+                self.assertEqual(WORKSPACE_PALETTES[theme][label.property('detail')],
+                                 label.palette().windowText().color().name())
+        window.table_apps.clearSelection()
+        QTest.qWait(30)
+        self.assertIsNone(panel.active)
+        self.assertEqual(geometry, (window.size(), window.table_apps.size(), panel.geometry()))
+        window._on_work_area_changed(QRect(0, 0, 1024, 720))
+        self.assertTrue(window.view_actions['normal'].isChecked())
+        self.assertTrue(panel.isHidden())
+        self.assertLessEqual(window.frameGeometry().width(), 1024)
+
+    def test_full_view_fits_runtime_with_unknown_usage_and_pin(self):
+        window = self.window
+        panel = self.full_view()
+        window.resize(window.minimumSizeHint().width(), 480)
+        runtime = FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
+                                     update=True, ref='runtime/org.example.Platform/x86_64/stable')
+        self.refresh_installed([runtime])
+        self.wait_for_fitted_columns()
+        window.table_apps.selectRow(0)
+        labels = [label.text() for label in panel.widget().findChildren(WrappedLabel)]
+        for key in ('flatpak.pin.unknown', 'flatpak.runtime.unknown'):
+            self.assertIn(window.i18n[key], labels)
+            self.assertTrue(any(label.toolTip() == window.i18n[key]
+                                for label in window.table_apps.findChildren(ElidedLabel)))
+
+    def test_inspector_shortcuts_reset_catalogue_and_filters_but_keep_marks(self):
+        window = self.window
+        panel = self.full_view()
+        window.display_limit = 1
+        user, system = (FlatpakApplication(id='org.example.App', name='App', installation=scope,
+                                          installed=True, update=True) for scope in ('user', 'system'))
+        image = AppImage(name='Other', installed=True, install_id='other', i18n=window.i18n)
+        self.refresh_installed([user, system, image])
+        self.update_toggle().click()
+        self.assertIsNone(panel.active)
+        self.search_catalogue('catalogue', new=[AppImage(name='Catalog', catalogue_id='catalog')])
+        self.filter_name('missing')
+        self.assertEqual('3', panel.summary.count('any', 'installed'))
+        self.assertEqual('2 ?', panel.summary.count('flatpak', 'updates'))
+        window.inspector.widget().findChild(QPushButton, 'flatpak_updates').click()
+        self.assertFalse(window.search_performed)
+        self.assertEqual('flatpak', window.type_filter)
+        self.assertTrue(window.filter_updates)
+        self.assertFalse(window.filter_only_apps)
+        self.assertEqual([user, system], [p.model for p in window.matched_packages])
+        self.assertFalse(window.pkgs[0].update_checked)
+        window.table_apps.selectRow(0)
+        self.assertIs(panel.active.model, user)
+        window.next_page.click()
+        self.assertIsNone(panel.active)
+        panel.widget().findChild(QPushButton, 'any_installed').click()
+        self.assertEqual('any', window.type_filter)
+        self.assertFalse(window.filter_updates)
+        self.assertEqual(3, len(window.matched_packages))
+        self.assertIs(panel.active.model, user)
+        self.assertFalse(panel.active.update_checked)
+        self.filter_name('other')
+        self.assertIsNone(panel.active)
+        self.filter_name('')
+        self.assertIs(panel.active.model, user)
+        self.refresh_installed([system], {FlatpakApplication})
+        self.assertIsNone(panel.active)
+        self.assertEqual('1', panel.summary.count('flatpak', 'installed'))
+
+    def test_inspector_check_quality_and_same_build_version(self):
+        window = self.window
+        panel = self.full_view()
+        pkg = FlatpakApplication(id='org.example.App', name='App', installed=True, version='1.0')
+        result = SearchResult([pkg], None, 1)
+        result.inventory_states = {FlatpakApplication: InventoryState.CHECKED}
+
+        def refresh():
+            with patch.object(window.manager, 'read_installed', return_value=result):
+                window.begin_refresh_packages()
+                self.wait_for_action()
+
+        refresh()
+        last = panel.summary.last_check
+        self.assertIsNotNone(last)
+        self.assertEqual('0', panel.summary.count('any', 'updates'))
+        window.table_apps.selectRow(0)
+        self.assertEqual('current', panel.widget().findChild(QLabel, 'inspector_version').property('detail'))
+        result.installed = None
+        result.inventory_states[FlatpakApplication] = InventoryState.FAILED
+        refresh()
+        self.assertEqual(last, panel.summary.last_check)
+        self.assertEqual('—', panel.summary.count('any', 'updates'))
+        self.assertEqual('1 ?', panel.summary.count('any', 'installed'))
+        self.assertEqual('uncertain', panel.widget().findChild(QLabel, 'inspector_version').property('detail'))
+        pkg.update = True
+        pkg.latest_version = pkg.version
+        pkg.commit, pkg.target_commit = 'old', 'new'
+        self.refresh_installed([pkg])
+        versions = panel.widget().findChildren(QLabel, 'inspector_version')
+        self.assertEqual(['1.0', window.i18n['inspector.build']], [label.text() for label in versions])
+        self.search_catalogue('catalogue', new=[AppImage(name='New', version='3', catalogue_id='new')])
+        window.table_apps.selectRow(0)
+        self.assertEqual('body', panel.widget().findChild(QLabel, 'inspector_version').property('detail'))
 
     def test_workspace_wraps_commands_and_keeps_window_geometry_during_refresh(self):
         window = self.window
@@ -239,7 +378,7 @@ class PackageListTest(TestCase):
         self.assertFalse(window.pkgs[0].update_checked)
         types = window.type_navigator
         types.setFocus()
-        normal, compact = window.view_button.menu().actions()
+        normal, compact, _ = window.view_button.menu().actions()
         geometry = window.geometry()
         nav_width = window.navigator.width()
         compact.trigger()
@@ -284,7 +423,7 @@ class PackageListTest(TestCase):
         with TemporaryDirectory() as directory, patch.object(
             qt_utils, 'get_profile', return_value=SimpleNamespace(preview=True, config_dir=Path(directory))
         ):
-            _, compact = first.view_button.menu().actions()
+            _, compact, _ = first.view_button.menu().actions()
             compact.trigger()
             first.resize(740, 480)
             first.close()
@@ -296,7 +435,7 @@ class PackageListTest(TestCase):
             with patch.object(second.thread_warnings, 'start'):
                 second.show()
             try:
-                normal, compact = second.view_button.menu().actions()
+                normal, compact, _ = second.view_button.menu().actions()
                 self.assertTrue(compact.isChecked())
                 self.assertEqual(52, second.navigator.width())
                 self.assertEqual(QSize(740, 480), second.size())
@@ -666,6 +805,9 @@ class PackageListTest(TestCase):
         window.next_page.click()
         second = window.pkgs[0]
         self.assertIs(second.model, scopes[1])
+        inspector = self.full_view()
+        table.selectRow(0)
+        card = inspector.widget()
         svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle r="6"/></svg>'
 
         with (patch.object(table, 'update_package', wraps=table.update_package) as update,
@@ -676,10 +818,13 @@ class PackageListTest(TestCase):
             update.assert_not_called()
             paint.assert_not_called()
             cache.assert_not_called()
+            self.assertIs(card, inspector.widget())
 
             table._update_pkg_icon(url, svg, (second, second.model))
             label = table.indexWidget(table.model().index(0, PackageColumn.ICON))
             self.assertIs(label, paint.call_args.args[0])
+            self.assertIsNot(card, inspector.widget())
+            self.assertIs(second, inspector.active)
 
     def test_active_row_returns_after_paging_and_filtering_independently_of_marks(self):
         window = self.window

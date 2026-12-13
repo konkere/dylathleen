@@ -3,7 +3,7 @@ from html import escape
 from logging import Logger
 from typing import Iterable, List, Optional
 
-from PyQt5.QtCore import QEvent, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer
+from PyQt5.QtCore import QEvent, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer, pyqtSignal
 from PyQt5.QtGui import QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, QToolButton, QWidget, \
     QHeaderView, QMessageBox, QLabel, QHBoxLayout, QSizePolicy
@@ -68,6 +68,9 @@ class RuntimePinButton(QToolButton):
 
 
 class PackagesTable(QTableView):
+    activePackageChanged = pyqtSignal()
+    activePackageUpdated = pyqtSignal()
+    MIN_FULL_WIDTH = 620
     DEFAULT_ICON_SIZE = QSize(16, 16)
     ICON_COLUMN_WIDTH = 24
     LAUNCH_COLUMN_WIDTH = 28
@@ -116,23 +119,24 @@ class PackagesTable(QTableView):
         self._icon_downloaders: set[URLFileDownloader] = set()
         self.icon_cache = icon_cache
         self.cache_type_icon = {}
-        self._placeholder_icon = QIcon(resource.get_path('img/application-placeholder.svg'))
+        self.placeholder_icon = QIcon(resource.get_path('img/application-placeholder.svg'))
         self._launch_icon = QIcon(resource.get_path('img/lucide/play.svg'))
         self._column_hints = None
         self._column_timer = QTimer(self, singleShot=True)
         self._column_timer.timeout.connect(self._fit_columns)
         self._column_timer.start(0)
 
-    def _remember_active_package(self):
+    def active_package(self) -> Optional[PackageView]:
         current = self.currentIndex()
         if current.isValid() and self.selectionModel().isSelected(current):
-            pkg = current.data(PackageTableModel.PackageRole)
-            if pkg is not None:
-                self._active_key = pkg.key
-                self._active_column = current.column()
-                return
+            return current.data(PackageTableModel.PackageRole)
 
-        self._active_key = None
+    def _remember_active_package(self):
+        pkg = self.active_package()
+        self._active_key = pkg.key if pkg is not None else None
+        if pkg is not None:
+            self._active_column = self.currentIndex().column()
+        self.activePackageChanged.emit()
 
     def retain_active_package(self, packages: Iterable[PackageView]):
         if self._active_key is not None and not any(pkg.key == self._active_key for pkg in packages):
@@ -333,6 +337,8 @@ class PackagesTable(QTableView):
         label = self.indexWidget(self._table_model.index(row, PackageColumn.ICON))
         if label is not None:
             self._update_icon(label, icon_data['icon'])
+            if self.active_package() is pkg:
+                self.activePackageUpdated.emit()
         if model.supports_disk_cache() and icon_data['bytes']:
             path = model.get_disk_icon_path()
             if path and not os.path.exists(path):
@@ -558,13 +564,13 @@ class PackagesTable(QTableView):
                                           lambda: self.window.begin_execute_custom_action(pkg, action))
                 item.layout().addWidget(button, 0, Qt.AlignRight | Qt.AlignVCenter)
             elif model.ref:
-                item.layout().addWidget(QLabel(self.i18n['flatpak.pin.unknown']))
+                item.layout().addWidget(self._runtime_status('flatpak.pin.unknown'))
 
         label_version.setToolTip(tooltip)
         item.setToolTip(tooltip)
         return item
 
-    def _read_application_icon(self, pkg: PackageView):
+    def application_icon(self, pkg: PackageView):
         model = pkg.model
         if model.installed and model.supports_disk_cache():
             path = model.get_disk_icon_path()
@@ -574,7 +580,7 @@ class PackagesTable(QTableView):
                     return icon
 
         icon_data = self.icon_cache.get(model.icon_url) if model.icon_url else None
-        return icon_data['icon'] if icon_data else self._placeholder_icon
+        return icon_data['icon'] if icon_data else self.placeholder_icon
 
     def _read_cached_icon(self, path, url):
         icon_bytes = None
@@ -602,14 +608,21 @@ class PackagesTable(QTableView):
     def _icon_widget(self, pkg: PackageView):
         label = QLabel()
         label.setAlignment(Qt.AlignCenter)
-        self._update_icon(label, self._read_application_icon(pkg))
+        self._update_icon(label, self.application_icon(pkg))
         return label
 
     def _update_icon(self, label: QLabel, icon: QIcon):
         pixmap = icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE)
         if pixmap.isNull():
-            pixmap = self._placeholder_icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE)
+            pixmap = self.placeholder_icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE)
         label.setPixmap(pixmap)
+
+    def _runtime_status(self, key):
+        # Both unknown states can coexist. Let their text yield before scrolling controls off screen.
+        label = ElidedLabel(self.i18n[key])
+        label.setMinimumWidth(54)
+        label.setToolTip(label.text())
+        return label
 
     def _runtime_widget(self, pkg, description, tooltip):
         model = pkg.model
@@ -625,7 +638,7 @@ class PackagesTable(QTableView):
         toolbar = QCustomToolbar(spacing=8, alignment=Qt.AlignVCenter)
         toolbar.layout().addWidget(item, 1)
         if model.runtime_apps is None:
-            toolbar.add_widget(QLabel(self.i18n['flatpak.runtime.unknown']))
+            toolbar.add_widget(self._runtime_status('flatpak.runtime.unknown'))
         else:
             label = self.i18n['flatpak.runtime.apps'].format(len(model.runtime_apps))
             details = [f'{model.ref} ({model.installation})']

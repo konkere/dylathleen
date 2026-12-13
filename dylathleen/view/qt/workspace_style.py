@@ -8,6 +8,7 @@ from dylathleen.view.util import resource
 
 
 LIGHT = dict(
+    current='#28785c', uncertain='#876000', outdated='#a83e48',
     background='#f4f6f8', surface='#ffffff', soft='#edf1f5', line='#d6dce3',
     text='#273444', muted='#5d6b7b', disabled='#6d7988', accent='#426d9c',
     primary='#426d9c', primary_text='#ffffff', selected='#e0eaf6', stripe='#f7f9fb',
@@ -15,6 +16,7 @@ LIGHT = dict(
 )
 
 DARK = dict(
+    current='#85c9a9', uncertain='#f5cb65', outdated='#f49499',
     background='#242a32', surface='#2c333d', soft='#303945', line='#46515e',
     text='#e5e9ef', muted='#a3afbf', disabled='#9ba6b7', accent='#83a5ce',
     primary='#3c638d', primary_text='#ffffff', selected='#354b65', stripe='#29313b',
@@ -22,6 +24,7 @@ DARK = dict(
 )
 
 DRACULA = dict(
+    current='#50fa7b', uncertain='#f1fa8c', outdated='#ff5555',
     background='#21222c', surface='#282a36', soft='#343746', line='#51566c',
     text='#f8f8f2', muted='#bcc4dc', disabled='#a5afcd', accent='#bd93f9',
     primary='#bd93f9', primary_text='#282a36', selected='#44475a', stripe='#2f3140',
@@ -50,3 +53,5 @@ def apply_workspace_style(window, theme_key):
     palette = WORKSPACE_PALETTES.get(workspace_theme_key(theme_key), LIGHT)
     window.table_apps.description_color = QColor(palette['muted'])
     window.setStyleSheet(_stylesheet().substitute(palette, icons=resource.get_path('img/workspace')))
+    window.inspector.colors = palette
+    window.inspector.render(force=True)

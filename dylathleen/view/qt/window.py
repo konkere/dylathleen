@@ -15,7 +15,7 @@ from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QAction, QActionGro
 from dylathleen.api import user
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.context import ApplicationContext
-from dylathleen.api.abstract.controller import SoftwareManager, SoftwareAction
+from dylathleen.api.abstract.controller import SoftwareManager, SoftwareAction, InventoryState
 from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
@@ -34,6 +34,7 @@ from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.flow_layout import FlowLayout
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
+from dylathleen.view.qt.inspector import PackageInspector, NAMES
 from dylathleen.view.qt.package_actions import package_cancel_label
 from dylathleen.view.qt.package_list import (ALL_PACKAGE_TYPES, PackageFilters, PackageSelection, apply_installed_changes,
                                              apply_search_changes, merge_installed_packages, paginate_packages,
@@ -117,7 +118,8 @@ class ManageWindow(QWidget):
         self._screen = None
         self._work_area: Optional[QRect] = None
         window_settings = qt_utils.preview_window_settings()
-        self._compact_view = window_settings is not None and window_settings.value(self.VIEW_MODE_KEY) == 'compact'
+        saved_mode = window_settings.value(self.VIEW_MODE_KEY) if window_settings is not None else None
+        self._view_mode = saved_mode if saved_mode in ('compact', 'full') else 'normal'
         self.comp_manager = QtComponentsManager()
         self.i18n = i18n
         self.logger = logger
@@ -178,7 +180,10 @@ class ManageWindow(QWidget):
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(15, 14, 15, 9)
         content_layout.setSpacing(10)
-        workspace.addWidget(content, 1)
+        panes = QHBoxLayout()
+        panes.setSpacing(0)
+        panes.addWidget(content, 1)
+        workspace.addLayout(panes, 1)
 
         heading_row = QHBoxLayout()
         heading_row.setSpacing(16)
@@ -207,12 +212,13 @@ class ManageWindow(QWidget):
         view_menu.setObjectName('view_mode_menu')
         self.view_button.setMenu(view_menu)
         view_modes = QActionGroup(view_menu)
-        for label, compact in (('normal', False), ('compact', True)):
+        self.view_actions = {}
+        for label in ('normal', 'compact', 'full'):
             action = view_menu.addAction(i18n[f'manage_window.view.{label}'])
             action.setCheckable(True)
-            action.setChecked(compact == self._compact_view)
+            self.view_actions[label] = action
             view_modes.addAction(action)
-            action.triggered.connect(lambda _checked, compact=compact: self._change_view(compact))
+            action.triggered.connect(lambda _checked, mode=label: self._change_view(mode))
         heading_row.addWidget(self.view_button)
 
         controls = QWidget()
@@ -325,6 +331,11 @@ class ManageWindow(QWidget):
         self.table_container.layout().addWidget(self.table_apps)
 
         content_layout.addWidget(self.table_container, 1)
+        self.inspector = PackageInspector(self.table_apps, i18n)
+        panes.addWidget(self.inspector)
+        self.inspector.shortcut.connect(self._open_inventory)
+        self.table_apps.activePackageChanged.connect(self.inspector.render)
+        self.table_apps.activePackageUpdated.connect(lambda: self.inspector.render(force=True))
 
         self.pager = QWidget()
         self.pager.setObjectName('pager')
@@ -509,18 +520,26 @@ class ManageWindow(QWidget):
         self._apply_view()
         self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
 
-    def _change_view(self, compact: bool):
-        if compact == self._compact_view:
+    def _change_view(self, mode: str):
+        if mode == self._view_mode:
             return
-        self._compact_view = compact
+        self._view_mode = mode
         self._apply_view()
         settings = qt_utils.preview_window_settings()
         if settings is not None:
-            settings.setValue(self.VIEW_MODE_KEY, 'compact' if compact else 'normal')
+            settings.setValue(self.VIEW_MODE_KEY, self._view_mode)
             settings.sync()
 
     def _apply_view(self):
-        compact = self._compact_view
+        compact = self._view_mode == 'compact'
+        full = self._view_mode == 'full'
+        self.view_actions[self._view_mode].setChecked(True)
+        self.table_container.setMinimumWidth(self.table_apps.MIN_FULL_WIDTH if full else 0)
+        self.inspector.setVisible(full)
+        if full:
+            self.inspector.render(force=True)
+        else:
+            self.inspector.active = None
         layout = self.navigator.layout()
         margins = (6, 14, 7, 10) if compact else (10, 14, 11, 10)
         layout.setContentsMargins(*margins)
@@ -538,6 +557,10 @@ class ManageWindow(QWidget):
             width = max(self.NAVIGATOR_WIDTH,
                         max(widget.sizeHint().width() for widget in labels) + margins[0] + margins[2])
         self.navigator.setFixedWidth(width)
+        # Propagate pane minimums before fitting the outer frame to a new screen.
+        self.table_container.parentWidget().layout().activate()
+        self.workspace.layout().activate()
+        self.layout().invalidate()
         self.layout().activate()
         self._fit_to_work_area()
 
@@ -592,6 +615,7 @@ class ManageWindow(QWidget):
             self.label_status.unsetCursor()
 
     def _set_table_enabled(self, enabled: bool):
+        self.inspector.setEnabled(enabled)
         self.pager.setEnabled(enabled)
         self.table_apps.setEnabled(enabled)
         if enabled:
@@ -787,10 +811,22 @@ class ManageWindow(QWidget):
         if self.table_apps.isEnabled() and any(row is pkg for row in self.pkgs):
             pkg.status = PackageViewStatus.READY
             self.table_apps.update_package(pkg)
+            if self.table_apps.active_package() is pkg:
+                self.inspector.render(force=True)
 
     def _fit_to_work_area(self):
         area = self._work_area
-        if area is None or area.isEmpty() or self.isMaximized() or self.isFullScreen() or self.isMinimized():
+        if area is None or area.isEmpty():
+            return
+        if self._view_mode == 'full':
+            frame = self.frameGeometry().size() - self.size()
+            available = area.size() - frame
+            minimum = self.minimumSizeHint()
+            if minimum.width() > available.width() or minimum.height() > available.height():
+                self._view_mode = 'normal'
+                self._apply_view()
+                return
+        if self.isMaximized() or self.isFullScreen() or self.isMinimized():
             return
 
         chrome = self.frameGeometry().size() - self.size()
@@ -861,6 +897,8 @@ class ManageWindow(QWidget):
         self.comp_manager.set_component_visible(SEARCH_BAR, True)
 
         self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
+        if as_installed:
+            self.inspector.summary.record(res)
         self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'])
         self._hide_filters_no_packages()
         self._update_installed_button()
@@ -947,6 +985,7 @@ class ManageWindow(QWidget):
         self.pkgs = page.packages
         self.table_apps.stop_file_downloader()
         self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check)
+        self.inspector.render(force=True)
         self.pager.show()
         self.previous_page.setVisible(page.last_index > 0)
         self.next_page.setVisible(page.last_index > 0)
@@ -986,7 +1025,22 @@ class ManageWindow(QWidget):
                               only_installed=self.filter_installed,
                               type=self.type_filter)
 
-    def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool, types: Optional[Set[type]] = None, ignore_updates: bool = False, keep_filters: bool = False):
+    def _open_inventory(self, backend: str, updates: bool):
+        if not self.inspector.isEnabled():
+            return
+        self.stop_notifying_package_states()
+        self.search_bar.clear()
+        self.search_performed = False
+        self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
+        self.update_pkgs(None, as_installed=True, shortcut=(backend, updates))
+        self._update_installed_button()
+        self.thread_notify_pkgs_ready.pkgs = self.pkgs
+        self.thread_notify_pkgs_ready.work = True
+        self.thread_notify_pkgs_ready.start()
+
+    def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool,
+                    types: Optional[Set[type]] = None, ignore_updates: bool = False,
+                    keep_filters: bool = False, shortcut: Optional[Tuple[str, bool]] = None):
         self.input_name.set_text('')
         if new_pkgs is None:
             packages = self.pkgs_installed
@@ -1011,7 +1065,17 @@ class ManageWindow(QWidget):
 
         self._update_verified_filter(verified_available=pkgs_info['verified'] > 0, keep_state=keep_filters)
         self._update_updates_filter(pkgs_info, keep_selected, ignore_updates)
-        self._update_type_filters(pkgs_info['available_types'], keep_selected=keep_selected)
+        if shortcut:
+            self.type_filter, updates = shortcut
+            self._set_filter_checkbox(self.check_apps, False, 'filter_only_apps')
+            self._set_filter_checkbox(self.check_updates, updates, 'filter_updates')
+            if updates:
+                self.comp_manager.set_component_visible(CHECK_UPDATES, True)
+            if self.type_filter != ALL_PACKAGE_TYPES:
+                pkgs_info['available_types'].setdefault(self.type_filter, {'label': NAMES[self.type_filter], 'icon': ''})
+        self._update_type_filters(pkgs_info['available_types'], keep_selected=keep_selected or bool(shortcut))
+        if shortcut and self.type_filter != ALL_PACKAGE_TYPES:
+            self.comp_manager.set_component_visible(TYPE_NAVIGATOR, True)
         self._update_installed_filter(installed_available=pkgs_info['installed'] > 0,
                                       keep_state=keep_filters,
                                       hide=as_installed)
@@ -1019,6 +1083,7 @@ class ManageWindow(QWidget):
         self.pkgs_available = list(packages)
         if as_installed:
             self.pkgs_installed = self.pkgs_available
+            self.inspector.summary.recount(self.pkgs_installed)
 
         if not keep_filters:
             self.page_index = 0
@@ -1033,7 +1098,7 @@ class ManageWindow(QWidget):
             self.thread_notify_pkgs_ready.start()
 
 
-        if not self.installed_loaded and as_installed:
+        if not self.installed_loaded and as_installed and not shortcut:
             self.installed_loaded = True
 
     def _update_installed_filter(self, keep_state: bool = True, hide: bool = False, installed_available: Optional[bool] = None):
@@ -1395,6 +1460,8 @@ class ManageWindow(QWidget):
             return
 
         self.stop_notifying_package_states()
+        for model in chain(installed, removed):
+            self.inspector.summary.states[model.get_type()] = InventoryState.UNCHECKED
         self.pkgs_installed = apply_installed_changes(self.pkgs_installed, installed, removed, self.i18n,
                                                       self._excluded_updates)
         if self.search_performed:
@@ -1405,6 +1472,7 @@ class ManageWindow(QWidget):
         else:
             self.pkgs_available = self.pkgs_installed
 
+        self.inspector.summary.recount(self.pkgs_installed)
         if not installing or not success:
             notify_tray()
 
@@ -1544,6 +1612,7 @@ class ManageWindow(QWidget):
                 if row.key == source.key:
                     row.update_model(source.model)
 
+            self.inspector.summary.recount(self.pkgs_installed)
             dialog.show_message(title=self.i18n['success'].capitalize(),
                                 body=self.i18n['action.{}.success'.format(res['action'])].format(bold(res['pkg'].model.name)),
                                 type_=MessageType.INFO)

@@ -173,3 +173,22 @@ QWidget#navigator QMenu::item, QMenu#view_mode_menu::item { padding: 5px 25px 5p
 QWidget#navigator QMenu::item:selected, QMenu#view_mode_menu::item:selected { background: $selected; color: $text; }
 QWidget#navigator QMenu::item:disabled, QMenu#view_mode_menu::item:disabled { color: $disabled; }
 QWidget#navigator QMenu::right-arrow { image: url("$icons/chevron-right.svg"); width: 11px; height: 11px; }
+
+QScrollArea#inspector { background: $surface; border: 0; border-left: 1px solid $line; }
+QWidget#inspector_body { background: $surface; }
+QWidget#inspector_body QLabel {
+    color: $text; background: transparent; padding: 0; margin: 0; border: none; font-size: 13px;
+}
+QWidget#inspector_body QLabel[detail="title"] { font-size: 18px; font-weight: 700; }
+QWidget#inspector_body QLabel[detail="caption"] { color: $muted; font-size: 12px; }
+QWidget#inspector_body QLabel[detail="column"] { color: $muted; font-size: 11px; }
+QWidget#inspector_body QLabel[detail="current"] { color: $current; font-weight: 600; }
+QWidget#inspector_body QLabel[detail="outdated"] { color: $outdated; font-weight: 600; }
+QWidget#inspector_body QLabel[detail="uncertain"] { color: $uncertain; font-weight: 600; }
+QWidget#workspace QWidget#inspector_body QPushButton { padding: 0 3px; font-size: 13px; }
+QWidget#workspace QWidget#inspector_body QPushButton[counter="total"]:enabled {
+    font-size: 16px; font-weight: 700; background: $selected; color: $text;
+}
+QWidget#workspace QWidget#inspector_body QPushButton[counter]:hover:enabled {
+    border-color: $accent; background: $hover;
+}
