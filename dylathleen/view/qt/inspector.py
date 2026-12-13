@@ -5,8 +5,8 @@ from pathlib import Path
 
 from PyQt5.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextLayout, QTextOption
-from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QStyle, \
-    QStyleOptionButton, QStylePainter, QToolButton, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, \
+    QToolButton, QVBoxLayout, QWidget
 
 from dylathleen.api.abstract.controller import InventoryState
 from dylathleen.commons.html import description_text
@@ -82,6 +82,25 @@ class InventorySummary:
         return f'{total} ?' if total else '—'
 
 
+def _wrapped_lines(value, font, width, anywhere=False):
+    text = QTextLayout(value.replace('\n', '\u2028'), font)
+    options = QTextOption()
+    options.setWrapMode(QTextOption.WrapAnywhere if anywhere
+                        else QTextOption.WrapAtWordBoundaryOrAnywhere)
+    text.setTextOption(options)
+    height = 0
+    text.beginLayout()
+    while True:
+        line = text.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(max(1, width))
+        line.setPosition(QPointF(0, height))
+        height += line.height()
+    text.endLayout()
+    return text, int(height + 1)
+
+
 class WrappedLabel(QLabel):
     """Measure and paint using the same fallback for long words, hashes and paths."""
 
@@ -96,22 +115,7 @@ class WrappedLabel(QLabel):
         return QSize(0, self.fontMetrics().height())
 
     def _lines(self, width):
-        text = QTextLayout(self.text().replace('\n', '\u2028'), self.font())
-        options = QTextOption()
-        options.setWrapMode(QTextOption.WrapAnywhere if self.objectName() == 'inspector_version'
-                            else QTextOption.WrapAtWordBoundaryOrAnywhere)
-        text.setTextOption(options)
-        height = 0
-        text.beginLayout()
-        while True:
-            line = text.createLine()
-            if not line.isValid():
-                break
-            line.setLineWidth(max(1, width))
-            line.setPosition(QPointF(0, height))
-            height += line.height()
-        text.endLayout()
-        return text, int(height + 1)
+        return _wrapped_lines(self.text(), self.font(), width, self.objectName() == 'inspector_version')
 
     def heightForWidth(self, width):
         return self._lines(width)[1]
@@ -132,23 +136,24 @@ class ActionButton(QPushButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setAccessibleName(label)
-        self._tooltip = tooltip or ''
-        self.setToolTip(self._tooltip)
+        self.setToolTip(tooltip)
         if icon is not None:
             self.setIcon(icon)
-        self.limit = None  # the width a full row leaves for the label
 
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        return QSize(min(hint.width(), self.limit), hint.height()) if self.limit else hint
-
-    def label(self):
-        """The label shortened to the room left beside the glyph."""
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        contents = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
-        room = contents.width() - (self.iconSize().width() + 4 if not option.icon.isNull() else 0)
-        return self.fontMetrics().elidedText(self.text(), Qt.ElideRight, max(0, room))
+    def wrap_label(self, width):
+        """Use native multiline button painting and keep the original accessible name."""
+        label = self.text()
+        chrome = self.sizeHint().width() - self.fontMetrics().horizontalAdvance(label)
+        lines, _ = _wrapped_lines(label, self.font(), width - chrome)
+        # QTextLine offsets count UTF-16 code units, including surrogate pairs.
+        encoded = label.encode('utf-16-le')
+        parts = []
+        for index in range(lines.lineCount()):
+            line = lines.lineAt(index)
+            start = 2 * line.textStart()
+            parts.append(encoded[start:start + 2 * line.textLength()].decode('utf-16-le').rstrip())
+        self.setText('\n'.join(parts))
+        self.setToolTip(label)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Enter, Qt.Key_Return):
@@ -156,17 +161,6 @@ class ActionButton(QPushButton):
             event.accept()
             return
         super().keyPressEvent(event)
-
-    def paintEvent(self, event):
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        option.text = self.label()
-        painter = QStylePainter(self)
-        painter.drawControl(QStyle.CE_PushButton, option)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.setToolTip(self.text() if self.label() != self.text() else self._tooltip)
 
 
 class LaunchIcon(QToolButton):
@@ -517,8 +511,10 @@ class PackageInspector(QScrollArea):
             button.clicked.connect(lambda checked=False, operation=item: operation.run(self.table.window, row))
             button.setParent(layout.parentWidget())
             button.ensurePolished()
-            button.limit = room
-            span = 2 if removal or button.sizeHint().width() > half else 1
+            natural_width = button.sizeHint().width()
+            span = 2 if removal or natural_width > half else 1
+            if natural_width > room:
+                button.wrap_label(room)
             if column and span == 2:
                 line, column = line + 1, 0
             grid.addWidget(button, line, column, 1, span)
