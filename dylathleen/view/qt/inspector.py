@@ -333,7 +333,7 @@ class PackageInspector(QScrollArea):
             self._resume_focus = None
         elif kind == QEvent.FocusOut and self._focus_name == watched.objectName():
             # A running operation blocks the inspector and Qt drops the focus. Return it afterwards.
-            self._resume_focus = self._focus_name if self.isDisabled() else None
+            self._resume_focus = self._focus_name if not self.isEnabled() else None
             self._focus_name = None
         return False
 
@@ -502,7 +502,7 @@ class PackageInspector(QScrollArea):
                 icon = backend_icon(row.model, item.action.icon_path, self.glyph_icon('wrench'))
             else:
                 icon = self.glyph_icon('wrench')
-            button = ActionButton('inspector_' + item.id, item.label, icon, item.tooltip, item.enabled)
+            button = self._track(ActionButton('inspector_' + item.id, item.label, icon, item.tooltip, item.enabled))
             button.setAccessibleName(f'{item.label} — {row.name}')
             button.clicked.connect(lambda checked=False, operation=item: run_inspector_action(self.table.window, row, operation))
             buttons.append((button, item))
@@ -513,8 +513,11 @@ class PackageInspector(QScrollArea):
     def _arrange(self, grid, buttons):
         """Two equal columns. A label that needs the width of the row takes a row of its own."""
         margins = self.MARGINS
-        width = self.viewport().width() or self.WIDTH
-        room = width - margins[0] - margins[2] - self.verticalScrollBar().sizeHint().width()
+        bar = self.verticalScrollBar()
+        reserved = bar.sizeHint().width()
+        # The viewport may still be narrowed by the scrollbar of the card being replaced.
+        width = (self.viewport().width() + (reserved if bar.isVisible() else 0)) or self.WIDTH
+        room = width - margins[0] - margins[2] - reserved
         half = (room - grid.horizontalSpacing()) // 2
         body = grid.parentWidget()
         for button, _ in buttons:
