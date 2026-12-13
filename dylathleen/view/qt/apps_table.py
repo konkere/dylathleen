@@ -9,10 +9,10 @@ from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, 
     QHeaderView, QMessageBox, QLabel, QHBoxLayout, QSizePolicy
 
 from dylathleen.api.abstract.cache import MemoryCache
-from dylathleen.api.abstract.model import PackageStatus, CustomSoftwareAction
+from dylathleen.api.abstract.model import PackageStatus
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustomToolbar
-from dylathleen.view.qt.package_actions import request_custom_action, request_downgrade, request_install, request_uninstall
+from dylathleen.view.qt.package_actions import detail_actions, installation_action, menu_actions
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
 from dylathleen.view.qt.package_type_list import package_type_icon
@@ -146,11 +146,7 @@ class PackagesTable(QTableView):
             self._active_key = new_key
 
     def has_any_settings(self, pkg: PackageView):
-        return pkg.model.has_history() or \
-            pkg.model.can_be_updated() or \
-            pkg.model.can_be_downgraded() or \
-            pkg.model.supports_ignored_updates() or \
-            bool(pkg.model.get_custom_actions())
+        return any(menu_actions(pkg, self.i18n))
 
     def contextMenuEvent(self, event):
         keyboard = event.reason() == QContextMenuEvent.Keyboard
@@ -190,60 +186,18 @@ class PackagesTable(QTableView):
         menu_row.setObjectName('app_actions')
         menu_row.setCursor(QCursor(Qt.PointingHandCursor))
 
-        if pkg.model.installed:
-
-            if pkg.model.can_be_updated() and not pkg.model.is_update_ignored():
-                menu_row.addAction(QCustomMenuAction(parent=menu_row,
-                                                     label=self.i18n['manage_window.apps_table.row.actions.upgrade'],
-                                                     action=lambda: self.window.upgrade_package(pkg)))
-
-            if pkg.model.has_history():
-                def show_history():
-                    self.window.begin_show_history(pkg)
-
-                menu_row.addAction(QCustomMenuAction(parent=menu_row,
-                                                     label=self.i18n["manage_window.apps_table.row.actions.history"],
-                                                     action=show_history,
-                                                     button_name='app_history'))
-
-            if pkg.model.can_be_downgraded():
-                menu_row.addAction(QCustomMenuAction(parent=menu_row,
-                                                     label=self.i18n["manage_window.apps_table.row.actions.downgrade"],
-                                                     action=lambda: request_downgrade(self.window, pkg),
-                                                     button_name='app_downgrade'))
-
-            if pkg.model.supports_ignored_updates():
-                if pkg.model.is_update_ignored():
-                    action_label = self.i18n["manage_window.apps_table.row.actions.ignore_updates_reverse"]
-                    button_name = 'revert_ignore_updates'
-                else:
-                    action_label = self.i18n["manage_window.apps_table.row.actions.ignore_updates"]
-                    button_name = 'ignore_updates'
-
-                def ignore_updates():
-                    self.window.begin_ignore_updates(pkg)
-
-                menu_row.addAction(QCustomMenuAction(parent=menu_row,
-                                                     label=action_label,
-                                                     button_name=button_name,
-                                                     action=ignore_updates))
-
-        custom_actions = pkg.model.get_custom_actions()
-        if custom_actions:
-            menu_row.addActions((self._map_custom_action(pkg, a, menu_row) for a in custom_actions))
+        names = {'history': 'app_history', 'downgrade': 'app_downgrade',
+                 'ignore_updates': 'ignore_updates', 'revert_ignore_updates': 'revert_ignore_updates'}
+        for item in menu_actions(pkg, self.i18n):
+            menu_row.addAction(QCustomMenuAction(parent=menu_row, label=item.label, tooltip=item.tooltip,
+                                                 icon=QIcon(item.icon_path) if item.icon_path else None,
+                                                 button_name=names.get(item.id),
+                                                 action=lambda op=item: op.run(self.window, pkg)))
 
         for action in menu_row.actions():
             action.triggered.connect(action.button.click)
         menu_row.adjustSize()
         menu_row.exec_(position if position is not None else QCursor.pos())
-
-    def _map_custom_action(self, pkg: PackageView, action: CustomSoftwareAction, parent: QWidget) -> QCustomMenuAction:
-        tip = self.i18n[action.i18n_description_key] if action.i18n_description_key else None
-        return QCustomMenuAction(parent=parent,
-                                 label=self.i18n[action.i18n_label_key],
-                                 icon=QIcon(action.icon_path) if action.icon_path else None,
-                                 tooltip=tip,
-                                 action=lambda: request_custom_action(self.window, pkg, action))
 
     def update_package(self, pkg: PackageView):
         row = self._table_model.row_for(pkg)
@@ -267,12 +221,6 @@ class PackagesTable(QTableView):
     def _editor_contains(self, row, column, widget):
         editor = self.indexWidget(self._table_model.index(row, column))
         return editor is not None and widget is not None and editor.isAncestorOf(widget)
-
-    def _uninstall(self, pkg: PackageView):
-        request_uninstall(self.window, pkg)
-
-    def _install_app(self, pkgv: PackageView):
-        request_install(self.window, pkgv)
 
     def _update_pkg_icon(self, url: str, content: Optional[bytes], target):
         pkg, model = target
@@ -423,33 +371,10 @@ class PackagesTable(QTableView):
         toolbar = QCustomToolbar()
         toolbar.add_space()
 
-        if pkg.model.installed:
-            if pkg.model.can_be_uninstalled():
-                def uninstall():
-                    self._uninstall(pkg)
-
-                item = self._gen_row_button(text=self.i18n['uninstall'].capitalize(),
-                                            name='bt_uninstall',
-                                            callback=uninstall,
-                                            tip=self.i18n['manage_window.bt_uninstall.tip'])
-            else:
-                item = None
-
-        elif pkg.model.can_be_installed():
-            def install():
-                self._install_app(pkg)
-
-            item = self._gen_row_button(text=self.i18n['install'].capitalize(),
-                                        name='bt_install',
-                                        callback=install,
-                                        tip=self.i18n['manage_window.bt_install.tip'])
-        else:
-            action = pkg.model.alternative_install_action()
-            item = self._gen_row_button(text=self.i18n[action.i18n_label_key], name='bt_install_source',
-                                        callback=lambda: self.window.begin_execute_custom_action(pkg, action),
-                                        tip=self.i18n[action.i18n_description_key]) if action else None
-
-        toolbar.add_widget(item)
+        action = installation_action(pkg, self.i18n)
+        if action:
+            toolbar.add_widget(self._gen_row_button(text=action.label, name='bt_' + action.id,
+                                                    callback=lambda: action.run(self.window, pkg), tip=action.tooltip))
         toolbar.add_space()
         return toolbar
 
@@ -677,8 +602,6 @@ class PackagesTable(QTableView):
         toolbar.setObjectName('app_actions')
         toolbar.add_space()
 
-        settings = self.has_any_settings(pkg)
-
         if pkg.model.installed:
             def handle_custom_actions():
                 self.show_pkg_actions(pkg)
@@ -687,34 +610,19 @@ class PackagesTable(QTableView):
             bt.setObjectName('app_actions')
             bt.setAccessibleName(self.i18n['action.settings.tooltip'])
             bt.setFocusPolicy(Qt.StrongFocus)
-            bt.setEnabled(bool(settings))
+            bt.setEnabled(self.has_any_settings(pkg))
             toolbar.layout().addWidget(bt)
 
-        if not pkg.model.installed:
-            def show_screenshots():
-                self.window.begin_show_screenshots(pkg)
-
-            bt = IconButton(i18n=self.i18n, action=show_screenshots,
-                            tooltip=self.i18n['action.screenshots.tooltip'])
-            bt.setObjectName('app_screenshots')
-            bt.setAccessibleName(self.i18n['action.screenshots.tooltip'])
+        for item, available in reversed(list(detail_actions(pkg, self.i18n))):
+            bt = IconButton(i18n=self.i18n, tooltip=item.tooltip,
+                            action=lambda checked=False, op=item: op.run(self.window, pkg))
+            bt.setObjectName('app_' + item.id)
+            bt.setAccessibleName(item.tooltip)
             bt.setFocusPolicy(Qt.StrongFocus)
-
-            if not pkg.model.has_screenshots():
-                bt.setEnabled(False)
+            bt.setEnabled(available)
+            if not available and item.id == 'screenshots':
                 bt.setProperty('_enabled', 'false')
-
             toolbar.layout().addWidget(bt)
-
-        def show_info():
-            self.window.begin_show_info(pkg)
-
-        bt = IconButton(i18n=self.i18n, action=show_info, tooltip=self.i18n['action.info.tooltip'])
-        bt.setObjectName('app_info')
-        bt.setAccessibleName(self.i18n['action.info.tooltip'])
-        bt.setFocusPolicy(Qt.StrongFocus)
-        bt.setEnabled(bool(pkg.model.has_info()))
-        toolbar.layout().addWidget(bt)
 
         return toolbar
 

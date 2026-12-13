@@ -192,7 +192,8 @@ QWidget#workspace QWidget#inspector_body QPushButton[counter="total"]:enabled {
 QWidget#workspace QWidget#inspector_body QPushButton[counter]:hover:enabled {
     border-color: $accent; background: $hover;
 }
-QWidget#workspace QWidget#inspector_body QPushButton[action="true"] {
+QWidget#workspace QScrollArea#inspector QPushButton[action="true"] {
+    font-size: 13px;
     text-align: left; padding: 0 9px; min-height: 30px; qproperty-iconSize: 16px 16px;
 }
 QWidget#workspace QWidget#inspector_body QPushButton#inspector_uninstall { color: $red; }

@@ -16,7 +16,7 @@ from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.core.profile import get_profile
-from dylathleen.view.qt.package_actions import inspector_actions, run_inspector_action
+from dylathleen.view.qt.package_actions import inspector_actions
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES, summarize_packages
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
 from dylathleen.view.qt.view_model import PackageViewStatus
@@ -125,15 +125,15 @@ class WrappedLabel(QLabel):
 class ActionButton(QPushButton):
     """A grid cell with a glyph and a label. The label yields before the panel would scroll sideways."""
 
-    def __init__(self, name, label, icon=None, tooltip=None, enabled=True):
+    def __init__(self, name, label, icon=None, tooltip=None):
         super().__init__(label)
         self.setObjectName(name)
         self.setProperty('action', 'true')
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setAccessibleName(label)
-        self.setToolTip(tooltip)
-        self.setEnabled(enabled)
+        self._tooltip = tooltip or ''
+        self.setToolTip(self._tooltip)
         if icon is not None:
             self.setIcon(icon)
         self.limit = None  # the width a full row leaves for the label
@@ -160,18 +160,13 @@ class ActionButton(QPushButton):
     def paintEvent(self, event):
         option = QStyleOptionButton()
         self.initStyleOption(option)
-        label = self.label()
-        shortened = label != self.text()
-        if self.toolTip() != (self.text() if shortened else self._tooltip or ''):
-            self.setToolTip(self.text() if shortened else self._tooltip)
-        if shortened:
-            option.text = label
+        option.text = self.label()
         painter = QStylePainter(self)
         painter.drawControl(QStyle.CE_PushButton, option)
 
-    def setToolTip(self, tooltip):
-        self._tooltip = tooltip
-        super().setToolTip(tooltip)
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setToolTip(self.text() if self.label() != self.text() else self._tooltip)
 
 
 class LaunchIcon(QToolButton):
@@ -201,7 +196,7 @@ class LaunchIcon(QToolButton):
             painter.setPen(QPen(QColor(colors['accent' if self.hasFocus() else 'line']), 1))
             painter.setBrush(QColor(colors['hover']) if enabled else Qt.NoBrush)
             painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 8, 8)
-        painter.drawPixmap(0, 0, self.pixmap)
+        self.style().drawItemPixmap(painter, self.rect(), Qt.AlignCenter, self.pixmap)
         side = self.BADGE
         # A gap in the panel color keeps the badge readable over any icon.
         x, y = self.width() - side - 1, self.height() - side - 1
@@ -254,16 +249,20 @@ class PackageInspector(QScrollArea):
         self.state = self.INFORMATIVE
         self._active_key = None
         self._focusable = []
-        self._arrangement = None
-        self._focus_name = None
+        self._switch = ActionButton('inspector_actions', '')
+        self._switch.setParent(self)
+        self._switch.hide()
+        self._switch.clicked.connect(self._toggle)
         self._resume_focus = None
         self._glyphs = {}
         self.hide()
 
     def render(self, force=False):
-        if self.isHidden():
-            return
         row = self.table.active_package()
+        if self.isHidden():
+            if row is None or row.key != self._active_key:
+                self.state = self.INFORMATIVE
+            return
         if not force and self.widget() and row is self.active:
             return
         # Another package, or none, brings back the informative view. The same package keeps its state
@@ -279,13 +278,13 @@ class PackageInspector(QScrollArea):
         if old:
             old.hide()
             old.deleteLater()
-        body = QWidget()
+        body = QWidget(self.viewport())
         body.setObjectName('inspector_body')
         layout = QVBoxLayout(body)
         layout.setContentsMargins(*self.MARGINS)
         layout.setSpacing(7)
         self._focusable = []
-        self._arrangement = None
+        self._update_switch(row is not None)
         if row is None:
             self._overview(layout)
         else:
@@ -293,12 +292,12 @@ class PackageInspector(QScrollArea):
         layout.addStretch(1)
         self.setWidget(body)
         body.show()
-        if self._arrangement is not None:
-            self._arrange(*self._arrangement)
+        if row is not None:
+            self._track(self._switch)
         self.verticalScrollBar().setValue(scroll)
         self._link_focus()
         if focus is not None:
-            self._refocus(focus, None if changed else self._state_button())
+            self._refocus(focus, None if changed else self._switch)
 
     def show_state(self, state):
         if state == self.state:
@@ -327,15 +326,11 @@ class PackageInspector(QScrollArea):
         return widget
 
     def eventFilter(self, watched, event):
-        kind = event.type()
-        if kind == QEvent.FocusIn:
-            self._focus_name = watched.objectName()
+        if event.type() == QEvent.FocusOut and not self.isEnabled():
+            self._resume_focus = watched.objectName()
+        elif event.type() == QEvent.FocusIn:
             self._resume_focus = None
-        elif kind == QEvent.FocusOut and self._focus_name == watched.objectName():
-            # A running operation blocks the inspector and Qt drops the focus. Return it afterwards.
-            self._resume_focus = self._focus_name if not self.isEnabled() else None
-            self._focus_name = None
-        return False
+        return super().eventFilter(watched, event)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -345,26 +340,21 @@ class PackageInspector(QScrollArea):
     def _resume(self):
         name, self._resume_focus = self._resume_focus, None
         if name is not None and self.isEnabled() and self.window().focusWidget() is None:
-            self._refocus(name, self._state_button())
+            self._refocus(name, self._switch if self.active else None)
 
     def _focused_name(self):
         body = self.widget()
         focused = self.window().focusWidget() if body is not None else None
-        if focused is not None and body.isAncestorOf(focused):
+        if focused in self._focusable:
             return focused.objectName()
         return None
-
-    def _state_button(self):
-        body = self.widget()
-        if body is not None and self.active is not None:
-            return body.findChild(QWidget, 'inspector_back' if self.state == self.WORKING else 'inspector_actions')
 
     def _refocus(self, name, fallback):
         """Keep the keyboard on the same control of a redrawn card, or on its state button."""
         body = self.widget()
         if body is None:
             return
-        widget = body.findChild(QWidget, name) if name else None
+        widget = next((control for control in self._focusable if control.objectName() == name), None)
         if widget is None or not (widget.isEnabled() and widget.focusPolicy() & Qt.TabFocus):
             widget = fallback
         if widget is not None:
@@ -479,66 +469,61 @@ class PackageInspector(QScrollArea):
                     item.setToolTip(tooltip)
                 layout.addWidget(item)
 
-    def _state_switch(self, layout):
-        """Actions opens the working view; Back is its place in the working view."""
-        working = self.state == self.WORKING
-        button = self._track(ActionButton('inspector_back' if working else 'inspector_actions',
-                                          self.i18n['inspector.back' if working else 'inspector.actions'],
-                                          self.glyph_icon('arrow-left' if working else 'list')))
-        button.clicked.connect(lambda: self.show_state(self.INFORMATIVE if working else self.WORKING))
-        layout.addWidget(button)
-        return button
+    def _toggle(self):
+        self.show_state(self.INFORMATIVE if self.state == self.WORKING else self.WORKING)
+
+    def _update_switch(self, visible):
+        # Keep the same focusable button below the viewport, even for long, scrolled descriptions.
+        button = self._switch
+        if visible:
+            working = self.state == self.WORKING
+            button.setObjectName('inspector_back' if working else 'inspector_actions')
+            button.setText(self.i18n['inspector.back' if working else 'inspector.actions'])
+            button.setAccessibleName(button.text())
+            button.setIcon(self.glyph_icon('arrow-left' if working else 'list'))
+            button.ensurePolished()
+        button.setVisible(visible)
+        self.setViewportMargins(0, 0, 0, button.sizeHint().height() + 7 + self.MARGINS[3] if visible else 0)
+        self._position_switch()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_switch()
+
+    def _position_switch(self):
+        if not self._switch.isHidden():
+            area = self.contentsRect()
+            height = self._switch.sizeHint().height()
+            self._switch.setGeometry(area.x() + self.MARGINS[0], area.bottom() + 1 - self.MARGINS[3] - height,
+                                     area.width() - self.MARGINS[0] - self.MARGINS[2], height)
 
     def _operations(self, layout, row):
         """Every applicable operation of the package, under the applicability rules of the table."""
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(8)
-        buttons = []
-        for item in inspector_actions(row, self.i18n):
-            if item.action is None:
-                icon = self.glyph_icon(item.glyph, 'red' if item.group == 'remove' else 'muted')
-            elif item.action.icon_path:
-                icon = backend_icon(row.model, item.action.icon_path, self.glyph_icon('wrench'))
-            else:
-                icon = self.glyph_icon('wrench')
-            button = self._track(ActionButton('inspector_' + item.id, item.label, icon, item.tooltip, item.enabled))
-            button.setAccessibleName(f'{item.label} — {row.name}')
-            button.clicked.connect(lambda checked=False, operation=item: run_inspector_action(self.table.window, row, operation))
-            buttons.append((button, item))
         layout.addLayout(grid)
-        layout.addSpacing(5)
-        self._arrangement = grid, buttons
-
-    def _arrange(self, grid, buttons):
-        """Two equal columns. A label that needs the width of the row takes a row of its own."""
-        margins = self.MARGINS
-        bar = self.verticalScrollBar()
-        reserved = bar.sizeHint().width()
-        # The viewport may still be narrowed by the scrollbar of the card being replaced.
-        width = (self.viewport().width() + (reserved if bar.isVisible() else 0)) or self.WIDTH
-        room = width - margins[0] - margins[2] - reserved
+        # Reserve one scrollbar irrespective of the previous card's scroll position.
+        room = self.contentsRect().width() - self.MARGINS[0] - self.MARGINS[2] - self.verticalScrollBar().sizeHint().width()
         half = (room - grid.horizontalSpacing()) // 2
-        body = grid.parentWidget()
-        for button, _ in buttons:
-            # Measure with the font and the style of the panel, not of a parentless widget.
-            button.setParent(body)
-            button.ensurePolished()
-        narrow = [button for button, item in buttons if not item.wide and button.sizeHint().width() <= half]
-        widest = max((button.sizeHint().width() for button in narrow), default=0)
         line, column = 0, 0
-        for button, item in buttons:
-            if button in narrow:
-                button.setMinimumWidth(widest)
-                span = 1
-            else:
-                button.limit = room
-                span = 2
-                if column:
-                    line, column = line + 1, 0
+        for item in inspector_actions(row, self.i18n):
+            removal = item.id == 'uninstall'
+            icon = self.glyph_icon(item.glyph, 'red' if removal else 'muted')
+            if item.icon_path:
+                icon = backend_icon(row.model, item.icon_path, icon)
+            button = self._track(ActionButton('inspector_' + item.id, item.label, icon, item.tooltip))
+            button.setAccessibleName(f'{item.label} — {row.name}')
+            button.clicked.connect(lambda checked=False, operation=item: operation.run(self.table.window, row))
+            button.setParent(layout.parentWidget())
+            button.ensurePolished()
+            button.limit = room
+            span = 2 if removal or button.sizeHint().width() > half else 1
+            if column and span == 2:
+                line, column = line + 1, 0
             grid.addWidget(button, line, column, 1, span)
             column += span
-            if column > 1:
+            if column == 2:
                 line, column = line + 1, 0
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
@@ -569,7 +554,6 @@ class PackageInspector(QScrollArea):
             self._operations(layout, row)
         else:
             self._details(layout, row)
-        self._state_switch(layout)
 
     def _details(self, layout, row):
         model = row.model
@@ -621,7 +605,6 @@ class PackageInspector(QScrollArea):
                 self._field(layout, 'Commit', ' → '.join(filter(None, (model.commit, model.target_commit))))
         elif isinstance(model, SnapApplication) and model.rev:
             self._field(layout, tr['inspector.revision'], ' → '.join(str(v) for v in (model.rev, model.target_revision) if v))
-        layout.addSpacing(14)
 
     def _versions(self, layout, row):
         model = row.model

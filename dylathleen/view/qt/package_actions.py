@@ -1,6 +1,6 @@
 """Package operations shared by the table controls, the row menu and the inspector."""
-from collections.abc import Iterable
-from typing import NamedTuple, Optional
+from collections.abc import Callable, Iterable
+from typing import NamedTuple
 
 from PyQt5.QtGui import QIcon
 
@@ -10,9 +10,6 @@ from dylathleen.api.progress import package_key
 from dylathleen.commons.html import bold
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.view_model import PackageView
-
-
-MAIN, AUXILIARY, REMOVAL = 'main', 'aux', 'remove'
 
 
 def select_upgrade_targets(packages: Iterable[PackageView], explicit_package: bool = False) -> tuple[SoftwarePackage, ...]:
@@ -84,86 +81,77 @@ def request_custom_action(window, pkg: PackageView, action: CustomSoftwareAction
         window.begin_execute_custom_action(pkg, action)
 
 
-class InspectorAction(NamedTuple):
-    """One operation the working inspector offers for the active package."""
+class PackageAction(NamedTuple):
     id: str
     label: str
-    glyph: str = None  # a Lucide icon of the workspace
-    tooltip: str = None
-    enabled: bool = True
-    group: str = AUXILIARY
-    action: Optional[CustomSoftwareAction] = None  # a backend operation with its own icon
-
-    @property
-    def wide(self) -> bool:
-        return self.group == REMOVAL
+    glyph: str
+    run: Callable
+    tooltip: str | None = None
+    icon_path: str | None = None
 
 
-def _backend_operation(i18n, action: CustomSoftwareAction, group: str = AUXILIARY) -> InspectorAction:
-    return InspectorAction(action.manager_method, i18n[action.i18n_label_key], None,
-                           i18n[action.i18n_description_key] if action.i18n_description_key else None, True, group,
-                           action)
+def _backend_action(i18n, action: CustomSoftwareAction) -> PackageAction:
+    return PackageAction(action.manager_method, i18n[action.i18n_label_key], 'wrench',
+                         lambda window, pkg: request_custom_action(window, pkg, action),
+                         i18n[action.i18n_description_key] if action.i18n_description_key else None,
+                         action.icon_path)
 
 
-def inspector_actions(pkg: PackageView, i18n) -> list[InspectorAction]:
-    """Operations under the same applicability rules as the table controls and the row menu."""
+def installation_action(pkg: PackageView, i18n) -> PackageAction | None:
     model = pkg.model
-    installed = model.installed
-    main, auxiliary = [], []
-
-    if installed:
-        if model.can_be_updated() and not model.is_update_ignored():
-            main.append(InspectorAction('upgrade', i18n['manage_window.apps_table.row.actions.upgrade'],
-                                        'circle-arrow-up', group=MAIN))
+    if model.installed:
+        if model.can_be_uninstalled():
+            return PackageAction('uninstall', i18n['uninstall'].capitalize(), 'trash-2', request_uninstall,
+                                 i18n['manage_window.bt_uninstall.tip'])
     elif model.can_be_installed():
-        main.append(InspectorAction('install', i18n['install'].capitalize(), 'circle-plus',
-                                    i18n['manage_window.bt_install.tip'], group=MAIN))
+        return PackageAction('install', i18n['install'].capitalize(), 'circle-plus', request_install,
+                             i18n['manage_window.bt_install.tip'])
     elif action := model.alternative_install_action():
-        main.append(_backend_operation(i18n, action, MAIN))
+        return _backend_action(i18n, action)
 
-    main.append(InspectorAction('info', i18n['manage_window.apps_table.row.actions.info'], 'info',
-                                i18n['action.info.tooltip'], bool(model.has_info()), MAIN))
 
-    if installed:
+def menu_actions(pkg: PackageView, i18n) -> Iterable[PackageAction]:
+    """The row menu and working inspector share availability, order and callbacks."""
+    model = pkg.model
+    prefix = 'manage_window.apps_table.row.actions.'
+    if model.installed:
+        if model.can_be_updated() and not model.is_update_ignored():
+            yield PackageAction('upgrade', i18n[prefix + 'upgrade'], 'circle-arrow-up',
+                                lambda window, row: window.upgrade_package(row))
         if model.has_history():
-            auxiliary.append(InspectorAction('history', i18n['manage_window.apps_table.row.actions.history'], 'history'))
+            yield PackageAction('history', i18n[prefix + 'history'], 'history',
+                                lambda window, row: window.begin_show_history(row))
         if model.can_be_downgraded():
-            auxiliary.append(InspectorAction('downgrade', i18n['manage_window.apps_table.row.actions.downgrade'],
-                                             'circle-arrow-down'))
+            yield PackageAction('downgrade', i18n[prefix + 'downgrade'], 'circle-arrow-down', request_downgrade)
         if model.supports_ignored_updates():
             ignored = model.is_update_ignored()
-            auxiliary.append(InspectorAction('revert_ignore_updates' if ignored else 'ignore_updates',
-                                             i18n['manage_window.apps_table.row.actions.ignore_updates_reverse'
-                                                  if ignored else 'manage_window.apps_table.row.actions.ignore_updates'],
-                                             'bell' if ignored else 'bell-off'))
-    else:
-        auxiliary.append(InspectorAction('screenshots', i18n['inspector.screenshots'], 'images',
-                                         i18n['action.screenshots.tooltip'], bool(model.has_screenshots())))
-
-    auxiliary.extend(_backend_operation(i18n, action) for action in model.get_custom_actions() or ())
-    if installed and model.can_be_uninstalled():
-        auxiliary.append(InspectorAction('uninstall', i18n['uninstall'].capitalize(), 'trash-2',
-                                         i18n['manage_window.bt_uninstall.tip'], group=REMOVAL))
-    return main + auxiliary
+            yield PackageAction('revert_ignore_updates' if ignored else 'ignore_updates',
+                                i18n[prefix + ('ignore_updates_reverse' if ignored else 'ignore_updates')],
+                                'bell' if ignored else 'bell-off', lambda window, row: window.begin_ignore_updates(row))
+    for action in model.get_custom_actions() or ():
+        yield _backend_action(i18n, action)
 
 
-def run_inspector_action(window, pkg: PackageView, item: InspectorAction) -> None:
-    """Enter the operation through the same window path as the table controls and the row menu."""
-    if item.action is not None:
-        request_custom_action(window, pkg, item.action)
-    elif item.id == 'upgrade':
-        window.upgrade_package(pkg)
-    elif item.id == 'install':
-        request_install(window, pkg)
-    elif item.id == 'uninstall':
-        request_uninstall(window, pkg)
-    elif item.id == 'downgrade':
-        request_downgrade(window, pkg)
-    elif item.id == 'history':
-        window.begin_show_history(pkg)
-    elif item.id == 'info':
-        window.begin_show_info(pkg)
-    elif item.id == 'screenshots':
-        window.begin_show_screenshots(pkg)
-    elif item.id in ('ignore_updates', 'revert_ignore_updates'):
-        window.begin_ignore_updates(pkg)
+def detail_actions(pkg: PackageView, i18n) -> Iterable[tuple[PackageAction, bool]]:
+    """Table buttons stay in place when data is absent. The inspector omits inapplicable actions."""
+    yield PackageAction('info', i18n['manage_window.apps_table.row.actions.info'], 'info',
+                        lambda window, row: window.begin_show_info(row),
+                        i18n['action.info.tooltip']), bool(pkg.model.has_info())
+    if not pkg.model.installed:
+        yield PackageAction('screenshots', i18n['inspector.screenshots'], 'images',
+                            lambda window, row: window.begin_show_screenshots(row),
+                            i18n['action.screenshots.tooltip']), bool(pkg.model.has_screenshots())
+
+
+def inspector_actions(pkg: PackageView, i18n) -> list[PackageAction]:
+    operations = list(menu_actions(pkg, i18n))
+    installation = installation_action(pkg, i18n)
+    primary = []
+    if installation and not pkg.model.installed:
+        primary.append(installation)
+    elif operations and operations[0].id == 'upgrade':
+        primary.append(operations.pop(0))
+    if installation and pkg.model.installed:
+        operations.append(installation)
+    primary.extend(item for item, available in detail_actions(pkg, i18n) if available)
+    return primary + operations
