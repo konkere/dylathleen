@@ -425,6 +425,7 @@ class ManageWindow(QWidget):
         self.label_status.setObjectName('label_status')
         self.label_status.setTextFormat(Qt.PlainText)
         self.label_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._operation_result = None
         self._change_status()
         status_row.addWidget(self.label_status, 1)
 
@@ -532,7 +533,6 @@ class ManageWindow(QWidget):
         self._action_label = ''
         self._cancel_label_key = None
         self._stop_requested = None
-        self._operation_result = None
         operation_layout.addWidget(self.operation_progress)
         operation_layout.addWidget(self.textarea_details, 1)
         operation_layout.addLayout(status_row)
@@ -675,7 +675,8 @@ class ManageWindow(QWidget):
         button.show()
 
     def _change_status(self, status: str = None):
-        ready = not status
+        result = getattr(self, '_operation_result', None)
+        ready = not status and (not result or result[1])
         if self.label_status.property('ready') != ready:
             self.label_status.setProperty('ready', ready)
             self.label_status.style().unpolish(self.label_status)
@@ -684,7 +685,7 @@ class ManageWindow(QWidget):
             self.label_status.setText(status + '...')
             self.label_status.setCursor(QCursor(Qt.WaitCursor))
         else:
-            self.label_status.setText('● ' + self.i18n['manage_window.status.ready'])
+            self.label_status.setText(result[0] if result else '● ' + self.i18n['manage_window.status.ready'])
             self.label_status.unsetCursor()
 
     def _set_table_enabled(self, enabled: bool):
@@ -967,15 +968,20 @@ class ManageWindow(QWidget):
             self.textarea_details.clear()
 
         self.comp_manager.set_component_visible(CHECK_DETAILS, enable)
-        self.check_details.setChecked(False)
-        self._handle_console(False)
+        if not enable:
+            self.check_details.setChecked(False)
+        self._handle_console(self.check_details.isChecked())
 
     def begin_refresh_packages(self, pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
                                after_transaction: bool = False):
         self.table_apps.stop_file_downloader()
         self.search_bar.clear()
 
-        self._handle_console_option(False)
+        if self._post_transaction_failed is None:
+            self._operation_result = None
+            self._handle_console_option(False)
+        elif not self.check_details.isChecked():
+            self.comp_manager.set_component_visible(CHECK_DETAILS, False)
         self._begin_action(self.i18n['manage_window.status.refreshing'], action_id=ACTION_REFRESH)
         self.comp_manager.disable_visible()
 
@@ -1034,7 +1040,7 @@ class ManageWindow(QWidget):
         self.thread_uninstall.start()
 
     def _finish_uninstall(self, res: dict):
-        self._finish_action(action_id=ACTION_UNINSTALL)
+        self._finish_action(action_id=ACTION_UNINSTALL, result=res)
         pkg = res['pkg']
         self._write_operation_logs('uninstall', pkg)
         if res['success'] and self._can_notify_user():
@@ -1324,9 +1330,8 @@ class ManageWindow(QWidget):
         self._enable_cancel_action(self.thread_update)
 
     def _finish_upgrade_selected(self, res: dict):
-        self._finish_action(ACTION_UPGRADE)
+        self._finish_action(ACTION_UPGRADE, result=res)
 
-        self._append_queue_summary(res.get('queue'))
         if res.get('id'):
             self._write_operation_logs('upgrade', custom_log_file=f"{self.thread_update.UPGRADE_LOGS_DIR}/{res['id']}.log")
             sum_log_file = self.thread_update.SUMMARY_FILE.format(res['id'])
@@ -1360,7 +1365,32 @@ class ManageWindow(QWidget):
     def _update_action_output(self, output: str):
         self.textarea_details.appendPlainText(output)
 
-    def _append_queue_summary(self, queue):
+    def _record_result(self, result):
+        queue = result.get('queue')
+        unknown = result.get('unknown') or result.get('error') == 'operation.outcome_unknown'
+        if self._stop_requested == 'operation.stop_observing' and result.get('cancelled'):
+            outcome = 'observation_stopped'
+        elif queue and queue.succeeded and queue.succeeded < queue.total:
+            outcome = 'partial'
+        elif unknown or (queue and queue.unknown):
+            outcome = 'unknown'
+        elif (queue and queue.failed) or (not result['success'] and not result.get('cancelled')
+                                          and not (queue and queue.cancelled)):
+            outcome = 'failed'
+        elif result.get('cancelled') or (queue and queue.cancelled):
+            outcome = 'cancelled'
+        elif queue and queue.skipped:
+            outcome = 'skipped'
+        else:
+            outcome = 'success'
+        text = self.i18n['operation.result.' + outcome]
+        if queue:
+            text += f' · {queue.succeeded}/{queue.total}'
+        elif self._action_label:
+            text += ' · ' + self._action_label
+        self._operation_result = text, outcome == 'success'
+        self._update_action_output(text)
+        self.comp_manager.set_component_visible(CHECK_DETAILS, True)
         if queue is not None:
             self._update_action_output(self.operation_progress.queue_text(queue, final=True))
 
@@ -1403,7 +1433,7 @@ class ManageWindow(QWidget):
             self.bt_cancel_action.setText(self.i18n['operation.stop_requested'])
             self.bt_cancel_action.setEnabled(False)
 
-    def _finish_action(self, action_id: int = None):
+    def _finish_action(self, action_id: int = None, result=None):
         self._progress_run = None
         self._bulk_progress = False
         self.operation_progress.hide()
@@ -1414,6 +1444,8 @@ class ManageWindow(QWidget):
             self.comp_manager.restore_state(action_id)
 
         self.comp_manager.set_component_visible(SEARCH_BAR, True)
+        if result is not None:
+            self._record_result(result)
         self._change_status()
         self._change_label_substatus('')
         self._set_table_enabled(True)
@@ -1437,7 +1469,7 @@ class ManageWindow(QWidget):
         self.thread_downgrade.start()
 
     def _finish_downgrade(self, res: dict):
-        self._finish_action(ACTION_DOWNGRADE)
+        self._finish_action(ACTION_DOWNGRADE, result=res)
         self._write_operation_logs('downgrade', res['app'])
 
         if res['success']:
@@ -1445,6 +1477,7 @@ class ManageWindow(QWidget):
             if self._can_notify_user():
                 util.notify_user('{} {}'.format(res['app'], self.i18n['downgraded']))
 
+            self._post_transaction_failed = False
             self.begin_refresh_packages(pkg_types={res['app'].model.__class__} if len(self.pkgs) > 1 else None)
             self._show_console_checkbox_if_output()
             self.update_custom_actions()
@@ -1528,7 +1561,8 @@ class ManageWindow(QWidget):
             self._begin_loading_installed()
         elif word:
             self.table_apps.stop_file_downloader()
-            self._handle_console(False)
+            self._handle_console_option(False)
+            self._operation_result = None
             self.filter_updates = False
             self.filter_installed = False
             label = f"{self.i18n['manage_window.status.searching']} {word if word else ''}"
@@ -1657,7 +1691,7 @@ class ManageWindow(QWidget):
         self.begin_apply_filters(keep_page=True)
 
     def _finish_install(self, res: dict):
-        self._finish_action(action_id=ACTION_INSTALL)
+        self._finish_action(action_id=ACTION_INSTALL, result=res)
         pkg = res['pkg']
         self._write_operation_logs('install', pkg)
         if res['success'] and self._can_notify_user():
@@ -1707,8 +1741,7 @@ class ManageWindow(QWidget):
             self._enable_cancel_action(self.thread_custom_action, label)
 
     def _finish_execute_custom_action(self, res: dict):
-        self._finish_action(ACTION_CUSTOM_ACTION)
-        self._append_queue_summary(res.get('queue'))
+        self._finish_action(ACTION_CUSTOM_ACTION, result=res)
 
         queue = res.get('queue')
         attempted = queue and (queue.succeeded or queue.failed or queue.cancelled or queue.unknown)

@@ -216,3 +216,55 @@ class OperationAreaTest(PackageWindowTest):
         self.assertGreaterEqual(table.viewport().height(), table.rowHeight(0))
         self.assertTrue(w.table_container.rect().contains(table.geometry()))
         w._finish_action()
+
+    def test_open_log_survives_refresh_and_starts_clean_on_next_operation(self):
+        w = self.window
+        self.refresh_installed([FlatpakApplication(id='org.app', name='App', installed=True, update=True)])
+        with patch.object(w.thread_update, 'start'), patch.object(w.thread_refresh, 'start'), \
+                patch('dylathleen.view.qt.window.notify_tray'):
+            w.upgrade_selected()
+            w.check_details.click()
+            w._update_action_output('first run')
+            w._finish_upgrade_selected(dict(types={FlatpakApplication}, success=True, updated=1,
+                                            queue=QueueProgress(1, succeeded=1)))
+            self.assertTrue(w.textarea_details.isVisible())
+            w._finish_refresh_packages(dict(installed=[], types=None))
+            self.assertIn('Completed', w.label_status.text())
+            self.assertTrue(w.operation_progress.isHidden())
+            self.assertTrue(w.check_details.isChecked())
+            self.assertIn('first run', w.textarea_details.toPlainText())
+            w.upgrade_selected()
+            self.assertEqual('', w.textarea_details.toPlainText())
+            self.assertTrue(w.textarea_details.isVisible())
+            w._finish_upgrade_selected(dict(types=set(), success=False, queue=QueueProgress(3, succeeded=1, failed=2)))
+            self.assertIn('Partially completed', w.label_status.text())
+            self.assertIn('Failed 2', w.textarea_details.toPlainText())
+            self.assertTrue(w.check_details.isVisible())
+
+    def test_stop_control_tracks_phases_until_the_request_is_sent(self):
+        from dylathleen.api.progress import ProgressEvent, StopMode
+        w = self.window
+        w._begin_action('Update', worker=w.thread_update)
+        w._enable_cancel_action(w.thread_update)
+        button = w.bt_cancel_action
+
+        def emit(phase, mode=None):
+            w._update_process_progress(ProgressEvent(w._progress_run, Progress(phase, 'App', stop_mode=mode),
+                                                     QueueProgress(2), w._progress_sequence + 1))
+
+        emit(Phase.AUTHORIZING)
+        self.assertFalse(button.isEnabled())
+        self.assertTrue(button.toolTip())
+        emit(Phase.APPLYING, StopMode.AFTER_CURRENT)
+        self.assertEqual('Stop queue', button.text())
+        emit(Phase.DOWNLOADING)
+        self.assertEqual('Cancel', button.text())
+        emit(Phase.WAITING, StopMode.OBSERVATION)
+        self.assertEqual('Stop observing', button.text())
+        with patch.object(w.thread_update, 'requestInterruption') as stop:
+            button.click()
+            emit(Phase.WAITING, StopMode.OBSERVATION)
+            button.click()
+            stop.assert_called_once()
+        w._finish_action(result=dict(success=False, cancelled=True))
+        self.assertIn('Observation stopped', w.label_status.text())
