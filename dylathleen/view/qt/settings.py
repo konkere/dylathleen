@@ -3,11 +3,13 @@ import logging
 from html import escape
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QFontDatabase
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QApplication, QListWidget, QStackedWidget
+from PyQt5.QtGui import QFontDatabase, QKeySequence
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QApplication, QListWidget, QStackedWidget, \
+    QLineEdit, QListWidgetItem, QShortcut
 
 from dylathleen.api.abstract.controller import SoftwareManager
 from dylathleen.api.abstract.view import MessageType, FormComponent
+from dylathleen.commons.html import description_text
 from dylathleen.commons.update_schedule import valid_minutes
 from dylathleen.context import apply_font, set_theme
 from dylathleen.stylesheet import WORKSPACE_PALETTES
@@ -87,6 +89,12 @@ class SettingsPage(WorkspacePage):
         layout.addLayout(content, 1)
         self.sidebar = QVBoxLayout()
         content.addLayout(self.sidebar)
+        self.search = QLineEdit()
+        self.search.setObjectName('settings_search')
+        self.search.setPlaceholderText(self.i18n['prefs.search'])
+        self.search.setAccessibleName(self.i18n['prefs.search'])
+        self.search.setClearButtonEnabled(True)
+        self.sidebar.addWidget(self.search)
         self.nav = QListWidget()
         self.nav.setObjectName('preferences_nav')
         self.sidebar.addWidget(self.nav)
@@ -111,8 +119,19 @@ class SettingsPage(WorkspacePage):
                         page.group(self.i18n['core.config.tab.tray'])
                     page.add_component(core[name])
         self._backend_forms(tabs)
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.nav.itemClicked.connect(lambda item: self.stack.setCurrentIndex(self.nav.row(item)))
+        self.results = QListWidget()
+        self.results.setObjectName('settings_results')
+        self.results.setWordWrap(True)
+        self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.results.setAccessibleName(self.i18n['prefs.search'])
+        self.stack.addWidget(self.results)
+        self.search.textChanged.connect(self._search)
+        self.search.returnPressed.connect(lambda: self._jump(self.results.currentItem()))
+        self.results.itemClicked.connect(self._jump)
+        self.results.itemActivated.connect(self._jump)
+        QShortcut(QKeySequence.Find, self, self.search.setFocus, context=Qt.WidgetWithChildrenShortcut)
+        self.nav.currentRowChanged.connect(self._section)
+        self.nav.itemClicked.connect(lambda item: self._section(self.nav.row(item)))
         self.nav.setCurrentRow(0)
         self._fit_sidebar()
         self.setFocusProxy(self.nav)
@@ -131,9 +150,51 @@ class SettingsPage(WorkspacePage):
 
     def new_form(self, key, title):
         form = FormPage(title, self.i18n)
+        form.setAccessibleName(title)
         self.forms[key] = form
         self.stack.addWidget(form)
         return form
+
+    def _section(self, index):
+        self.search.clear()
+        self.stack.setCurrentIndex(index)
+
+    def _search(self, text):
+        words = text.casefold().split()
+        if not words:
+            if self.stack.currentWidget() is self.results:
+                self.stack.setCurrentWidget(self.before_search)
+            return
+        if self.stack.currentWidget() is not self.results:
+            self.before_search = self.stack.currentWidget()
+        self.results.clear()
+        self.targets = []
+        for key, page in self.forms.items():
+            path = page.accessibleName()
+            if key.startswith('backend.'):
+                path = self.i18n['prefs.backends'] + ' › ' + path
+            for label, tip, editor in page.fields:
+                description = description_text(tip) if tip else ''
+                searchable = f'{path} {label} {description}'.casefold()
+                if all(word in searchable for word in words):
+                    item = QListWidgetItem(f'{label}\n{path}', self.results)
+                    item.setToolTip(description or path)
+                    self.targets.append((key, page, editor))
+        if self.targets:
+            self.results.setCurrentRow(0)
+        else:
+            QListWidgetItem(self.i18n['prefs.not_found'], self.results).setFlags(Qt.NoItemFlags)
+        self.stack.setCurrentWidget(self.results)
+
+    def _jump(self, item):
+        if not self.search.text().strip() or not item or not self.targets:
+            return
+        key, page, editor = self.targets[self.results.row(item)]
+        self.search.clear()
+        self.nav.setCurrentRow(list(self.SECTIONS).index(key if key in self.SECTIONS else 'backends'))
+        self.stack.setCurrentWidget(page)
+        editor.setFocus()
+        page.ensureWidgetVisible(editor.parentWidget(), 0, 8)
 
     def _backend_forms(self, tabs):
         index = self.forms['backends']
@@ -168,7 +229,9 @@ class SettingsPage(WorkspacePage):
         return form
 
     def back(self):
-        if self.stack.currentIndex() >= len(self.SECTIONS):
+        if self.search.text():
+            self.search.clear()
+        elif self.stack.currentIndex() >= len(self.SECTIONS):
             self.stack.setCurrentWidget(self.forms['backends'])
             self.nav.setFocus()
         else:
@@ -177,6 +240,8 @@ class SettingsPage(WorkspacePage):
     def _fit_sidebar(self):
         self.nav.setFixedWidth(max(self.nav.fontMetrics().horizontalAdvance(self.nav.item(i).text())
                                    for i in range(self.nav.count())) + 36)
+
+        self.search.setFixedWidth(self.nav.width())
 
     def _appearance_fields(self, page):
         prefs = self.appearance
@@ -225,6 +290,7 @@ class SettingsPage(WorkspacePage):
         if self.saving:
             return
         if not self.interval.read_only and not valid_minutes(self.interval.get_int_value()):
+            self.search.clear()
             self.nav.setCurrentRow(list(self.SECTIONS).index('updates'))
             self._error([self.i18n['core.config.updates.interval.invalid']])
             return

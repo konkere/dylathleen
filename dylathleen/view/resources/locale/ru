@@ -516,3 +516,5 @@ prefs.enable=Включите нужные бэкенды. Отключение 
 actions.common=Общие действия
 actions.individual=Отдельные бэкенды
 actions.applications=К списку приложений
+prefs.search=Поиск настроек
+prefs.not_found=Настройки не найдены

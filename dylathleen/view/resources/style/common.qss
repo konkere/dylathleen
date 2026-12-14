@@ -100,3 +100,7 @@ QWidget#preference QSpinBox::down-arrow { image: url("$icons/chevron.svg"); }
 QWidget#preference QComboBox::drop-down { border: 0; width: 22px; }
 QWidget#preference QComboBox::down-arrow { image: url("$icons/chevron.svg"); }
 QPushButton[page_link="true"] { text-align: left; padding: 8px; }
+QListWidget#settings_results { background: $background; border: 0; }
+QListWidget#settings_results::item { background: $surface; padding: 8px; margin: 3px; border-radius: ${radius}px; }
+QListWidget#settings_results::item:hover { background: $hover; }
+QListWidget#settings_results::item:selected { background: $selected; color: $text; }

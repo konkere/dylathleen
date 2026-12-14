@@ -516,3 +516,5 @@ prefs.enable=Choose which backends to enable. Disabling a backend hides its appl
 actions.common=Common actions
 actions.individual=Individual backends
 actions.applications=Back to applications
+prefs.search=Find settings
+prefs.not_found=No settings found

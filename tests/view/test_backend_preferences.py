@@ -106,3 +106,30 @@ class BackendPreferencesTest(PackageWindowTest):
             self.assertIs(page, w.current_page)
         page.back()
         page.back()
+
+    def test_search_descriptions_and_open_nested_fields_without_losing_edits(self):
+        from PyQt5.QtCore import Qt
+        w = self.window
+        self.qt.setActiveWindow(w)
+        w.show_settings()
+        p = w.current_page
+        p.search.setText('APPIMAGE directory')
+        QTest.keyClick(p.search, Qt.Key_Return)
+        self.assertIs(p.stack.currentWidget(), p.forms['backend.appimage'])
+        field = p.findChild(QLineEdit, 'installation_dir')
+        self.assertTrue(field.hasFocus())
+        field.setText('/tmp/new folder')
+        p.search.setText('nothing-matches-this')
+        QTest.keyClick(p.search, Qt.Key_Return)
+        self.assertIs(p.stack.currentWidget(), p.results)
+        p.back()
+        self.assertIs(p.stack.currentWidget(), p.forms['backend.appimage'])
+        p.search.setText('SSL')
+        self.assertEqual(1, p.results.count())
+        QTest.keyClick(p.search, Qt.Key_Return)
+        self.assertIs(p.stack.currentWidget(), p.forms['download'])
+        self.assertTrue(p.findChild(Switch, 'download.check_ssl').hasFocus())
+        p.search.setText('unsupported')
+        QTest.keyClick(p.search, Qt.Key_Return)
+        self.assertIs(p.stack.currentWidget(), p.forms['backend.debget'])
+        self.assertEqual('/tmp/new folder', field.text())
