@@ -50,7 +50,7 @@ class ProcessWatcher:
 
     def show_message(self, title: str, body: str, type_: MessageType = MessageType.INFO):
         """
-        shows a message to the user. In the current GUI implementation, it shows a popup.
+        Reports a message to the user. Package operations use the operation log.
         :param title:
         :param body:
         :param type_: determines the icon that will be displayed

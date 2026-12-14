@@ -2,6 +2,7 @@ import logging
 import os.path
 import shutil
 import time
+from html import escape
 from itertools import chain
 from pathlib import Path
 from typing import List, Type, Set, Tuple, Optional
@@ -19,7 +20,7 @@ from dylathleen.api.abstract.controller import SoftwareManager, SoftwareAction, 
 from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
-from dylathleen.commons.html import bold
+from dylathleen.commons.html import bold, description_text
 from dylathleen.context import set_theme
 from dylathleen.stylesheet import read_all_themes_metadata, ThemeMetadata
 from dylathleen.view.core.config import CoreConfigManager
@@ -425,6 +426,7 @@ class ManageWindow(QWidget):
         self.label_status.setObjectName('label_status')
         self.label_status.setTextFormat(Qt.PlainText)
         self.label_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._operation_notice = None
         self._operation_result = None
         self._change_status()
         status_row.addWidget(self.label_status, 1)
@@ -742,7 +744,11 @@ class ManageWindow(QWidget):
         if not only_finished:
             action.signal_confirmation.connect(self._ask_confirmation)
             action.signal_output.connect(self._update_action_output)
-            action.signal_message.connect(self._show_message)
+            if isinstance(action, (UpgradeSelected, InstallPackage, UninstallPackage, DowngradePackage,
+                                   CustomAction, LaunchPackage, IgnorePackageUpdates)):
+                action.signal_message.connect(self._operation_message)
+            else:
+                action.signal_message.connect(self._show_message)
             action.signal_status.connect(self._change_label_status)
             action.signal_substatus.connect(self._change_label_substatus)
             action.signal_operation_progress.connect(self._update_process_progress)
@@ -754,8 +760,14 @@ class ManageWindow(QWidget):
 
     def _ask_confirmation(self, msg: dict):
         extra_widgets = [to_widget(comp=c, i18n=self.i18n) for c in msg['components']] if msg.get('components') else None
+        body = msg['body']
+        if self._operation_notice:
+            # Keep validation feedback visible when a worker reopens its form.
+            notice = escape(self._operation_notice).replace('\n', '<br>')
+            body = f'<p>{notice}</p>' + (body or '')
+            self._operation_notice = None
         diag = ConfirmationDialog(title=msg['title'],
-                                  body=msg['body'],
+                                  body=body,
                                   i18n=self.i18n,
                                   widgets=extra_widgets,
                                   confirmation_label=msg['confirmation_label'],
@@ -778,6 +790,16 @@ class ManageWindow(QWidget):
                                                   cache_password=not isinstance(action, UpgradeSelected))
 
         action.set_root_password(valid, password)
+
+    def _operation_message(self, msg):
+        text = description_text(msg['body'] or '') or msg['title']
+        self._operation_notice = text if msg['type'] != MessageType.INFO else None
+        self._log_diagnostic(text)
+
+    def _log_diagnostic(self, text):
+        # Some backends also print the same diagnostic just before show_message.
+        if self.textarea_details.document().lastBlock().text() != text:
+            self._update_action_output(text)
 
     def _show_message(self, msg: dict):
         dialog.show_message(title=msg['title'], body=msg['body'], type_=msg['type'])
@@ -1052,13 +1074,16 @@ class ManageWindow(QWidget):
 
     def begin_launch_package(self, pkg: PackageView):
         self._begin_action(action_label=self.i18n['manage_window.status.running_app'].format(pkg.model.name),
-                           action_id=ACTION_LAUNCH)
+                           action_id=ACTION_LAUNCH, worker=self.thread_launch, package=pkg)
+        self._handle_console_option(True)
         self.comp_manager.disable_visible()
         self.thread_launch.pkg = pkg
         self.thread_launch.start()
 
     def _finish_launch_package(self, success: bool):
-        self._finish_action(action_id=ACTION_LAUNCH)
+        self._finish_action(action_id=ACTION_LAUNCH, result=dict(success=success))
+        if not success:
+            self._show_console_errors()
 
     def _can_notify_user(self):
         return bool(self.config['system']['notifications']) and (self.isHidden() or self.isMinimized())
@@ -1399,6 +1424,7 @@ class ManageWindow(QWidget):
             self._update_action_output(self.operation_progress.queue_text(queue, final=True))
 
     def _begin_action(self, action_label: str, action_id: int = None, worker=None, package=None):
+        self._operation_notice = None
         self._action_label = action_label
         self._bulk_progress = False
         self._progress_run = object()
@@ -1438,6 +1464,7 @@ class ManageWindow(QWidget):
             self.bt_cancel_action.setEnabled(False)
 
     def _finish_action(self, action_id: int = None, result=None):
+        self._operation_notice = None
         self._progress_run = None
         self._bulk_progress = False
         self.operation_progress.hide()
@@ -1745,6 +1772,8 @@ class ManageWindow(QWidget):
             self._enable_cancel_action(self.thread_custom_action, label)
 
     def _finish_execute_custom_action(self, res: dict):
+        if not res['success'] and res.get('error'):
+            self._log_diagnostic(self.i18n[res['error']])
         self._finish_action(ACTION_CUSTOM_ACTION, result=res)
 
         queue = res.get('queue')
@@ -1762,11 +1791,6 @@ class ManageWindow(QWidget):
                 self._show_console_checkbox_if_output()
             else:
                 self._show_console_errors()
-
-        if not res['success'] and res['error']:
-            dialog.show_message(title=self.i18n['warning' if res['error_type'] == MessageType.WARNING else 'error'].capitalize(),
-                                body=self.i18n[res['error']],
-                                type_=res['error_type'])
 
     def _show_console_checkbox_if_output(self):
         if self.textarea_details.toPlainText():
@@ -1800,13 +1824,17 @@ class ManageWindow(QWidget):
     def begin_ignore_updates(self, pkg: PackageView):
         status_key = 'ignore_updates' if not pkg.model.is_update_ignored() else 'ignore_updates_reverse'
         self._begin_action(action_label=self.i18n['manage_window.status.{}'.format(status_key)].format(pkg.model.name),
-                           action_id=ACTION_IGNORE_UPDATES)
+                           action_id=ACTION_IGNORE_UPDATES, worker=self.thread_ignore_updates, package=pkg)
+        self._handle_console_option(True)
         self.comp_manager.disable_visible()
         self.thread_ignore_updates.pkg = pkg
         self.thread_ignore_updates.start()
 
     def finish_ignore_updates(self, res: dict):
-        self._finish_action(action_id=ACTION_IGNORE_UPDATES)
+        outcome = 'success' if res['success'] else 'fail'
+        message = self.i18n[f"action.{res['action']}.{outcome}"].format(res['pkg'].model.name)
+        self._update_action_output(message)
+        self._finish_action(action_id=ACTION_IGNORE_UPDATES, result=res)
 
         if res['success']:
             source = res['pkg']
@@ -1815,15 +1843,10 @@ class ManageWindow(QWidget):
                     row.update_model(source.model)
 
             self.inspector.summary.recount(self.pkgs_installed)
-            dialog.show_message(title=self.i18n['success'].capitalize(),
-                                body=self.i18n['action.{}.success'.format(res['action'])].format(bold(res['pkg'].model.name)),
-                                type_=MessageType.INFO)
             self.begin_apply_filters(keep_page=True)
             notify_tray()
         else:
-            dialog.show_message(title=self.i18n['fail'].capitalize(),
-                                body=self.i18n['action.{}.fail'.format(res['action'])].format(bold(res['pkg'].model.name)),
-                                type_=MessageType.ERROR)
+            self._show_console_errors()
 
     def _map_theme_action(self, theme: ThemeMetadata, menu: QMenu) -> QAction:
         def _change_theme():

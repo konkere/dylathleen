@@ -1,12 +1,13 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QEvent, QPoint, QSettings, Qt
 from PyQt5.QtGui import QMouseEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QPushButton, QStyle, QStyleOptionButton
 
+from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.progress import Phase, Progress, QueueProgress
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.flatpak.model import FlatpakApplication
@@ -241,6 +242,47 @@ class OperationAreaTest(PackageWindowTest):
             self.assertIn('Partially completed', w.label_status.text())
             self.assertIn('Failed 2', w.textarea_details.toPlainText())
             self.assertTrue(w.check_details.isVisible())
+
+    @patch('dylathleen.view.qt.window.dialog.show_message')
+    def test_backend_diagnostics_stay_in_log_and_validation_reaches_retry(self, popup):
+        w = self.window
+        worker = w.thread_custom_action
+        worker.print('Invalid <value>')
+        worker.show_message('Error', 'Invalid &lt;value&gt;', MessageType.ERROR)
+        with patch('dylathleen.view.qt.window.ConfirmationDialog') as ask:
+            ask.return_value.confirmed = False
+            self.assertFalse(worker.request_confirmation('Edit', 'Original help'))
+            self.assertIn('Invalid &lt;value&gt;', ask.call_args.kwargs['body'])
+            self.assertIn('Original help', ask.call_args.kwargs['body'])
+            worker.request_confirmation('Edit', 'Original help')
+            self.assertEqual('Original help', ask.call_args.kwargs['body'])
+        self.assertEqual(1, w.textarea_details.toPlainText().count('Invalid <value>'))
+        w._finish_execute_custom_action(dict(success=False, action=Mock(refresh=False),
+                                             error='operation.outcome_unknown'))
+        self.assertIn(w.i18n['operation.outcome_unknown'], w.textarea_details.toPlainText())
+        self.assertIn(w.i18n['operation.result.unknown'], w.label_status.text())
+        popup.assert_not_called()
+
+    @patch('dylathleen.view.qt.window.dialog.show_message')
+    def test_launch_and_ignore_results_use_operation_area(self, popup):
+        w = self.window
+        self.refresh_installed([FlatpakApplication(id='org.app', name='App', installed=True, update=True)])
+        row = w.pkgs_installed[0]
+        with patch.object(w.thread_launch, 'start'):
+            w.begin_launch_package(row)
+            w.thread_launch.show_message('Error', 'Failed to launch', MessageType.ERROR)
+            w._finish_launch_package(False)
+        self.assertIn('Failed to launch', w.textarea_details.toPlainText())
+        with patch.object(w.thread_ignore_updates, 'start'), patch.object(w, 'begin_apply_filters'), \
+                patch('dylathleen.view.qt.window.notify_tray'):
+            for success in (True, False):
+                w.begin_ignore_updates(row)
+                w.finish_ignore_updates(dict(success=success, action='ignore_updates', pkg=row))
+                self.assertNotIn('Failed to launch', w.textarea_details.toPlainText())
+                self.assertIn('App', w.textarea_details.toPlainText())
+                outcome = 'success' if success else 'failed'
+                self.assertIn(w.i18n['operation.result.' + outcome], w.label_status.text())
+        popup.assert_not_called()
 
     def test_stop_control_tracks_phases_until_the_request_is_sent(self):
         from dylathleen.api.progress import ProgressEvent, StopMode
