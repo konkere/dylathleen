@@ -19,10 +19,8 @@ def select_upgrade_targets(packages: Iterable[PackageView], explicit_package: bo
 
 
 def package_cancel_label(package: SoftwarePackage, *, uninstall: bool = False) -> str | None:
-    if package.gem_name == 'snap':
-        return 'operation.stop_observing'
-    if not uninstall and package.gem_name in ('appimage', 'flatpak'):
-        return 'cancel'
+    if package.gem_name == 'snap' or (not uninstall and package.gem_name in ('appimage', 'flatpak')):
+        return 'operation.cancel'
     return None
 
 

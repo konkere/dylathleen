@@ -36,8 +36,9 @@ class OperationCompletionTest(TestCase):
                     stopped.set()
 
         worker = Worker({})
-        window = SimpleNamespace(bt_cancel_action=QPushButton(), i18n={'cancel': 'Cancel',
+        window = SimpleNamespace(bt_cancel_action=QPushButton(), i18n={'operation.cancel': 'Cancel',
                                                                      'operation.stop_requested': 'Stop requested'})
+        window._set_stop_button = lambda key: ManageWindow._set_stop_button(window, key)
         worker.start()
         try:
             self.assertTrue(started.wait(1))

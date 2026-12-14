@@ -280,7 +280,7 @@ class SnapManager(SoftwareManager, SettingsController):
 
             if watcher.should_stop():
                 raise UpgradeCancelled()
-            watcher.report_progress(Progress(Phase.APPLYING, ', '.join(names)))
+            watcher.report_progress(Progress(Phase.APPLYING, ', '.join(names), stop_mode=StopMode.OBSERVATION))
             handler = ProcessHandler(watcher)
             try:
                 started, output = handler.handle_simple(command(), timeout=45)
@@ -336,6 +336,7 @@ class SnapManager(SoftwareManager, SettingsController):
         logged_monitors = set()
         sample = None
         prefix = 'snap.update' if verb == 'refresh' else 'snap.operation'
+        watcher.report_progress(Progress(Phase.WAITING, label, stop_mode=StopMode.OBSERVATION))
         while not watcher.should_stop():
             try:
                 change = client.change(change_id)

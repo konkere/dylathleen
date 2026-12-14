@@ -1,11 +1,13 @@
 from html import escape
+from math import isfinite
 
 from PyQt5.QtCore import QRect, QSize, Qt
 from PyQt5.QtGui import QPalette
-from PyQt5.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QStyle, \
+from PyQt5.QtWidgets import QHBoxLayout, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QStyle, \
     QStyleOptionButton, QStylePainter, QVBoxLayout, QWidget
 
-from dylathleen.api.progress import Phase, Progress
+from dylathleen.api.progress import Phase, Progress, StopMode
+from dylathleen.view.qt.package_table_delegate import ElidedLabel
 from dylathleen.commons.view_utils import get_human_size_str
 
 
@@ -126,20 +128,34 @@ class OperationProgressPanel(QWidget):
         self.overall.setMinimumWidth(28)
         self.cancel = ProgressCancelButton()
         self.cancel.hide()
-        layout.addWidget(self.current_label)
+        self.speed = self._label(right=True)
+        self.quantity = self._label()
+        self.position = self._label(right=True)
+        self.single_quantity = self._label()
+        header = QHBoxLayout()
+        header.addWidget(self.current_label, 1)
+        header.addWidget(self.speed)
+        layout.addLayout(header)
         layout.addWidget(self.current)
-        layout.addWidget(self.overall_label)
+        measures = QHBoxLayout()
+        measures.addWidget(self.quantity, 1)
+        measures.addWidget(self.position)
+        layout.addLayout(measures)
+        layout.addWidget(self.overall)
         bottom = QHBoxLayout()
-        bottom.addWidget(self.overall, 1)
+        bottom.addWidget(self.single_quantity, 1)
+        bottom.addWidget(self.overall_label, 1)
         bottom.addWidget(self.cancel)
         layout.addLayout(bottom)
         self.hide()
 
-    def _label(self):
-        label = QLabel()
+    @staticmethod
+    def _label(right=False):
+        label = ElidedLabel()
         label.setTextFormat(Qt.PlainText)
-        label.setWordWrap(True)
-        label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        label.setSizePolicy(QSizePolicy.Preferred if right else QSizePolicy.Ignored, QSizePolicy.Fixed)
+        if right:
+            label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         return label
 
     @staticmethod
@@ -163,35 +179,74 @@ class OperationProgressPanel(QWidget):
                 result += ' · ' + self.i18n[f'progress.queue.{key}'].format(count=count)
         return result
 
+    @staticmethod
+    def stop_action(progress, queue, default):
+        if progress.phase == Phase.CONFIRMING:
+            return None
+        if progress.stop_mode == StopMode.OBSERVATION:
+            return 'operation.stop_observing'
+        if progress.stop_mode == StopMode.AFTER_CURRENT or progress.phase == Phase.FINALIZING:
+            if queue and queue.pending > (queue.active_count if queue.active_count is not None else 1):
+                return 'operation.stop_queue'
+            return None
+        if progress.phase == Phase.AUTHORIZING:
+            return None
+        return default
+
+    @staticmethod
+    def _caption(widget, text):
+        widget.setText(' '.join(text.split()))
+        widget.setToolTip(f'<qt>{escape(text)}</qt>' if text else '')
+
     def render(self, progress, queue=None):
         bulk = queue is not None and queue.total > 1
         self.current.setVisible(bulk)
         self.overall_label.setVisible(bulk)
-        label = [progress.label, self.i18n[f'progress.phase.{progress.phase.value}'], progress.detail]
+        self.quantity.setVisible(bulk)
+        self.position.setVisible(bulk)
+        self.single_quantity.setVisible(not bulk)
+        phase = self.i18n[f'progress.phase.{progress.phase.value}']
+        caption = ' · '.join(filter(None, (phase, progress.label, progress.detail)))
+        self._caption(self.current_label, caption)
+        label = []
         fraction = progress.fraction
         if fraction is not None:
             label.append(f'{int(fraction * 100 + 1e-8)}%')
-        if progress.bytes_done is not None:
+        if progress.bytes_done is not None and progress.bytes_done >= 0:
             volume = get_human_size_str(progress.bytes_done)
-            if progress.bytes_total:
+            if progress.bytes_total and progress.bytes_total >= progress.bytes_done:
                 limit = '≤ ' if progress.estimated_total else ''
                 volume += f' / {limit}{get_human_size_str(progress.bytes_total)}'
             label.append(volume)
-        if progress.bytes_per_second is not None and progress.bytes_per_second > 0:
-            label.append(self.i18n['progress.speed'].format(size=get_human_size_str(progress.bytes_per_second)))
-        caption = ' · '.join(filter(None, label))
-        self.current_label.setText(caption)
-        self.current_label.setToolTip(f'<qt>{escape(caption)}</qt>')
+        rate = progress.bytes_per_second
+        speed = ''
+        if rate and isfinite(rate) and rate >= 1:
+            speed = self.i18n['progress.speed'].format(size=get_human_size_str(rate))
+        self._caption(self.speed, speed)
+        self.speed.setVisible(bool(speed))
+        quantity = ' · '.join(label)
+        self._caption(self.quantity if bulk else self.single_quantity, quantity)
         current_bar = self.current if bulk else self.overall
-        current_bar.setAccessibleName(caption)
+        current_bar.setAccessibleName(' · '.join(filter(None, (caption, quantity, speed))))
         if fraction is None:
             current_bar.setRange(0, 0)
         else:
             current_bar.setRange(0, 1000)
             current_bar.setValue(int(fraction * 1000 + 1e-8))
         if bulk:
-            summary = self.queue_text(queue)
-            self.overall_label.setText(summary)
+            start = queue.completed + 1
+            end = min(queue.total, queue.completed + (queue.active_count or 1))
+            index = str(start) if start == end else f'{start}–{end}'
+            self.position.setText(self.i18n['progress.position'].format(index=index, total=queue.total)
+                                  if queue.pending and queue.active_count != 0 else '')
+            summary = self.i18n['progress.overall'].format(done=queue.processed, total=queue.total)
+            self._caption(self.overall_label, summary)
+            self.overall_label.setToolTip(self.queue_text(queue))
             self.overall.setAccessibleName(summary)
-            self.overall.setRange(0, queue.total)
-            self.overall.setValue(queue.processed)
+            part = progress.operation_fraction
+            if part is not None and 0 <= part <= 1 and queue.pending and queue.active_count in (None, 1):
+                self.overall.setRange(0, queue.total * 1000)
+                self.overall.setValue(queue.processed * 1000 + int(part * 1000))
+            else:
+                self.overall.setRange(0, queue.total)
+                self.overall.setValue(queue.processed)

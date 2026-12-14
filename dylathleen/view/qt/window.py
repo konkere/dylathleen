@@ -19,7 +19,6 @@ from dylathleen.api.abstract.controller import SoftwareManager, SoftwareAction, 
 from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
-from dylathleen.api.progress import StopMode
 from dylathleen.commons.html import bold
 from dylathleen.context import set_theme
 from dylathleen.stylesheet import read_all_themes_metadata, ThemeMetadata
@@ -422,9 +421,9 @@ class ManageWindow(QWidget):
         operation_layout.setSpacing(3)
 
         status_row = QHBoxLayout()
-        self.label_status = QLabel()
+        self.label_status = ElidedLabel()
         self.label_status.setObjectName('label_status')
-        self.label_status.setWordWrap(True)
+        self.label_status.setTextFormat(Qt.PlainText)
         self.label_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._change_status()
         status_row.addWidget(self.label_status, 1)
@@ -531,7 +530,9 @@ class ManageWindow(QWidget):
         self._progress_sequence = 0
         self._bulk_progress = False
         self._action_label = ''
-        self._cancel_label_key = 'cancel'
+        self._cancel_label_key = None
+        self._stop_requested = None
+        self._operation_result = None
         operation_layout.addWidget(self.operation_progress)
         operation_layout.addWidget(self.textarea_details, 1)
         operation_layout.addLayout(status_row)
@@ -659,10 +660,19 @@ class ManageWindow(QWidget):
             title = ' '.join(filter(None, (self._action_label, event.current.label)))
             if self.label_status.text() != title + '...':
                 self._change_status(title)
-        if self._cancellable_action and self.bt_cancel_action.isEnabled():
-            labels = {StopMode.AFTER_CURRENT: 'operation.stop_after_current', StopMode.OBSERVATION: 'operation.stop_observing'}
-            label = labels.get(event.current.stop_mode, self._cancel_label_key)
-            self.bt_cancel_action.setText(self.i18n[label].capitalize())
+        if self._cancellable_action and not self._stop_requested:
+            key = self.operation_progress.stop_action(event.current, event.queue, self._cancel_label_key)
+            self._set_stop_button(key)
+
+    def _set_stop_button(self, key):
+        self._stop_key = key
+        button = self.bt_cancel_action
+        button.setEnabled(bool(key))
+        button.setText(self.i18n[key or 'operation.cancel'])
+        hint = '' if key else self.i18n['operation.unavailable']
+        button.setToolTip(hint)
+        button.setAccessibleDescription(hint)
+        button.show()
 
     def _change_status(self, status: str = None):
         ready = not status
@@ -1361,9 +1371,11 @@ class ManageWindow(QWidget):
         self._progress_sequence = 0
         label = package.model.name if package else ''
         if worker is not None:
-            worker.prepare_progress(self._progress_run, label)
-        self.operation_progress.begin(label)
-
+            worker.prepare_progress(self._progress_run, label or action_label)
+            self._stop_requested = None
+            self._operation_result = None
+            self._set_stop_button(None)
+        self.operation_progress.begin(label or action_label)
 
         if action_id is not None:
             self.comp_manager.save_states(action_id, only_visible=True)
@@ -1379,15 +1391,14 @@ class ManageWindow(QWidget):
         if visible:
             self.comp_manager.set_component_visible(BT_CUSTOM_ACTIONS, bool(self.custom_actions))
 
-    def _enable_cancel_action(self, action: AsyncAction, label_key='cancel'):
+    def _enable_cancel_action(self, action: AsyncAction, label_key='operation.cancel'):
         self._cancellable_action = action
         self._cancel_label_key = label_key
-        self.bt_cancel_action.setText(self.i18n[label_key].capitalize())
-        self.bt_cancel_action.setEnabled(True)
-        self.bt_cancel_action.show()
+        self._set_stop_button(label_key)
 
     def _cancel_package_action(self):
         if self._cancellable_action and self.bt_cancel_action.isEnabled():
+            self._stop_requested = self._stop_key
             self._cancellable_action.requestInterruption()
             self.bt_cancel_action.setText(self.i18n['operation.stop_requested'])
             self.bt_cancel_action.setEnabled(False)
@@ -1692,7 +1703,8 @@ class ManageWindow(QWidget):
         self.thread_custom_action.custom_action = action
         self.thread_custom_action.start()
         if action.cancellable:
-            self._enable_cancel_action(self.thread_custom_action)
+            label = 'operation.stop_observing' if action.manager_method == 'observe_refreshes' else 'operation.cancel'
+            self._enable_cancel_action(self.thread_custom_action, label)
 
     def _finish_execute_custom_action(self, res: dict):
         self._finish_action(ACTION_CUSTOM_ACTION)

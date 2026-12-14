@@ -18,7 +18,7 @@ from dylathleen.api.abstract.view import (FileChooserComponent, FormComponent, I
                                           PanelComponent, SelectViewType, SingleSelectComponent, TextInputComponent, TextInputType)
 from dylathleen.daemon import client as backend
 from dylathleen.api.paths import CONFIG_DIR, CACHE_DIR
-from dylathleen.api.progress import Outcome, Phase, Progress
+from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.debget import catalogue, client, generator
@@ -347,6 +347,7 @@ class DebGetManager(SoftwareManager, SettingsController):
             if watcher.should_stop():
                 raise backend.UpgradeCancelled()
             watcher.begin_items((item.pkg,))
+            watcher.report_progress(Progress(Phase.PREPARING, stop_mode=StopMode.AFTER_CURRENT))
             name = item.pkg.deb_name
             try:
                 self._native('upgrade-selected', watcher, None, item.pkg)
