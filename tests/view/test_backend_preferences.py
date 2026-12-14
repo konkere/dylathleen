@@ -1,0 +1,87 @@
+from copy import deepcopy
+from unittest.mock import patch
+
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QLineEdit, QPushButton
+
+from dylathleen.api.abstract.controller import SearchResult
+from dylathleen.gems.debget.controller import DebGetManager
+from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.view.qt.settings_form import Switch
+from tests.view.package_window import PackageWindowTest
+
+
+class BackendPreferencesTest(PackageWindowTest):
+    def setUp(self):
+        super().setUp()
+        self.manager = self.window.manager
+        self.data = deepcopy(self.window.config)
+        self.deb = next(m for m in self.manager.managers if isinstance(m, DebGetManager))
+        for stub in (patch.object(self.manager.configman, 'get_config', side_effect=lambda: deepcopy(self.data)),
+                     patch.object(self.manager.configman, 'save_config', side_effect=self.data.update),
+                     patch('dylathleen.view.core.settings.system_minutes', return_value=60),
+                     patch.object(self.manager.context, 'root_user', False),
+                     patch('dylathleen.view.qt.settings.ConfirmationDialog.ask', return_value=False)):
+            stub.start()
+            self.addCleanup(stub.stop)
+        for man in self.manager.managers:
+            stub = patch.object(man, 'can_work', return_value=(True, None))
+            stub.start()
+            self.addCleanup(stub.stop)
+        self.addCleanup(lambda: self.window.current_page and self.window.current_page.cancel())
+
+    def test_registered_views_and_manual_directory_input(self):
+        self.window.show_settings()
+        p = self.window.current_page
+        p.nav.setCurrentRow(4)
+        buttons = p.forms['backends'].findChildren(QPushButton)
+        self.assertEqual(['Common settings', 'AppImage', 'bin', 'deb-get', 'Flatpak', 'Snap'],
+                         [b.text() for b in buttons])
+        for index, key in ((1, 'installation_dir'), (2, 'user'), (2, 'system')):
+            buttons[index].click()
+            form = p.stack.currentWidget()
+            self.assertTrue(any(b.text() == 'Browse…' for b in form.findChildren(QPushButton)))
+            form.findChild(QLineEdit, key).setText('/tmp/test folder')
+            tab = next(t for t in p.thread_save_settings.view.component.tabs if
+                       (t.id or '').startswith('backend.' + buttons[index].text().lower() + '.'))
+            self.assertEqual('/tmp/test folder', tab.get_content().components[0].get_component(key).value)
+            p.back()
+            self.assertIs(p.stack.currentWidget(), p.forms['backends'])
+
+    def test_unavailable_keeps_enabled_preference_and_reason(self):
+        self.deb.can_work.return_value = (False, 'missing native client')
+        self.window.show_settings()
+        p = self.window.current_page
+        switch = p.findChild(Switch, 'enable_debget')
+        self.assertFalse(switch.isEnabled())
+        self.assertTrue(switch.isChecked())
+        self.assertIn('missing native client', switch.toolTip())
+        self.assertNotIn('backend.debget', p.forms)
+
+    def test_disable_and_reenable_debget_updates_actions_and_keeps_filter(self):
+        w = self.window
+        app = FlatpakApplication(id='org.app', name='Editor', installed=True, version='1')
+        self.refresh_installed([app])
+        self.filter_name('Edit')
+        for enabled in (False, True):
+            with patch.object(self.manager, 'prepare'), patch.object(w, 'verify_warnings'), \
+                    patch.object(self.manager, 'read_installed', return_value=SearchResult([app], [], 1)), \
+                    patch('dylathleen.api.abstract.controller.SettingsView.save', autospec=True,
+                          side_effect=lambda view, watcher: view.save_callback(view.component, watcher)
+                          if view.controller is self.manager else (True, None)):
+                w.show_settings()
+                p = w.current_page
+                switch = p.findChild(Switch, 'enable_debget')
+                self.assertEqual(not enabled, switch.isChecked())
+                switch.click()
+                p.save()
+                for _ in range(150):
+                    QTest.qWait(20)
+                    if w.current_page is None and self.manager.read_installed.called and w._progress_run is None:
+                        break
+                self.assertIsNone(w.current_page)
+                self.manager.read_installed.assert_called_once()
+                self.assertEqual(enabled, 'debget' in self.data['gems'])
+                self.assertEqual(enabled, self.deb.is_enabled())
+                self.assertEqual(enabled, any(a.manager is self.deb for a in w.custom_actions))
+                self.assertEqual('Edit', w.input_name.text())

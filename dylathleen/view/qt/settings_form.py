@@ -1,6 +1,6 @@
 """Editors bound to the existing settings components, including backend-owned forms."""
 from PyQt5.QtCore import Qt, QSize
-from PyQt5.QtGui import QPainter
+from PyQt5.QtGui import QIcon, QPainter
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QSpinBox, QLineEdit, QFileDialog, QPushButton, QWidget, \
     QVBoxLayout, QHBoxLayout, QSizePolicy, QScrollArea, QFrame
 
@@ -87,6 +87,26 @@ class FormPage(QScrollArea):
         self.rows.addWidget(WrappedLabel(title, 'heading'))
         self.values = []
         self.fields = []
+
+    def link(self, label, callback, icon=None):
+        button = QPushButton(label)
+        button.setProperty('page_link', True)
+        button.setCursor(Qt.PointingHandCursor)
+        if icon:
+            button.setIcon(QIcon(icon))
+        button.clicked.connect(callback)
+        self.rows.addWidget(button)
+        return button
+
+    def toggle_option(self, component, opt):
+        switch = Switch()
+        switch.setChecked(opt in component.values)
+        switch.setEnabled(not opt.read_only)
+        switch.toggled.connect(lambda checked: component.values.add(opt) if checked else component.values.discard(opt))
+        tip = opt.tooltip
+        if opt.read_only:
+            tip = self.i18n['prefs.unavailable'] + ' — ' + (tip or opt.label)
+        self.field('enable_' + opt.value, opt.label, tip, switch, switch.isChecked)
 
     def group(self, text):
         self.rows.addWidget(WrappedLabel(text, 'group'))

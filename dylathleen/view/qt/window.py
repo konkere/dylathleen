@@ -375,6 +375,7 @@ class ManageWindow(QWidget):
         self._normal_sort = PackageSort.load(qt_utils.preview_window_settings())
         self._sort = self._normal_sort
         self._catalogue_query = ''
+        self._settings_refresh = False
         self._queries = ('', '')
         self._saved_table = load_table_state(window_settings)
         header = self.table_apps.horizontalHeader()
@@ -1030,7 +1031,8 @@ class ManageWindow(QWidget):
     def begin_refresh_packages(self, pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
                                after_transaction: bool = False):
         self.table_apps.stop_file_downloader()
-        self.search_bar.clear()
+        if not self._settings_refresh:
+            self.search_bar.clear()
 
         if self._post_transaction_failed is None:
             self._operation_result = None
@@ -1055,7 +1057,9 @@ class ManageWindow(QWidget):
         self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
         if as_installed:
             self.inspector.summary.record(res)
-        self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'])
+        self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'],
+                         keep_filters=self._settings_refresh)
+        self._settings_refresh = False
         if as_installed:
             self.inspector.summary.save_checked(res)
             self.inspector.render(force=True)
@@ -1278,7 +1282,8 @@ class ManageWindow(QWidget):
     def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool,
                     types: Optional[Set[type]] = None, ignore_updates: bool = False,
                     keep_filters: bool = False, shortcut: Optional[Tuple[str, bool]] = None):
-        self.input_name.set_text('')
+        if not self._settings_refresh:
+            self.input_name.set_text('')
         if new_pkgs is None:
             packages = self.pkgs_installed
         else:
@@ -1629,7 +1634,7 @@ class ManageWindow(QWidget):
             dialog_history.exec_()
 
     def search(self):
-        word = self.search_bar.text().strip()
+        word = self._catalogue_query if self._settings_refresh else self.search_bar.text().strip()
         if not word and self.search_performed:
             self._begin_loading_installed()
         elif word:
@@ -1637,7 +1642,8 @@ class ManageWindow(QWidget):
             self._handle_console_option(False)
             self._operation_result = None
             self.filter_updates = False
-            self.filter_installed = False
+            if not self._settings_refresh:
+                self.filter_installed = False
             label = f"{self.i18n['manage_window.status.searching']} {word if word else ''}"
             self._begin_action(action_label=label, action_id=ACTION_SEARCH)
             self.comp_manager.set_components_visible(False)
@@ -1650,13 +1656,19 @@ class ManageWindow(QWidget):
             self.search_performed = True
             self._catalogue_query = res['query']
             self.comp_manager.set_group_visible(GROUP_VIEW_SEARCH, True)
-            self.update_pkgs(res['pkgs_found'], as_installed=False, ignore_updates=True)
+            self.update_pkgs(res['pkgs_found'], as_installed=False, ignore_updates=True,
+                             keep_filters=self._settings_refresh)
             self._set_lower_buttons_visible(True)
             self._update_installed_button()
             self._hide_filters_no_packages()
         else:
             self.comp_manager.restore_state(ACTION_SEARCH)
+            if self._settings_refresh:
+                self.update_pkgs([row.model for row in self.pkgs_available], as_installed=False,
+                                 keep_filters=True, ignore_updates=True)
             dialog.show_message(title=self.i18n['warning'].capitalize(), body=self.i18n[res['error']], type_=MessageType.WARNING)
+
+        self._settings_refresh = False
 
     def _ask_root_password(self, action: SoftwareAction, pkg: PackageView) -> Tuple[Optional[str], bool]:
         pwd = None
@@ -1953,7 +1965,16 @@ class ManageWindow(QWidget):
     def _reload(self):
         self.update_custom_actions()
         self.verify_warnings()
-        self.begin_refresh_packages()
+        # A partial refresh retains failed inventories. Never retain rows of disabled managers.
+        available = self.manager.get_managed_types()
+        self.pkgs_installed = [row for row in self.pkgs_installed if type(row.model) in available]
+        self._settings_refresh = True
+        if self.search_performed and available:
+            self.pkgs_available = [row for row in self.pkgs_available if type(row.model) in available]
+            self.installed_loaded = False
+            self.search()
+        else:
+            self.begin_refresh_packages()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self.leave_page():

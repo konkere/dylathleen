@@ -982,7 +982,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         root = self._root()
         field = TextInputComponent(label=self.i18n['appimage.info.install_dir'], value=str(root),
                                    tooltip=self.i18n['appimage.config.installation_dir.tip'],
-                                   id_='installation_dir', min_width=360)
+                                   id_='installation_dir', min_width=360, directory=True)
         yield SettingsView(self, PanelComponent([FormComponent([field])]),
                            save_callback=lambda component, watcher: self.save_settings(component, watcher, root))
 

@@ -470,7 +470,7 @@ class BinManager(SoftwareManager, SettingsController):
         return {'bin': [req.pkg.key for req in requirements.to_upgrade if req.pkg.system]}
 
     def get_settings(self):
-        fields = [TextInputComponent(self.i18n[f'bin.directory.{scope}'], value=value, id_=scope, min_width=320)
+        fields = [TextInputComponent(self.i18n[f'bin.directory.{scope}'], value=value, id_=scope, min_width=320, directory=True)
                   for scope, value in self._directories().items() if scope in DEFAULT_DIRECTORIES]
         yield SettingsView(self, PanelComponent([FormComponent(fields)]), label='bin', icon_path=ICON,
                            save_callback=self.save_settings)

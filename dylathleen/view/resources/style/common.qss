@@ -99,3 +99,4 @@ QWidget#preference QSpinBox::up-arrow { image: url("$icons/chevron-up.svg"); }
 QWidget#preference QSpinBox::down-arrow { image: url("$icons/chevron.svg"); }
 QWidget#preference QComboBox::drop-down { border: 0; width: 22px; }
 QWidget#preference QComboBox::down-arrow { image: url("$icons/chevron.svg"); }
+QPushButton[page_link="true"] { text-align: left; padding: 8px; }

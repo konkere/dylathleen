@@ -219,7 +219,8 @@ class TextInputComponent(ViewComponent):
     def __init__(self, label: str, value: str = '', placeholder: Optional[str] = None, tooltip: Optional[str] = None,
                  read_only: bool = False, id_: Optional[str] = None, only_int: bool = False, max_width: int = -1,
                  type_: TextInputType = TextInputType.SINGLE_LINE, capitalize_label: bool = True, min_width: int = -1,
-                 min_height: int = -1, suggestions: Optional[List[str]] = None, max_height: int = -1):
+                 min_height: int = -1, suggestions: Optional[List[str]] = None, max_height: int = -1,
+                 directory: bool = False):
         super(TextInputComponent, self).__init__(id_=id_)
         self.label = label
         self.value = value
@@ -234,6 +235,7 @@ class TextInputComponent(ViewComponent):
         self.min_height = min_height
         self.max_height = max_height
         self.suggestions = suggestions or []
+        self.directory = directory
 
     def get_value(self) -> str:
         if self.value is not None:

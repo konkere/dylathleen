@@ -22,6 +22,18 @@ from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import translation
 
 
+def backend_key(manager):
+    return manager.__module__.split('.')[-2]
+
+
+def backend_name(key, i18n):
+    return i18n.get(f'gem.{key}.label', key.capitalize())
+
+
+def backend_icon(key):
+    return f'{ROOT_DIR}/gems/{key}/resources/img/{key}.svg'
+
+
 class InterfacePanel(PanelComponent):
     def __init__(self, form, ui):
         super().__init__([form], id_='interface')
@@ -51,7 +63,7 @@ class GenericSettingsManager(SettingsController):
 
         for man in self.managers:
             can_work, reason_not_work = man.can_work()
-            modname = man.__module__.split('.')[-2]
+            modname = backend_key(man)
 
             man_settings = man.get_settings() if can_work else None
             if man_settings:
@@ -59,32 +71,33 @@ class GenericSettingsManager(SettingsController):
                     icon_path = view.icon_path
 
                     if not icon_path:
-                        icon_path = f"{ROOT_DIR}/gems/{modname}/resources/img/{modname}.svg"
+                        icon_path = backend_icon(modname)
 
-                    tab_name = view.label if view.label else self.i18n.get(f'gem.{modname}.label', modname.capitalize())
-                    gem_tabs.append(TabComponent(label=tab_name, content=view.component, icon_path=icon_path))
+                    tab_name = view.label if view.label else backend_name(modname, self.i18n)
+                    gem_tabs.append(TabComponent(label=tab_name, content=view.component, icon_path=icon_path,
+                                                 id_=f'backend.{modname}.{len(gem_tabs)}'))
 
                     views = self._settings_views.get(man.__class__, list())
                     self._settings_views[man.__class__] = views
                     views.append(view)
 
             help_tip = reason_not_work if not can_work and reason_not_work else self.i18n.get(f'gem.{modname}.info')
-            opt = InputOption(label=self.i18n.get(f'gem.{modname}.label', modname.capitalize()),
+            opt = InputOption(label=backend_name(modname, self.i18n),
                               tooltip=help_tip,
                               value=modname,
-                              icon_path=f'{ROOT_DIR}/gems/{modname}/resources/img/{modname}.svg',
+                              icon_path=backend_icon(modname),
                               read_only=not can_work,
                               extra_properties={'warning': 'true'} if not can_work else None)
             gem_opts.append(opt)
 
-            if man.is_enabled() and man in self.working_managers:
+            if man.is_enabled():
                 def_gem_opts.add(opt)
 
         core_config = self.configman.get_config()
 
         if gem_opts:
             type_help = TextComponent(html=self.i18n['core.config.types.tip'])
-            gem_opts.sort(key=lambda o: o.value)
+            gem_opts.sort(key=lambda o: o.label.casefold())
             gem_selector = MultipleSelectComponent(label=None,
                                                    tooltip=None,
                                                    options=gem_opts,
@@ -412,22 +425,17 @@ class GenericSettingsManager(SettingsController):
         if gems_panel is not None:
             checked_gems = gems_panel.components[1].get_component('gems', MultipleSelectComponent).get_selected_values()
 
-            for man in self.managers:
-                modname = man.__module__.split('.')[-2]
-                enabled = modname in checked_gems
-                man.set_enabled(enabled)
-
-            if core_config['gems'] is None and len(checked_gems) == len(self.managers):
-                sel_gems = None
-            else:
-                sel_gems = checked_gems
-
-            core_config['gems'] = sel_gems
+            defaults = {backend_key(man) for man in self.managers if man.is_default_enabled()}
+            if core_config['gems'] is not None or set(checked_gems) != defaults:
+                core_config['gems'] = sorted(checked_gems)
 
         try:
             self.configman.save_config(core_config)
             if system_interval is not None and interval != system_interval:
                 configure_timer(interval)
+            if gems_panel is not None:
+                for man in self.managers:
+                    man.set_enabled(backend_key(man) in checked_gems)
             return True, None
         except Exception as error:
             return False, [escape(str(error))]

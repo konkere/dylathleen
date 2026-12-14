@@ -15,6 +15,7 @@ from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import dialog
 from dylathleen.view.qt.dialog import ConfirmationDialog
+from dylathleen.view.qt.inspector import WrappedLabel
 from dylathleen.view.qt.pages import WorkspacePage
 from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
 from dylathleen.view.qt.root import RootDialog
@@ -111,6 +112,7 @@ class SettingsPage(WorkspacePage):
                     page.add_component(core[name])
         self._backend_forms(tabs)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.itemClicked.connect(lambda item: self.stack.setCurrentIndex(self.nav.row(item)))
         self.nav.setCurrentRow(0)
         self._fit_sidebar()
         self.setFocusProxy(self.nav)
@@ -134,10 +136,43 @@ class SettingsPage(WorkspacePage):
         return form
 
     def _backend_forms(self, tabs):
-        for tab in tabs.tabs:
-            if not tab.id or tab.id == 'core.types':
-                self.forms['backends'].group(tab.label)
-                self.forms['backends'].add_component(tab.get_content())
+        index = self.forms['backends']
+        selector = tabs.get_tab('core.types')
+        if not selector:
+            index.rows.addWidget(WrappedLabel(self.i18n['prefs.none']))
+            return
+        gems = selector.get_content().components[1].get_component('gems')
+        common = self._backend_page('backend.common', self.i18n['prefs.common'])
+        common.rows.addWidget(WrappedLabel(self.i18n['prefs.enable'], 'hint'))
+        for option in gems.options:
+            common.toggle_option(gems, option)
+        index.group(self.i18n['prefs.individual'])
+        for option in gems.options:
+            views = [tab for tab in tabs.tabs if (tab.id or '').startswith(f'backend.{option.value}.')]
+            if views:
+                page = self._backend_page('backend.' + option.value, option.label, views[0].icon_path)
+                for tab in views:
+                    if len(views) > 1:
+                        page.group(tab.label)
+                    page.add_component(tab.get_content())
+            else:
+                button = index.link(option.label, lambda: None, option.icon_path)
+                button.setEnabled(False)
+                reason = option.tooltip if option.read_only else self.i18n['prefs.none']
+                index.rows.addWidget(WrappedLabel(reason or self.i18n['prefs.unavailable'], 'hint'))
+
+    def _backend_page(self, key, label, icon=None):
+        form = self.new_form(key, label)
+        form.link('‹  ' + self.i18n['back'], self.back)
+        self.forms['backends'].link(label, lambda: self.stack.setCurrentWidget(form), icon)
+        return form
+
+    def back(self):
+        if self.stack.currentIndex() >= len(self.SECTIONS):
+            self.stack.setCurrentWidget(self.forms['backends'])
+            self.nav.setFocus()
+        else:
+            super().back()
 
     def _fit_sidebar(self):
         self.nav.setFixedWidth(max(self.nav.fontMetrics().horizontalAdvance(self.nav.item(i).text())
@@ -226,7 +261,7 @@ class SettingsPage(WorkspacePage):
             host.leave_page()
             util.restart_app()
             return
-        if self.forms['backends'].changed():
+        if any(page.changed() for key, page in self.forms.items() if key.startswith('backend.')):
             self.reload_thread = ReloadManagePanel(self.manager)
             self.reload_thread.finished.connect(self._finish)
             self.reload_thread.start()
