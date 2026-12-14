@@ -762,12 +762,15 @@ class ManageWindow(QWidget):
         if handle is not None:
             # X11 can report the initial and restored screens while mapping the
             # window. Fitting to either would undo the requested launch position.
+            self._launch_size = self.size()
             handle.installEventFilter(self)
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Expose and watched is self.windowHandle() and watched.isExposed():
             watched.removeEventFilter(self)
-            self._fit_to_work_area()
+            # Account for the new frame without undoing an explicit resize after show().
+            if self.size() == self._launch_size or watched.screen() != self._screen:
+                self._fit_to_work_area()
             watched.screenChanged.connect(self._on_screen_changed)
         return super().eventFilter(watched, event)
 
