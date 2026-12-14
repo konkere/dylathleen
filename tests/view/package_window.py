@@ -24,6 +24,9 @@ class PackageWindowTest(TestCase):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
 
     def setUp(self):
+        settings = patch('dylathleen.view.qt.inspector.QSettings')
+        settings.start().return_value.value.return_value = ''
+        self.addCleanup(settings.stop)
         config = CoreConfigManager().get_default_config()
         config['locale'] = 'en'
         config['download']['icons'] = False

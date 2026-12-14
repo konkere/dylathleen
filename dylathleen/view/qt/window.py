@@ -971,6 +971,8 @@ class ManageWindow(QWidget):
 
         self.search_performed = False
 
+        self.inspector.summary.checking = True
+        self.inspector.render(force=True)
         self.thread_refresh.pkg_types = pkg_types
         self.thread_refresh.after_transaction = after_transaction
         self.thread_refresh.start()
@@ -983,6 +985,9 @@ class ManageWindow(QWidget):
         if as_installed:
             self.inspector.summary.record(res)
         self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'])
+        if as_installed:
+            self.inspector.summary.save_checked(res)
+            self.inspector.render(force=True)
         self._hide_filters_no_packages()
         self._update_installed_button()
 

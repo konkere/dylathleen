@@ -1,9 +1,10 @@
 """Details and actions for the visible selection, and shortcuts to the installed inventory."""
+import json
 import os
 from datetime import datetime
 from pathlib import Path
 
-from PyQt5.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QPointF, QRectF, QSize, QSettings, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextLayout, QTextOption
 from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, \
     QToolButton, QVBoxLayout, QWidget
@@ -30,13 +31,46 @@ ICON_AREA = 80
 
 
 class InventorySummary:
+    KEY = 'inventory/summary_v1'
+
     def __init__(self):
+        self.settings = QSettings(str(get_profile().config_dir / 'windows.ini'), QSettings.IniFormat)
+        self.checking = False
+        self.saved = {}
         self.states = {}
         self.last_check = None
         self.counts = {}
         self.installed_models = {}
+        try:
+            data = json.loads(self.settings.value(self.KEY, ''))
+            counts = data['counts']
+            if not isinstance(counts, dict) or not counts or not counts.keys() <= NAMES.keys():
+                return
+            for values in counts.values():
+                if (not isinstance(values, dict) or values.keys() != {'apps_count', 'updates'}
+                        or any(type(n) is not int or not 0 <= n <= 2**31 - 1 for n in values.values())):
+                    return
+            self.last_check = datetime.fromisoformat(data['checked'])
+            self.saved = counts
+        except (ValueError, KeyError, TypeError, RecursionError):
+            pass
+
+    def using_saved(self, name):
+        return name in self.saved and self.states.get(name) in (
+            None, InventoryState.FAILED, InventoryState.UNAVAILABLE)
+
+    def save_checked(self, result):
+        active = set(self.states.values()) - {InventoryState.UNAVAILABLE}
+        if result.get('requested') or result['installed'] is None or active != {InventoryState.CHECKED}:
+            return
+        self.last_check = datetime.now()
+        self.saved = {name: {key: self.counts[name][key] for key in ('apps_count', 'updates')}
+                      for name, state in self.states.items() if state == InventoryState.CHECKED}
+        self.settings.setValue(self.KEY, json.dumps({'checked': self.last_check.isoformat(), 'counts': self.saved}))
+        self.settings.sync()
 
     def record(self, result):
+        self.checking = False
         requested = result.get('requested')
         states = result.get('states', {})
         if not requested:
@@ -52,9 +86,6 @@ class InventorySummary:
                     else:
                         state = InventoryState.UNCHECKED
                 self.states[BACKENDS[cls]] = state
-        active = set(self.states.values()) - {InventoryState.UNAVAILABLE}
-        if not requested and active == {InventoryState.CHECKED}:
-            self.last_check = datetime.now()
 
     def recount(self, packages):
         self.installed_models = {row.key: row.model for row in packages}
@@ -70,6 +101,12 @@ class InventorySummary:
         total = 0
         complete = True
         for name in names:
+            if self.using_saved(name):
+                total += self.saved[name][metric]
+                complete &= not self.states
+                continue
+            if not self.states and self.saved:
+                continue
             value = self.counts.get(name, {}).get(metric, 0)
             state = self.states.get(name)
             if backend == ALL_PACKAGE_TYPES and state == InventoryState.UNAVAILABLE and not value:
@@ -77,6 +114,8 @@ class InventorySummary:
             total += value
             known = state == InventoryState.CHECKED or (key == 'installed' and state == InventoryState.UNCHECKED)
             complete &= known
+        if not self.states and self.saved:
+            return str(total) if backend == ALL_PACKAGE_TYPES or backend in self.saved else '—'
         if complete and (total or any(self.states.get(n) not in (None, InventoryState.UNAVAILABLE) for n in names)):
             return str(total)
         return f'{total} ?' if total else '—'
@@ -407,6 +446,13 @@ class PackageInspector(QScrollArea):
                               profile.title.removesuffix(' Preview'),
                               profile.version.replace('+preview', ' · Preview '))
         header.addStretch()
+        if self.summary.checking or (self.summary.saved and not self.summary.states):
+            caption = []
+            if self.summary.saved and not self.summary.states:
+                caption.append(self.i18n['inspector.saved'])
+            if self.summary.checking:
+                caption.append(self.i18n['inspector.checking'])
+            layout.addWidget(WrappedLabel(' · '.join(caption), 'caption'))
         grid = QGridLayout()
         grid.setHorizontalSpacing(5)
         grid.setVerticalSpacing(10)
@@ -432,6 +478,8 @@ class PackageInspector(QScrollArea):
             state = self.summary.states.get(name)
             if index > 1:
                 status = self.i18n['inspector.' + (state.value if state else 'unknown')]
+                if self.summary.using_saved(name):
+                    status = (status + ' · ' if state else '') + self.i18n['inspector.saved']
                 meta.addWidget(WrappedLabel(status, 'caption'))
             grid.addLayout(meta, index, 0)
             for col, key in enumerate(keys, 1):
@@ -442,7 +490,7 @@ class PackageInspector(QScrollArea):
                 selection = self.i18n['inspector.apps'] if key == 'installed' else self.i18n[key]
                 button.setAccessibleName(f'{title} · {selection} · {value}')
                 button.setToolTip(self.i18n['inspector.uncertain'] if '?' in value else button.accessibleName())
-                button.setEnabled(value != '—')
+                button.setEnabled(value != '—' and bool(self.summary.states) and not self.summary.using_saved(name))
                 button.setCursor(Qt.PointingHandCursor)
                 button.clicked.connect(lambda _, backend=name, updates=col == 2: self.shortcut.emit(backend, updates))
                 grid.addWidget(self._track(button), index, col)
