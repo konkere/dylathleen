@@ -212,7 +212,7 @@ class ManageWindow(QWidget):
         self.installed_button.setAccessibleName(self.installed_button.text())
         self.installed_button.setCursor(Qt.PointingHandCursor)
         self.installed_button.setToolTip(i18n['manage_window.bt.installed.tooltip'])
-        self.installed_button.clicked.connect(self._begin_loading_installed)
+        self.installed_button.clicked.connect(self._open_applications)
         self.installed_button.setCheckable(True)
         self.installed_button.setChecked(True)
         self.installed_button.setEnabled(False)
@@ -558,6 +558,8 @@ class ManageWindow(QWidget):
 
         self.thread_warnings = ListWarnings(man=manager, i18n=i18n)
         self.thread_warnings.signal_warnings.connect(self._show_warnings)
+        self.current_page = None
+        self.application_button = application_button
         self.settings_window = None
         self.search_performed = False
 
@@ -1840,6 +1842,53 @@ class ManageWindow(QWidget):
         else:
             self.comp_manager.set_component_visible(CHECK_DETAILS, False)
 
+    def _open_applications(self):
+        if self.current_page is None:
+            self._begin_loading_installed()
+        elif not self.leave_page():
+            self.installed_button.setChecked(False)
+
+    def open_page(self, page_type):
+        if self._progress_run is not None or self._upgrade_confirmation is not None:
+            return
+        if isinstance(self.current_page, page_type) or not self.leave_page():
+            return
+        self.thread_save_theme.wait()
+        page = page_type(self)
+        table = self.table_apps
+        self._page_scroll = [(bar, bar.value()) for bar in
+                             (table.verticalScrollBar(), table.horizontalScrollBar())]
+        self._page_controls = [(control, control.isEnabled()) for control in
+                               (self.type_navigator, self.application_button, self.operation_area, self.installed_button)]
+        self.current_page = page
+        for control, _ in self._page_controls:
+            control.setEnabled(control is self.installed_button)
+        self.installed_button.setChecked(False)
+        self.workspace.hide()
+        self.layout().addWidget(page, 0, 1)
+        page.show()
+        page.setFocus()
+
+    def leave_page(self):
+        page = self.current_page
+        if page is None:
+            return True
+        if not page.can_leave():
+            return False
+        self.current_page = None
+        self.layout().removeWidget(page)
+        page.hide()
+        page.deleteLater()
+        for control, enabled in self._page_controls:
+            control.setEnabled(enabled)
+        self.installed_button.setChecked(not self.search_performed)
+        self.workspace.show()
+        self.layout().activate()
+        self.table_apps.setFocus()
+        for bar, value in self._page_scroll:
+            bar.setValue(value)
+        return True
+
     def show_settings(self):
         if self.settings_window:
             self.settings_window.handle_display()
@@ -1917,6 +1966,9 @@ class ManageWindow(QWidget):
         self.begin_refresh_packages()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if not self.leave_page():
+            event.ignore()
+            return
         if self._upgrade_confirmation is not None:
             self._upgrade_confirmation.answered.emit(False)
             event.ignore()
