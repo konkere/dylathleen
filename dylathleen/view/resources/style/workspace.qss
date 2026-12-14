@@ -91,6 +91,7 @@ QWidget#operation_area QCheckBox::indicator:checked, QWidget#workspace QCheckBox
     background: $primary; border-color: $primary; image: url("$icons/$check.svg");
 }
 QWidget#operation_area QCheckBox::indicator:disabled, QWidget#workspace QCheckBox::indicator:disabled { background: $soft; border-color: $line; }
+QWidget#operation_area QCheckBox#check_details::indicator:disabled:checked { background: $primary; }
 
 QWidget#workspace QPushButton#bt_refresh {
     qproperty-icon: url("$icons/refresh.svg"); qproperty-iconSize: 14px 14px;

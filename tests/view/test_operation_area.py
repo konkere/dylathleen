@@ -5,12 +5,13 @@ from unittest.mock import patch
 from PyQt5.QtCore import QEvent, QPoint, QSettings, Qt
 from PyQt5.QtGui import QMouseEvent
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QPushButton
+from PyQt5.QtWidgets import QPushButton, QStyle, QStyleOptionButton
 
 from dylathleen.api.progress import Phase, Progress, QueueProgress
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.qt.progress import OperationLog
+from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from tests.view.package_window import PackageWindowTest
 
 
@@ -268,3 +269,48 @@ class OperationAreaTest(PackageWindowTest):
             stop.assert_called_once()
         w._finish_action(result=dict(success=False, cancelled=True))
         self.assertIn('Observation stopped', w.label_status.text())
+
+    def test_details_checkmark_remains_visible_during_post_transaction_refresh(self):
+        w = self.window
+        box = w.check_details
+
+        def indicator_contrast():
+            option = QStyleOptionButton()
+            box.initStyleOption(option)
+            rect = box.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, box)
+            # Ignore the border and measure the actual painted mark against its fill.
+            image = box.grab(rect.adjusted(2, 2, -2, -2)).toImage()
+            pixels = [image.pixelColor(x, y).lightness()
+                      for x in range(image.width()) for y in range(image.height())]
+            return max(pixels) - min(pixels)
+
+        with patch.object(w.thread_refresh, 'start'):
+            for theme in WORKSPACE_PALETTES:
+                with self.subTest(theme=theme):
+                    apply_workspace_style(w, theme)
+                    w._begin_action('Update', worker=w.thread_update)
+                    w._handle_console_option(True)
+                    self.qt.processEvents()
+                    self.assertTrue(box.isEnabled())
+                    self.assertFalse(box.isChecked())
+                    self.assertLess(indicator_contrast(), 20)
+                    box.click()
+                    self.assertGreater(indicator_contrast(), 80)
+                    w._finish_action(result=dict(success=True))
+                    w._post_transaction_failed = False
+                    w.begin_refresh_packages(after_transaction=True)
+                    self.qt.processEvents()
+                    self.assertTrue(w.textarea_details.isVisible())
+                    self.assertFalse(box.isEnabled())
+                    self.assertTrue(box.isChecked())
+                    disabled_checked = indicator_contrast()
+                    box.setChecked(False)
+                    disabled_unchecked = indicator_contrast()
+                    box.setChecked(True)
+                    w._finish_refresh_packages(dict(installed=[], types=None))
+                    self.assertTrue(box.isEnabled())
+                    self.assertTrue(box.isChecked())
+                    self.assertGreater(indicator_contrast(), 80)
+                    box.click()
+                    self.assertLess(disabled_unchecked, 20)
+                    self.assertGreater(disabled_checked, 80)
