@@ -758,9 +758,18 @@ class ManageWindow(QWidget):
         self._fit_to_work_area()
         if state != normal_state:
             self.setWindowState(state)
-        if handle is not None:
-            handle.screenChanged.connect(self._on_screen_changed)
         self._on_screen_changed(screen)
+        if handle is not None:
+            # X11 can report the initial and restored screens while mapping the
+            # window. Fitting to either would undo the requested launch position.
+            handle.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Expose and watched is self.windowHandle() and watched.isExposed():
+            watched.removeEventFilter(self)
+            self._fit_to_work_area()
+            watched.screenChanged.connect(self._on_screen_changed)
+        return super().eventFilter(watched, event)
 
     def verify_warnings(self):
         self.thread_warnings.start()

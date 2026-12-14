@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PyQt5.QtCore import QPoint, QRect, QSize, Qt, QTimer
+from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QHelpEvent, QIcon, QPixmap
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
@@ -278,6 +278,38 @@ class PackageListTest(PackageWindowTest):
         handle.setScreen.assert_called_once_with(target)
         self.assertEqual(QSize(1020, 650), window.size())
         self.assertTrue(target.availableGeometry().contains(window.frameGeometry()))
+
+    def test_launch_ignores_intermediate_screens_until_exposed_then_allows_moves(self):
+        class Handle(QObject):
+            screenChanged = pyqtSignal(object)
+            isExposed = Mock(return_value=False)
+
+        window = self.window
+        handle = Handle()
+        screens = []
+        for x in (0, 1280, 2560):
+            screen = Mock()
+            screen.geometry.return_value = screen.availableGeometry.return_value = QRect(x, 0, 1280, 800)
+            screens.append(screen)
+        left, middle, right = screens
+        handle.screen = Mock(return_value=middle)
+        with (patch.object(QApplication, 'screenAt', return_value=middle),
+              patch.object(window, 'windowHandle', return_value=handle),
+              patch.object(qt_utils, 'restore_preview_geometry', return_value=False)):
+            window._place_on_launch_screen()
+            frame = window.frameGeometry()
+            self.assertTrue(middle.availableGeometry().contains(frame))
+            handle.screenChanged.emit(left)
+            QApplication.sendEvent(handle, QEvent(QEvent.Expose))
+            handle.screenChanged.emit(right)
+            self.assertEqual(frame, window.frameGeometry())
+            self.assertIs(middle, window._screen)
+
+            handle.isExposed.return_value = True
+            QApplication.sendEvent(handle, QEvent(QEvent.Expose))
+            handle.screenChanged.emit(right)
+            self.assertIs(right, window._screen)
+            self.assertTrue(right.availableGeometry().contains(window.frameGeometry()))
 
     def test_workspace_themes_keep_the_live_package_selection_and_geometry(self):
         window = self.window
