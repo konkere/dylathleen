@@ -2,6 +2,7 @@ from contextlib import ExitStack
 from unittest.mock import patch
 
 from PyQt5.QtCore import QRect, QSize, Qt, QTimer
+from PyQt5.QtGui import QFont
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QLabel, QMenu, QPushButton, QToolButton, QWidget
 
@@ -63,6 +64,22 @@ class InspectorTest(PackageWindowTest):
         with patch.object(window.thread_warnings, 'start'):
             window.show()
         return window
+
+    def test_larger_font_fits_russian_overview_and_navigation(self):
+        self.addCleanup(self.qt.setFont, self.qt.font())
+        self.qt.setFont(QFont('DejaVu Sans', 14))
+        window = self.localized_window('ru')
+        window._on_work_area_changed(QRect(0, 0, 1440, 900))
+        window.view_actions['full'].trigger()
+        window.resize(1440, 620)
+        window.installed_button.setChecked(True)
+        QTest.qWait(50)
+        labels = [label for label in window.inspector.widget().findChildren(QLabel)
+                  if label.property('detail') in ('column', 'backend')]
+        self.assertEqual(8, len(labels))
+        for widget in [window.installed_button, *labels]:
+            self.assertGreaterEqual(widget.width(), widget.sizeHint().width(), widget.text())
+        self.assertEqual(0, window.inspector.horizontalScrollBar().maximum())
 
     def test_full_view_hides_row_actions_and_the_other_views_restore_them(self):
         window = self.window

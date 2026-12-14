@@ -4,7 +4,8 @@ QWidget#workspace QSearchBar { background: $background; color: $text; }
 QWidget#navigator QPushButton, QListWidget#type_navigator,
 QWidget#workspace QPushButton, QWidget#workspace QToolButton, QSearchBar QLineEdit#inp_search,
 QWidget#operation_area QPushButton, QWidget#operation_area QCheckBox, QWidget#workspace QCheckBox,
-PackagesTable#table_packages, PackagesTable QLabel, QWidget#inspector_body QLabel[detail="caption"] {
+PackagesTable#table_packages, PackagesTable QLabel, QWidget#inspector_body QLabel[detail="backend"],
+QWidget#inspector_body QLabel[detail="caption"] {
     font-size: ${compact}px;
 }
 QWidget#navigator { background: $soft; border-right: 1px solid $line; }
@@ -35,10 +36,10 @@ QWidget#navigator QPushButton {
     qproperty-iconSize: 15px 15px;
 }
 QWidget#navigator QPushButton#bt_installed {
-    qproperty-icon: url("$icons/installed.svg");
+    qproperty-icon: url("$icons/installed.svg"); font-weight: 600;
 }
 QWidget#navigator QPushButton#bt_installed:checked {
-    background: $selected; color: $text; font-weight: 600;
+    background: $selected; color: $text;
 }
 QWidget#navigator QPushButton#settings { qproperty-icon: url("$icons/settings.svg"); }
 QWidget#navigator QPushButton#application_menu { qproperty-icon: url("$icons/more.svg"); }

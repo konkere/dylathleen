@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt5.QtCore import QEvent, QPointF, QRectF, QSize, QSettings, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextLayout, QTextOption
+from PyQt5.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPen, QPixmap, QTextLayout, QTextOption
 from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, \
     QToolButton, QVBoxLayout, QWidget
 
@@ -442,6 +442,20 @@ class PackageInspector(QScrollArea):
         button.clicked.connect(lambda: self.table.window.begin_launch_package(row))
         return button
 
+    def fit_overview(self, small, compact):
+        # Reserve the same width for the overview and cards to keep the table stable on selection.
+        font = self.font()
+        font.setPixelSize(small)
+        captions = QFontMetrics(font)
+        columns = sum(max(70, captions.size(0, self.i18n[key].capitalize()).width())
+                      for key in ('installed', 'updates'))
+        font.setPixelSize(compact)
+        titles = QFontMetrics(font)
+        backend = max(titles.size(0, name).width() for name in NAMES.values())
+        # Icon, icon spacing and two column gaps, including room for a vertical scrollbar.
+        overhead = self.MARGINS[0] + self.MARGINS[2] + 16 + 4 + 2 * 5 + self.verticalScrollBar().sizeHint().width()
+        self.setFixedWidth(max(self.WIDTH, columns + backend + overhead))
+
     def _overview(self, layout):
         profile = get_profile()
         header = self._header(layout, self._pixmap(QIcon(resource.get_path('img/logo.svg'))),
@@ -475,7 +489,10 @@ class PackageInspector(QScrollArea):
                 glyph = QLabel()
                 glyph.setPixmap(package_type_icon(name, '').pixmap(16, 16))
                 line.addWidget(glyph)
-            line.addWidget(QLabel(title), 1)
+            line.setSpacing(4)
+            backend = QLabel(title)
+            backend.setProperty('detail', 'backend')
+            line.addWidget(backend, 1)
             meta.addLayout(line)
             state = self.summary.states.get(name)
             if index > 1:

@@ -34,22 +34,27 @@ def _template(name):
     return Template(Path(resource.get_path(f'style/{name}.qss')).read_text(encoding='utf-8'))
 
 
-def _render(name, colors):
+def _sizes():
     # Qt has already applied the desktop DPI. Keep type hierarchy relative to the chosen font.
     px = QFontInfo(QApplication.font()).pixelSize()
+    return dict(control=max(28, px + 9), small=max(1, round(px * .78)), compact=max(1, round(px * .85)),
+                heading=px + 9, title=px + 4, count=px + 2)
+
+
+def _render(name, colors, sizes):
     return _template(name).substitute(colors, icons=resource.get_path('img/workspace'), icon_area=ICON_AREA,
-                                      radius=5, gap=6, inset=8, control=max(28, px + 9),
-                                      small=max(1, round(px * .78)), compact=max(1, round(px * .85)),
-                                      heading=px + 9, title=px + 4, count=px + 2)
+                                      radius=5, gap=6, inset=8, **sizes)
 
 
 def common_style(key):
-    return _render('common', WORKSPACE_PALETTES[key])
+    return _render('common', WORKSPACE_PALETTES[key], _sizes())
 
 
 def apply_workspace_style(window, theme_key):
     colors = WORKSPACE_PALETTES[workspace_theme_key(theme_key)]
     window.table_apps.description_color = QColor(colors['muted'])
-    window.setStyleSheet(_render('workspace', colors))
+    sizes = _sizes()
+    window.setStyleSheet(_render('workspace', colors, sizes))
+    window.inspector.fit_overview(sizes['small'], sizes['compact'])
     window.inspector.colors = colors
     window.inspector.render(force=True)
