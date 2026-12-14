@@ -3,10 +3,10 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QPoint, QSize
-from PyQt5.QtWidgets import QApplication, QLabel, QScrollArea, QWidget
+from PyQt5.QtWidgets import QApplication, QCheckBox, QLabel, QScrollArea, QWidget
 
 from dylathleen.api.abstract.controller import UpgradeRequirement, UpgradeRequirements
-from dylathleen.api.abstract.view import FormComponent, InputOption, SelectViewType, SingleSelectComponent, TextInputComponent
+from dylathleen.api.abstract.view import UpgradePreview, FormComponent, InputOption, SelectViewType, SingleSelectComponent, TextInputComponent
 from dylathleen.context import apply_style_sheet, set_theme
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.core.config import CoreConfigManager
@@ -54,6 +54,17 @@ class ConfirmationDialogTest(TestCase):
         scroll = self._show([widget])
         self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
 
+    def test_one_target_shows_local_fields_without_expansion(self):
+        tr = I18n(*get_locale_keys('ru'), *get_locale_keys('en'))
+        pkg = FlatpakApplication(id='org.app', name='Application', installation='user', version='1',
+                                 latest_version='2', description='<p>Summary</p>', installed=True, update=True)
+        req = UpgradeRequirement(pkg, required_size=1024, download_is_upper_bound=True)
+        card = to_widget(UpgradePreview([req]), tr)
+        self.assertIsNone(card.findChild(QCheckBox))
+        labels = [label.text() for label in card.findChildren(QLabel)]
+        for field in ('Application', 'Flatpak', tr['launcher.user'], '1 → 2', '≤', 'Summary'):
+            self.assertIn(field, ' '.join(labels))
+
     def test_six_package_upgrade_summary_wraps_without_unnecessary_scrollbars(self):
         i18n = I18n(*get_locale_keys('ru'), *get_locale_keys('en'))
         self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
@@ -90,6 +101,18 @@ class ConfirmationDialogTest(TestCase):
                 scroll = dialog.findChild(QScrollArea)
                 note = next(widget for widget in widgets
                             if isinstance(widget, QLabel) and widget.text() == i18n['action.update.debget_scope'])
+                preview = next(w for w in widgets if hasattr(w, 'details'))
+                self.assertTrue(preview.details.isHidden())
+                self.assertTrue(note.isVisible())
+                self.assertIn(f'Flatpak: {len(rows)}', preview.findChild(QLabel).text())
+                if work_area.height() == 680:
+                    self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+                with patch('dylathleen.view.qt.qt_utils.dialog_work_area', return_value=work_area):
+                    preview.findChild(QCheckBox).click()
+                    self.qt.processEvents()
+                self.assertTrue(preview.details.isVisible())
+                self.assertEqual(len(preview.details.text().splitlines()), len(rows))
+                self.assertGreaterEqual(preview.details.height(), preview.details.heightForWidth(preview.details.width()))
                 self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
                 self.assertEqual(scroll.verticalScrollBar().maximum() > 0, needs_scroll)
                 self.assertTrue(note.wordWrap())

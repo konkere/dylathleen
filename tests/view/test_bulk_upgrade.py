@@ -292,9 +292,8 @@ class BulkUpgradeTest(TestCase):
         with patch.object(self.debget, '_ask', wraps=self.debget._ask) as confirm:
             self.assertTrue(self.debget.bulk_upgrade(None, watcher))
         confirm.assert_called_once()
-        self.assertIn('debget-0', confirm.call_args.args[1])
-        self.assertIn('debget-1', confirm.call_args.args[1])
-        self.assertNotIn('debget-2', confirm.call_args.args[1])
+        preview, = confirm.call_args.args[2]
+        self.assertEqual(['debget-0', 'debget-1'], [req.pkg.deb_name for req in preview.requirements])
         self.api.BeginUpgrade.assert_called_once_with(['debget-0', 'debget-1'], (), signature='asas', timeout=125)
         self.assertEqual(2, self.debget._native.call_count)
 

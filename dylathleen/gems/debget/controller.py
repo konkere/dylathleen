@@ -14,7 +14,7 @@ import requests
 from dylathleen.api.abstract.controller import (InventoryState, SearchResult, SettingsController, SettingsView, SoftwareManager,
                                                 TransactionResult, UpgradeRequirement, UpgradeRequirements)
 from dylathleen.api.abstract.model import PackageUpdate
-from dylathleen.api.abstract.view import (FileChooserComponent, FormComponent, InputOption, MessageType, MultipleSelectComponent,
+from dylathleen.api.abstract.view import (UpgradePreview, FileChooserComponent, FormComponent, InputOption, MessageType, MultipleSelectComponent,
                                           PanelComponent, SelectViewType, SingleSelectComponent, TextInputComponent, TextInputType)
 from dylathleen.daemon import client as backend
 from dylathleen.api.paths import CONFIG_DIR, CACHE_DIR
@@ -383,11 +383,9 @@ class DebGetManager(SoftwareManager, SettingsController):
         if not packages:
             watcher.print(self.i18n['debget.no_pending_upgrades'])
             return False
-        selected = '\n'.join(f'{pkg.deb_name} ({pkg.version} → {pkg.latest_version})'
-                             if pkg.latest_version else f'{pkg.deb_name} ({pkg.version})' for pkg in packages)
         try:
-            self._ask(watcher, f"{selected}\n\n{self.i18n['action.update.debget_scope']}")
             requirements = UpgradeRequirements([], [], [UpgradeRequirement(pkg) for pkg in packages], [])
+            self._ask(watcher, self.i18n['action.update.debget_scope'], [UpgradePreview(requirements.to_upgrade)])
             watcher.set_operation_queue(packages)
             watcher.report_progress(Progress(Phase.AUTHORIZING))
             if watcher.should_stop():

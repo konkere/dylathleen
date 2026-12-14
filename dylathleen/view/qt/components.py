@@ -1096,6 +1096,11 @@ def new_spacer(min_width: Optional[int] = None, min_height: Optional[int] = None
 def to_widget(comp: ViewComponent, i18n: I18n, parent: QWidget = None) -> QWidget:
     from dylathleen.gems.debget.editor_model import RecipeEditorComponent
 
+    from dylathleen.api.abstract.view import UpgradePreview
+
+    if isinstance(comp, UpgradePreview):
+        from dylathleen.view.qt.upgrade_preview import UpgradePreviewQt
+        return UpgradePreviewQt(comp.requirements, i18n)
     if isinstance(comp, RecipeEditorComponent):
         from dylathleen.gems.debget.editor import RecipeEditor
         return RecipeEditor(comp)

@@ -16,7 +16,6 @@ from typing import List, Type, Set, Tuple, Optional, Pattern
 
 import requests
 from PyQt5.QtCore import QThread, pyqtSignal, QObject
-from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import QWidget
 
 from dylathleen.api import user
@@ -24,7 +23,7 @@ from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.controller import SoftwareManager, UpgradeRequirement, UpgradeRequirements, SoftwareAction
 from dylathleen.api.abstract.handler import ProcessWatcher
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage, CustomSoftwareAction
-from dylathleen.api.abstract.view import MessageType, MultipleSelectComponent, InputOption, TextComponent, \
+from dylathleen.api.abstract.view import UpgradePreview, MessageType, MultipleSelectComponent, InputOption, TextComponent, \
     FormComponent, ViewComponent
 from dylathleen.api.exception import NoInternetException, OperationOutcomeUnknown
 from dylathleen.api.progress import OperationQueue, Outcome, Phase, Progress, ProgressEvent, package_key
@@ -37,7 +36,6 @@ from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.package_actions import select_upgrade_targets
 from dylathleen.view.qt.package_list import PackageFilters, select_packages
-from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.view_model import PackageView, PackageViewStatus
 from dylathleen.view.util.translation import I18n
 
@@ -208,9 +206,7 @@ class UpgradeSelected(AsyncAction):
         if req.pkg.installed:
             icon_path = req.pkg.get_disk_icon_path()
 
-            if not icon_path:
-                icon_path = req.pkg.get_type_icon_path()
-            elif not os.path.isfile(icon_path) or QIcon.fromTheme(icon_path).isNull():
+            if not icon_path or not os.path.isfile(icon_path):
                 icon_path = req.pkg.get_type_icon_path()
 
         else:
@@ -429,7 +425,7 @@ class UpgradeSelected(AsyncAction):
         blocked = tuple(req.pkg for req in requirements.cannot_upgrade or ())
         can_upgrade = bool(targets)
         if can_upgrade:
-            comps.append(self._download_form(requirements.to_upgrade, 'action.update.label_to_upgrade'))
+            comps.append(UpgradePreview(requirements.to_upgrade))
 
         if requirements.related_downloads:
             comps.append(self._download_form(requirements.related_downloads, 'action.update.related_downloads'))
@@ -439,7 +435,9 @@ class UpgradeSelected(AsyncAction):
         download_size_text = f"{self.i18n['action.update.download_size']}: {self._download_label(downloads)}"
 
         comps.insert(0, TextComponent(f'{disc_size_text} ({download_size_text})', size=14, word_wrap=True))
-        comps.insert(1, TextComponent(''))
+        for req in downloads + (requirements.cannot_upgrade or []) + (requirements.to_remove or []):
+            if req.reason:
+                comps.append(TextComponent(escape(f'{req.pkg.name}: {req.reason}'), word_wrap=True))
 
         if self.manager.system_upgrade_targets(requirements).get('deb-get'):
             comps.append(TextComponent(self.i18n['action.update.debget_scope'], word_wrap=True))
@@ -451,10 +449,9 @@ class UpgradeSelected(AsyncAction):
             trim_choice = MultipleSelectComponent(None, [InputOption(self.i18n['action.trim_disk.ask'], True)])
             comps.append(trim_choice)
 
-        screen_width = get_current_screen_geometry(self._parent_widget).width()
         if not self.request_confirmation(title=self.i18n['action.update.summary'].capitalize(), body='', components=comps,
                                          confirmation_label=self.i18n['proceed'].capitalize(), deny_label=self.i18n['cancel'].capitalize(),
-                                         confirmation_button=can_upgrade, min_width=int(0.45 * screen_width)):
+                                         confirmation_button=can_upgrade, min_width=460):
             raise UpgradeCancelled()
 
         if self.should_stop():
