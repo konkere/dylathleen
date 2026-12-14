@@ -1062,7 +1062,7 @@ class ManageWindow(QWidget):
         self._page_update_check = selection.show_update_checks
         context = (queries[0], self._gen_filters()._replace(name=queries[1]))
         table = self.table_apps
-        previous = table.model().package_at(table.rowAt(0)) if follow_active else None
+        previous = table.scroll_anchor() if follow_active else None
         table.prepare_columns(self.matched_packages, context, self.display_limit)
         anchor = None
         if self._saved_table and not any(queries) and self.matched_packages:
@@ -1099,7 +1099,7 @@ class ManageWindow(QWidget):
         self.page_index = page.index
         self.pkgs = page.packages
         self.table_apps.stop_file_downloader()
-        self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check, page=True, top=top)
+        self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check, page=page.index, top=top)
         self.inspector.render(force=True)
         self.pager.show()
         self.previous_page.setVisible(page.last_index > 0)

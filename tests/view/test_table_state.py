@@ -158,6 +158,14 @@ class TableStateTest(PackageWindowTest):
         self.assertEqual(4, table.rowAt(0))
         self.assertIsNone(table.active_package())
 
+    def test_unscrolled_restart_shows_the_new_first_row(self):
+        self.window.display_limit = 1
+        self.refresh_installed([flatpak(2), flatpak(3)])
+        table = self.restart([flatpak(1), flatpak(2), flatpak(3)], limit=1)
+        self.assertEqual(0, self.window.page_index)
+        self.assertEqual('App 1', self.window.pkgs[0].name)
+        self.assertIsNone(table.active_package())
+
     def test_temporary_search_does_not_replace_inventory_or_save_text(self):
         apps = [flatpak(i) for i in range(30)]
         self.refresh_installed(apps)

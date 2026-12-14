@@ -127,6 +127,7 @@ class PackagesTable(QTableView):
         self._page_capacity = 0
         self._rows_dirty = False
         self._scroll_anchor = None
+        self._current_page = 0
         self._column_timer = QTimer(self, singleShot=True)
         self._column_timer.timeout.connect(self._fit_columns)
         self._column_timer.start(0)
@@ -262,9 +263,17 @@ class PackagesTable(QTableView):
     def _should_download_icon(pkg):
         return bool(pkg.model.status == PackageStatus.READY and pkg.model.icon_url and RE_URL.match(pkg.model.icon_url))
 
-    def update_packages(self, pkgs: List[PackageView], update_check_enabled: bool = True, *, page=False, top=None):
+    def scroll_anchor(self):
+        # At the start of the list a refresh should show the new first row,
+        # even if the old first row has moved to another page.
+        if self._current_page or self.verticalScrollBar().value():
+            return self._table_model.package_at(self.rowAt(0))
+
+    def update_packages(self, pkgs: List[PackageView], update_check_enabled: bool = True, *,
+                        page: Optional[int] = None, top: Optional[PackageView] = None):
         self._scroll_anchor = top
-        if not page:
+        self._current_page = page or 0
+        if page is None:
             self.prepare_columns(pkgs, None, 0)
         # A page may hide the active package temporarily. Only user selection
         # and a change to the underlying list clear its saved key.

@@ -26,7 +26,7 @@ def save_table_state(settings, table):
     state = {
         'active': _token(active),
         'column': PackageColumn(table.currentIndex().column()).name if active is not None else None,
-        'top': _token(table.model().package_at(table.rowAt(0))),
+        'top': _token(table.scroll_anchor()),
         'widths': table.column_preferences(),
     }
     settings.setValue(SETTINGS_KEY, json.dumps(state))
