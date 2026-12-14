@@ -4,7 +4,7 @@ from logging import Logger
 from typing import Iterable, List, Optional
 
 from PyQt5.QtCore import QEvent, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer, pyqtSignal
-from PyQt5.QtGui import QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
+from PyQt5.QtGui import QFont, QFontMetrics, QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, QToolButton, QWidget, \
     QHeaderView, QMessageBox, QLabel, QHBoxLayout, QSizePolicy
 
@@ -121,6 +121,11 @@ class PackagesTable(QTableView):
         self.placeholder_icon = QIcon(resource.get_path('img/application-placeholder.svg'))
         self._launch_icon = QIcon(resource.get_path('img/lucide/play.svg'))
         self._column_hints = None
+        self._headings = {}
+        self._column_context = None
+        self._measurement_rows = ()
+        self._page_capacity = 0
+        self._rows_dirty = False
         self._column_timer = QTimer(self, singleShot=True)
         self._column_timer.timeout.connect(self._fit_columns)
         self._column_timer.start(0)
@@ -202,11 +207,13 @@ class PackagesTable(QTableView):
     def update_package(self, pkg: PackageView):
         row = self._table_model.row_for(pkg)
         if row >= 0:
+            if self._column_hints is not None:
+                self._reserve_controls((pkg,), self._column_hints[0])
             previous = QApplication.focusWidget()
             column = next((col for col in PackageColumn if self._editor_contains(row, col, previous)), None)
             button_name = previous.objectName() if column is not None else ''
             self._update_row(row)
-            self._invalidate_column_sizes()
+            self._schedule_layout()
             if column is not None:
                 editor = self.indexWidget(self._table_model.index(row, column))
                 button = editor.findChild(QToolButton, button_name) if editor is not None else None
@@ -250,7 +257,9 @@ class PackagesTable(QTableView):
     def _should_download_icon(pkg):
         return bool(pkg.model.status == PackageStatus.READY and pkg.model.icon_url and RE_URL.match(pkg.model.icon_url))
 
-    def update_packages(self, pkgs: List[PackageView], update_check_enabled: bool = True):
+    def update_packages(self, pkgs: List[PackageView], update_check_enabled: bool = True, *, page=False):
+        if not page:
+            self.prepare_columns(pkgs, None, 0)
         # A page may hide the active package temporarily. Only user selection
         # and a change to the underlying list clear its saved key.
         with QSignalBlocker(self.selectionModel()):
@@ -276,7 +285,7 @@ class PackagesTable(QTableView):
                 self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
         if not self.row_actions_visible():
             self.updateEditorGeometries()
-        self._invalidate_column_sizes()
+        self._schedule_layout()
 
     def row_actions_visible(self) -> bool:
         return not any(self.isColumnHidden(column) for column in self.ROW_ACTION_COLUMNS)
@@ -289,7 +298,7 @@ class PackagesTable(QTableView):
                 self.setColumnHidden(column, not visible)
         # Hidden columns keep their editors. Qt hides their controls only at the next geometry pass.
         self.updateEditorGeometries()
-        self._invalidate_column_sizes()
+        self._schedule_layout()
         if not visible and focus is not None and not focus.isVisible():
             self.setFocus(Qt.OtherFocusReason)
 
@@ -393,8 +402,57 @@ class PackagesTable(QTableView):
         col_type_icon.setToolTip(index.data(Qt.ToolTipRole))
         return col_type_icon
 
+    def _version_details(self, pkg: PackageView):
+        text = str(pkg.model.version or '?')
+        style = None
+        if pkg.model.version:
+            tooltip = self.i18n['version.installed'] if pkg.model.installed else self.i18n['version']
+        else:
+            tooltip = self.i18n['version.unknown']
+
+        if pkg.model.installed and pkg.model.update and not pkg.model.is_update_ignored():
+            style = 'update'
+            tooltip = pkg.model.get_update_tip() or self.i18n['version.installed_outdated']
+
+        if pkg.model.installed and pkg.model.is_update_ignored():
+            style = 'ignored'
+            tooltip = self.i18n['version.updates_ignored']
+
+        if pkg.model.installed and pkg.model.update and not pkg.model.is_update_ignored() and pkg.model.version and pkg.model.latest_version and pkg.model.version != pkg.model.latest_version:
+            tooltip = f"{tooltip} ({self.i18n['version.installed']}: {pkg.model.version}  |  " \
+                      f"{self.i18n['version.latest']}: {pkg.model.latest_version})"
+            text = f"{text} > {pkg.model.latest_version}"
+
+        if pkg.model.update and not pkg.model.is_update_ignored():
+            preview = pkg.model.update_version_label(self.i18n)
+            if preview:
+                text = preview
+                tooltip = preview
+
+        check_message = pkg.model.get_update_check_message()
+        if check_message:
+            tooltip = f'{tooltip}\n{check_message}'
+            status = pkg.model.get_update_check_label()
+            if status and not pkg.model.version:
+                text = status
+            else:
+                text = f'{text}\n{status or check_message}'
+
+        if is_installed_runtime(pkg):
+            model = pkg.model
+            if model.branch:
+                branch = self.i18n['flatpak.runtime.branch'].format(model.branch)
+                if text == '?':
+                    text = branch
+                elif text != model.branch:
+                    text = f'{text} · {branch}'
+            if model.ref:
+                tooltip = f'{tooltip}\n{model.ref}'
+        return text, tooltip, style
+
     def _version_widget(self, pkg: PackageView):
-        label_version = ElidedLabel(str(pkg.model.version if pkg.model.version else '?'))
+        text, tooltip, style = self._version_details(pkg)
+        label_version = ElidedLabel(text)
         label_version.setObjectName('app_version')
         label_version.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         label_version.setTextFormat(Qt.PlainText)
@@ -407,50 +465,10 @@ class PackagesTable(QTableView):
         item.layout().setSpacing(8)
         item.layout().addWidget(label_version, 1)
 
-        if pkg.model.version:
-            tooltip = self.i18n['version.installed'] if pkg.model.installed else self.i18n['version']
-        else:
-            tooltip = self.i18n['version.unknown']
-
-        if pkg.model.installed and pkg.model.update and not pkg.model.is_update_ignored():
-            label_version.setProperty('update', 'true')
-            tooltip = pkg.model.get_update_tip() or self.i18n['version.installed_outdated']
-
-        if pkg.model.installed and pkg.model.is_update_ignored():
-            label_version.setProperty('ignored', 'true')
-            tooltip = self.i18n['version.updates_ignored']
-
-        if pkg.model.installed and pkg.model.update and not pkg.model.is_update_ignored() and pkg.model.version and pkg.model.latest_version and pkg.model.version != pkg.model.latest_version:
-            tooltip = f"{tooltip} ({self.i18n['version.installed']}: {pkg.model.version}  |  " \
-                      f"{self.i18n['version.latest']}: {pkg.model.latest_version})"
-            label_version.setText(f"{label_version.text()} > {pkg.model.latest_version}")
-
-        if pkg.model.update and not pkg.model.is_update_ignored():
-            preview = pkg.model.update_version_label(self.i18n)
-            if preview:
-                label_version.setText(preview)
-                tooltip = preview
-
-        check_message = pkg.model.get_update_check_message()
-        if check_message:
-            tooltip = f'{tooltip}\n{check_message}'
-            status = pkg.model.get_update_check_label()
-            if status and not pkg.model.version:
-                label_version.setText(status)
-            else:
-                label_version.setText(f'{label_version.text()}\n{status or check_message}')
-
+        if style:
+            label_version.setProperty(style, 'true')
         if is_installed_runtime(pkg):
             model = pkg.model
-            if model.branch:
-                branch = self.i18n['flatpak.runtime.branch'].format(model.branch)
-                version = label_version.text()
-                if version == '?':
-                    label_version.setText(branch)
-                elif version != model.branch:
-                    label_version.setText(f'{version} · {branch}')
-            if model.ref:
-                tooltip = f'{tooltip}\n{model.ref}'
             action = model.pin_action()
             if action:
                 state = self.i18n['flatpak.pin.active' if model.pin_rules else 'flatpak.pin.inactive']
@@ -635,10 +653,12 @@ class PackagesTable(QTableView):
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() in (QEvent.FontChange, QEvent.StyleChange) and hasattr(self, '_column_timer'):
-            self._invalidate_column_sizes()
+            self._column_hints = None
+            self._headings = {}
+            self._schedule_layout()
 
-    def _invalidate_column_sizes(self):
-        self._column_hints = None
+    def _schedule_layout(self):
+        self._rows_dirty = True
         self._column_timer.start(0)
 
     def _fit_row_heights(self):
@@ -655,45 +675,114 @@ class PackagesTable(QTableView):
             if self.rowHeight(row) != height:
                 self.setRowHeight(row, height)
 
-    def _measure_columns(self, columns):
+    def prepare_columns(self, rows, context, limit):
+        """Measure the full selection once, independently of page order and row editors."""
+        self._measurement_rows = rows
+        capacity = min(limit, len(rows)) if limit > 0 else len(rows)
+        if context is None or self._column_context != context or not rows:
+            self._column_hints = None
+            self._page_capacity = 0
+        self._page_capacity = max(capacity, self._page_capacity)
+        self._column_context = context if rows else None
+        if self._column_hints is None:
+            self._column_hints = self._measure_columns()
+        else:
+            self._reserve_controls(rows, self._column_hints[0])
+
+    def _measure_columns(self):
         header = self.horizontalHeader()
-        minimums, preferred = {}, {}
-        for column in columns:
-            if column in self.FIXED_COLUMNS:
-                preferred[column] = minimums[column] = self.FIXED_COLUMNS[column]
-                continue
-            heading = max(header.minimumSectionSize(), header.sectionSizeHint(column))
-            editors = (editor for row in range(self._table_model.rowCount())
-                       if (editor := self.indexWidget(self._table_model.index(row, column))) is not None)
-            if column in self.TEXT_COLUMNS:
-                # Text headings can elide in a narrow viewport while embedded runtime controls keep their space.
-                editor_width = max((editor.minimumSizeHint().width() for editor in editors), default=0)
-                minimums[column] = max(header.minimumSectionSize(), editor_width)
-                preferred[column] = max(heading, self.sizeHintForColumn(column))
-            else:
-                # Qt's content measurements may sample rows on very large pages.
-                width = max((editor.sizeHint().width() for editor in editors), default=0)
-                preferred[column] = minimums[column] = max(heading, width)
+        minimums = {col: header.minimumSectionSize() for col in PackageColumn}
+        minimums.update(self.FIXED_COLUMNS)
+        preferred = dict(minimums)
+        font = self.font()
+        regular = QFontMetrics(font)
+        font.setWeight(QFont.DemiBold)
+        bold = QFontMetrics(font)
+        for row in self._measurement_rows:
+            model = row.model
+            name = model.get_display_name().strip() or '...'
+            preferred[PackageColumn.NAME] = max(preferred[PackageColumn.NAME], bold.horizontalAdvance(name) + 14)
+            publisher = (model.get_publisher() or '').strip() or self.i18n['unknown']
+            verified = 20 if model.is_trustable() else 0
+            preferred[PackageColumn.PUBLISHER] = max(preferred[PackageColumn.PUBLISHER],
+                                                     regular.horizontalAdvance(publisher) + 4 + verified)
+            text, _, style = self._version_details(row)
+            metrics = bold if style == 'update' else regular
+            width = max(metrics.horizontalAdvance(line) for line in text.split('\n')) + 4
+            if is_installed_runtime(row):
+                if model.pin_action():
+                    width += 8 + 26
+                elif model.ref:
+                    width += 8 + 54
+            preferred[PackageColumn.VERSION] = max(preferred[PackageColumn.VERSION], width)
+        self._measured_controls = set()
+        self._reserve_controls(self._measurement_rows, minimums)
         return minimums, preferred
 
+    def _reserve_controls(self, rows, minimums):
+        # A refresh can introduce a new action or runtime. Only increase the
+        # safety minimum for a new control, without refitting text to new data.
+        samples = {}
+        for row in rows:
+            model = row.model
+            if is_installed_runtime(row):
+                samples[PackageColumn.VERSION, bool(model.pin_action()), bool(model.ref)] = row
+                count = len(model.runtime_apps) if model.runtime_apps is not None else None
+                samples[PackageColumn.DESCRIPTION, count] = row
+            action = installation_action(row, self.i18n)
+            if action:
+                samples[PackageColumn.INSTALLATION, action.label] = row
+            samples[PackageColumn.ACTIONS, model.installed] = row
+
+        for key, row in samples.items():
+            if key in self._measured_controls:
+                continue
+            self._measured_controls.add(key)
+            column = key[0]
+            if column == PackageColumn.DESCRIPTION:
+                widget = self._runtime_widget(row, '', '')
+            elif column == PackageColumn.VERSION:
+                widget = self._version_widget(row)
+            elif column == PackageColumn.INSTALLATION:
+                widget = self._installation_widget(row)
+            else:
+                widget = self._actions_widget(row)
+            widget.setParent(self.viewport())
+            widget.ensurePolished()
+            hint = widget.minimumSizeHint() if column in self.TEXT_COLUMNS else widget.sizeHint()
+            minimums[column] = max(minimums[column], hint.width())
+            widget.setParent(None)
+            widget.deleteLater()
+
     def _fit_columns(self):
-        columns = tuple(column for column in PackageColumn if not self.isColumnHidden(column))
-        if self._column_hints is None or columns != self._column_hints[0]:
+        if self._rows_dirty:
+            self._rows_dirty = False
             self._fit_row_heights()
-            self._column_hints = columns, *self._measure_columns(columns)
-        _, minimums, preferred = self._column_hints
+        if self._column_hints is None:
+            self._column_hints = self._measure_columns()
+        minimums, preferred = self._column_hints
+        header = self.horizontalHeader()
+        columns = tuple(column for column in PackageColumn if not self.isColumnHidden(column))
+        # Hidden sections report a zero hint. Measure after the page sets
+        # visibility, reserving arrow space even in relevance order.
+        if self._headings.keys() != set(columns):
+            shown = header.isSortIndicatorShown()
+            header.setSortIndicatorShown(True)
+            self._headings = {col: header.sectionSizeHint(col) for col in columns}
+            header.setSortIndicatorShown(shown)
         available = self.viewport().width()
         if available <= 0:
             return
-        widths = {column: max(minimums[column], min(preferred[column],
-                                                  int(available * self.TEXT_WIDTH_LIMITS.get(column, 1))))
-                  for column in columns}
-
-        # A text width cap should not hide the sorted heading when there is room.
-        header = self.horizontalHeader()
-        section = header.sortIndicatorSection()
-        if header.isSortIndicatorShown() and section in widths and section in self.TEXT_COLUMNS:
-            widths[section] = max(widths[section], header.sectionSizeHint(section))
+        # Keep the same gutter on a short last page without adding a disabled scrollbar.
+        if (self._page_capacity * self.verticalHeader().defaultSectionSize() > self.viewport().height()
+                and not self.verticalScrollBar().isVisible()):
+            available -= self.verticalScrollBar().sizeHint().width()
+        widths = {}
+        for column in columns:
+            cap = int(available * self.TEXT_WIDTH_LIMITS.get(column, 1))
+            widths[column] = max(minimums[column], min(preferred[column], cap))
+            if column not in self.FIXED_COLUMNS:
+                widths[column] = max(widths[column], self._headings[column])
 
         overflow = sum(widths.values()) - available
         for column in self.TEXT_COLUMNS:

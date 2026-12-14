@@ -1056,6 +1056,8 @@ class ManageWindow(QWidget):
         self.table_apps.retain_active_package(chain(self.pkgs_available, self.pkgs_installed))
         self.matched_packages = self._ordered(selection.packages)
         self._page_update_check = selection.show_update_checks
+        context = (queries, self._gen_filters()._replace(name=name.strip()))
+        self.table_apps.prepare_columns(self.matched_packages, context, self.display_limit)
         if follow_active:
             self._follow_active_package()
         self._render_page()
@@ -1076,7 +1078,7 @@ class ManageWindow(QWidget):
         self.page_index = page.index
         self.pkgs = page.packages
         self.table_apps.stop_file_downloader()
-        self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check)
+        self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check, page=True)
         self.inspector.render(force=True)
         self.pager.show()
         self.previous_page.setVisible(page.last_index > 0)
