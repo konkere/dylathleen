@@ -9,7 +9,6 @@ from unittest.mock import Mock, patch
 from PyQt5.QtWidgets import QApplication, QWidget
 
 from dylathleen.commons import update_schedule
-from dylathleen.stylesheet import read_user_themes
 from dylathleen.view.core import profile
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
@@ -46,22 +45,22 @@ class PreviewProfileTest(TestCase):
         config['updates']['periodic_interval'] = 10
         preview.save_config(config)
         SaveTheme('knight').run()
-        self.assertEqual('knight', CoreConfigManager().get_config()['ui']['theme'])
+        self.assertEqual('workspace-dark', CoreConfigManager().get_config()['ui']['theme'])
         self.assertEqual(str(self.preview.config_dir / 'config.yml'), preview.file_path)
         with patch.object(update_schedule, 'system_minutes', return_value=None):
             self.assertEqual(35, update_schedule.current_minutes())
 
         self.preview.logs_dir.mkdir(parents=True)
-        self.preview.themes_dir.mkdir(parents=True)
-        theme = self.preview.themes_dir / 'custom.qss'
+        themes_dir = Path(os.environ['XDG_DATA_HOME']) / self.preview.command / 'themes'
+        themes_dir.mkdir(parents=True)
+        theme = themes_dir / 'custom.qss'
         theme.write_text('QWidget { color: black; }')
-        self.assertEqual({str(theme): str(theme)}, read_user_themes())
         manager = Mock()
         util.clean_app_files([manager])
         manager.clear_data.assert_not_called()
         self.assertFalse(self.preview.config_dir.exists())
         self.assertFalse(self.preview.cache_dir.exists())
-        self.assertTrue(self.preview.themes_dir.is_dir())
+        self.assertEqual(theme.read_text(), 'QWidget { color: black; }')
         self.assertEqual(before, self.stable_path.read_bytes())
         self.assertEqual('{}', shared.read_text())
 

@@ -22,7 +22,6 @@ from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
 from dylathleen.commons.html import bold, description_text
 from dylathleen.context import set_theme
-from dylathleen.stylesheet import read_all_themes_metadata, ThemeMetadata
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.tray_client import notify_tray
@@ -185,7 +184,10 @@ class ManageWindow(QWidget):
         layout.setColumnStretch(1, 1)
         # One minimum across both rows keeps opening the log from growing the window.
         # It reserves no space for the panel while the log is closed.
-        self._workspace_minimum = QSpacerItem(0, self.MIN_WORKSPACE_HEIGHT, QSizePolicy.Minimum, QSizePolicy.Minimum)
+        # Reserve the extra line height of the heading, controls, status and
+        # progress labels up front when a larger desktop font is in use.
+        self._workspace_height = self.MIN_WORKSPACE_HEIGHT + 6 * max(0, self.fontMetrics().height() - 17)
+        self._workspace_minimum = QSpacerItem(0, self._workspace_height, QSizePolicy.Minimum, QSizePolicy.Minimum)
         layout.addItem(self._workspace_minimum, 0, 1, 2, 1)
         self.navigator = QWidget(self)
         self.navigator.setObjectName('navigator')
@@ -244,7 +246,7 @@ class ManageWindow(QWidget):
         self.search_bar.inp_search.setAccessibleName(i18n['manage_window.catalogue_search'])
         self.search_bar.search_button.setAccessibleName(i18n['window_manage.search_bar.button_tooltip'])
         self.search_bar.setMaximumWidth(360)
-        heading_row.addWidget(self.search_bar, 2)
+        heading_row.addWidget(self.search_bar, 2, Qt.AlignVCenter)
         self.comp_manager.register_component(SEARCH_BAR, self.search_bar)
 
         self.view_button = QPushButton(i18n['manage_window.view'])
@@ -966,7 +968,7 @@ class ManageWindow(QWidget):
             return
         frame = self.frameGeometry().size() - self.size()
         available = area.size() - frame
-        height = min(self.MIN_WORKSPACE_HEIGHT, available.height())
+        height = min(self._workspace_height, available.height())
         if self._workspace_minimum.sizeHint().height() != height:
             self._workspace_minimum.changeSize(0, height, QSizePolicy.Minimum, QSizePolicy.Minimum)
             self.layout().invalidate()
@@ -1888,34 +1890,23 @@ class ManageWindow(QWidget):
         else:
             self._show_console_errors()
 
-    def _map_theme_action(self, theme: ThemeMetadata, menu: QMenu) -> QAction:
-        def _change_theme():
-            set_theme(theme_key=theme.key, app=QApplication.instance(), logger=self.context.logger)
-            apply_workspace_style(self, theme.key)
-            self.thread_save_theme.theme_key = theme.key
-            self.thread_save_theme.start()
-
-        action = QAction(theme.get_i18n_name(self.i18n), menu)
-        description = theme.get_i18n_description(self.i18n)
-        if description:
-            action.setToolTip(description)
-        action.setCheckable(True)
-        action.triggered.connect(_change_theme)
-        return action
+    def _change_theme(self, key):
+        set_theme(key, QApplication.instance(), self.context.logger)
+        apply_workspace_style(self, key)
+        self.config['ui']['theme'] = key
+        # A second start on a running QThread is ignored by Qt.
+        self.thread_save_theme.wait()
+        self.thread_save_theme.theme_key = key
+        self.thread_save_theme.start()
 
     def _populate_themes_menu(self, menu: QMenu):
         menu.clear()
-        current_key = workspace_theme_key(CoreConfigManager().get_config()['ui']['theme'])
-        themes = sorted((theme for theme in read_all_themes_metadata()
-                         if not theme.abstract and (not theme.default or theme.key in WORKSPACE_PALETTES)),
-                        key=lambda theme: (theme.key != current_key, theme.get_i18n_name(self.i18n)))
-        if not themes or themes[0].key != current_key:
-            invalid = menu.addAction(self.i18n['manage_window.bt_themes.option.invalid'])
-            invalid.setEnabled(False)
-        for theme in themes:
-            action = self._map_theme_action(theme, menu)
-            action.setChecked(theme.key == current_key)
-            menu.addAction(action)
+        current = workspace_theme_key(self.config['ui']['theme'])
+        for key in WORKSPACE_PALETTES:
+            action = menu.addAction(self.i18n['theme.' + key])
+            action.setCheckable(True)
+            action.setChecked(key == current)
+            action.triggered.connect(lambda checked, selected=key: self._change_theme(selected))
 
     def reload(self):
         self.thread_reload.start()
@@ -1934,6 +1925,7 @@ class ManageWindow(QWidget):
             self._cancel_package_action()
             event.ignore()
             return
+        self.thread_save_theme.wait()
         # needs to be stopped to avoid a Qt exception/crash
         self.table_apps.stop_file_downloader(wait=True)
         if not any(self._queries):

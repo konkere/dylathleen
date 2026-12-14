@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dylathleen import DISPLAY_NAME, __app_name__, __version__
-from dylathleen.api.paths import CACHE_DIR, CONFIG_DIR, LOGS_DIR, USER_THEMES_DIR
+from dylathleen.api.paths import CACHE_DIR, CONFIG_DIR, LOGS_DIR
 
 
 @dataclass(frozen=True)
@@ -15,7 +15,6 @@ class InterfaceProfile:
     version: str
     config_dir: Path
     cache_dir: Path
-    themes_dir: Path
     logs_dir: Path
 
     @property
@@ -24,7 +23,7 @@ class InterfaceProfile:
 
 
 _profile = InterfaceProfile(__app_name__, DISPLAY_NAME, __version__, Path(CONFIG_DIR), Path(CACHE_DIR),
-                            Path(USER_THEMES_DIR), Path(LOGS_DIR))
+                            Path(LOGS_DIR))
 
 
 def get_profile() -> InterfaceProfile:
@@ -41,6 +40,4 @@ def activate_preview(version: str) -> None:
     command = 'dylathleen-preview'
     config_dir = _xdg_dir('XDG_CONFIG_HOME', '.config') / command
     cache_dir = _xdg_dir('XDG_CACHE_HOME', '.cache') / command
-    themes_dir = _xdg_dir('XDG_DATA_HOME', '.local/share') / command / 'themes'
-    _profile = InterfaceProfile(command, 'Dylath-Leen Preview', version, config_dir, cache_dir,
-                                themes_dir, cache_dir / 'logs')
+    _profile = InterfaceProfile(command, 'Dylath-Leen Preview', version, config_dir, cache_dir, cache_dir / 'logs')

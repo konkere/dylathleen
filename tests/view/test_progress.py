@@ -1,4 +1,3 @@
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
 
@@ -8,6 +7,7 @@ from PyQt5.QtWidgets import QApplication, QStyle, QStyleOptionButton, QVBoxLayou
 from dylathleen.api.progress import OperationQueue, Outcome, Phase, Progress, ProgressEvent, QueueProgress, StopMode
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.qt.progress import OperationProgressPanel
+from dylathleen.view.qt.workspace_style import common_style
 from dylathleen.view.qt.window import ManageWindow
 from dylathleen.view.util.translation import I18n, get_locale_keys
 
@@ -56,7 +56,7 @@ class ProgressPanelTest(TestCase):
                 font = root.font()
                 font.setPointSize(16)
                 root.setFont(font)
-                style = Path('dylathleen/view/resources/style/default/default.qss').read_text()
+                style = common_style('workspace-light')
                 root.setStyleSheet(style)
                 i18n = I18n(language, get_locale_keys(language)[1], 'en', {})
                 panel = OperationProgressPanel(i18n, root)

@@ -77,8 +77,8 @@ grep -q '"dylathleen", "Dylath-Leen"' "$work/stable.properties"
 grep -q '"dylathleen-preview", "Dylath-Leen Preview"' "$work/preview.properties"
 grep -q "= $stable_pid\$" "$work/stable.properties"
 grep -q "= $preview_pid\$" "$work/preview.properties"
-grep -q '/style/light/light.qss' "$work/stable.log"
-grep -q '/style/knight/knight.qss' "$work/preview.log"
+grep -Eq '/style/light/light.qss|Built-in theme: workspace-light' "$work/stable.log"
+grep -q 'Built-in theme: workspace-dark' "$work/preview.log"
 cp "$stable_config" "$work/stable-config"
 
 wmctrl -i -r "$(printf '0x%x' "$preview_window")" -e 0,305,185,1040,550

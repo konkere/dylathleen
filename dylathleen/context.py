@@ -1,18 +1,18 @@
-import os
 import sys
 from logging import Logger
 from typing import Tuple
 
+from PyQt5.QtGui import QFont, QFontDatabase
 from PyQt5.QtWidgets import QApplication
 
-from dylathleen.stylesheet import process_theme, read_default_themes, read_user_themes, read_theme_metada
+from dylathleen.stylesheet import workspace_theme_key
+from dylathleen.view.qt.workspace_style import application_palette, common_style
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.qt_utils import no_cyclic_collection
 from dylathleen.view.util import util, translation
 from dylathleen.view.util.translation import I18n
 
 DEFAULT_I18N_KEY = 'en'
-PROPERTY_HARDCODED_STYLESHEET = 'hcqss'
 
 
 def new_qt_application(app_config: dict, logger: Logger, quit_on_last_closed: bool = False, name: str = None) -> QApplication:
@@ -24,19 +24,10 @@ def new_qt_application(app_config: dict, logger: Logger, quit_on_last_closed: bo
     app.setApplicationVersion(profile.version)
     app.setWindowIcon(util.get_default_icon()[1])
 
-    if app_config['ui']['qt_style']:
-        app.setStyle(str(app_config['ui']['qt_style']))
-    else:
-        app.setStyle('fusion')
-
-    app.setProperty('qt_style', app.style().objectName().lower())
-
-    theme_key = app_config['ui']['theme'].strip() if app_config['ui']['theme'] else None
-    set_theme(theme_key=theme_key, app=app, logger=logger)
-
-    if not app_config['ui']['system_theme']:
-        app.setPalette(app.style().standardPalette())
-
+    ui = app_config['ui']
+    app.setStyle('Fusion')
+    apply_font(app, ui.get('font_family'), ui.get('font_size'))
+    set_theme(ui['theme'], app, logger)
     return app
 
 
@@ -66,47 +57,22 @@ def apply_style_sheet(app: QApplication, style_sheet: str):
         app.setStyleSheet(style_sheet)
 
 
+def apply_font(app: QApplication, family=None, size=None):
+    """Missing or unavailable preferences independently restore the desktop defaults."""
+    if app.property('system_font') is None:
+        app.setProperty('system_font', app.font())
+    font = QFont(app.property('system_font'))
+    if isinstance(family, str) and family.strip() in QFontDatabase().families():
+        font.setFamily(family.strip())
+    if type(size) in (float, int) and 0 < size <= 512:
+        font.setPointSizeF(size)
+    with no_cyclic_collection():
+        app.setFont(font)
+
+
 def set_theme(theme_key: str, app: QApplication, logger: Logger):
-    if not theme_key:
-        logger.warning("config: no theme defined")
-    else:
-        available_themes = {}
-        default_themes = read_default_themes()
-        available_themes.update(default_themes)
-
-        theme_file = None
-
-        if '/' in theme_key:
-            if os.path.isfile(theme_key):
-                user_sheets = read_user_themes()
-
-                if user_sheets:
-                    available_themes.update(user_sheets)
-
-                    if theme_key in user_sheets:
-                        theme_file = theme_key
-        else:
-            theme_file = default_themes.get(theme_key)
-
-        if theme_file:
-            with open(theme_file) as f:
-                theme_str = f.read()
-
-            if not theme_str:
-                logger.warning("theme file '{}' has no content".format(theme_file))
-            else:
-                base_metadata = read_theme_metada(key=theme_key, file_path=theme_file)
-
-                if base_metadata.abstract:
-                    logger.warning("theme file '{}' is abstract (abstract = true) and cannot be loaded".format(theme_file))
-                else:
-                    processed = process_theme(file_path=theme_file,
-                                              metadata=base_metadata,
-                                              theme_str=theme_str,
-                                              available_themes=available_themes)
-
-                    if processed:
-                        apply_style_sheet(app, processed[0])
-                        logger.info("theme file '{}' loaded".format(theme_file))
-                    else:
-                        logger.warning("theme file '{}' could not be interpreted and processed".format(theme_file))
+    key = workspace_theme_key(theme_key)
+    with no_cyclic_collection():
+        app.setPalette(application_palette(key))
+        app.setStyleSheet(common_style(key))
+    logger.info('Built-in theme: %s', key)

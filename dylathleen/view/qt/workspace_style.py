@@ -2,58 +2,54 @@ from functools import lru_cache
 from pathlib import Path
 from string import Template
 
-from PyQt5.QtGui import QColor
+from PyQt5.QtGui import QColor, QFontInfo, QPalette
+from PyQt5.QtWidgets import QApplication
 
+from dylathleen.stylesheet import WORKSPACE_PALETTES, workspace_theme_key
 from dylathleen.view.qt.inspector import ICON_AREA
 from dylathleen.view.util import resource
 
 
-LIGHT = dict(
-    current='#28785c', uncertain='#876000', outdated='#a83e48',
-    background='#f4f6f8', surface='#ffffff', soft='#edf1f5', line='#d6dce3',
-    text='#273444', muted='#5d6b7b', disabled='#6d7988', accent='#426d9c',
-    primary='#426d9c', primary_text='#ffffff', selected='#e0eaf6', stripe='#f7f9fb',
-    hover='#edf2f7', green='#28785c', warning='#96591b', red='#a83e48', check='check-white',
-)
-
-DARK = dict(
-    current='#85c9a9', uncertain='#f5cb65', outdated='#f49499',
-    background='#242a32', surface='#2c333d', soft='#303945', line='#46515e',
-    text='#e5e9ef', muted='#a3afbf', disabled='#9ba6b7', accent='#83a5ce',
-    primary='#3c638d', primary_text='#ffffff', selected='#354b65', stripe='#29313b',
-    hover='#374352', green='#85c9a9', warning='#e1b06b', red='#e78d94', check='check-white',
-)
-
-DRACULA = dict(
-    current='#50fa7b', uncertain='#f1fa8c', outdated='#ff5555',
-    background='#21222c', surface='#282a36', soft='#343746', line='#51566c',
-    text='#f8f8f2', muted='#bcc4dc', disabled='#a5afcd', accent='#bd93f9',
-    primary='#bd93f9', primary_text='#282a36', selected='#44475a', stripe='#2f3140',
-    hover='#353747', green='#50fa7b', warning='#ffb86c', red='#ff6e6e', check='check-dark',
-)
-
-WORKSPACE_PALETTES = {'workspace-light': LIGHT, 'workspace-dark': DARK, 'workspace-dracula': DRACULA}
-LEGACY_THEMES = {
-    'light': 'workspace-light',
-    'darcula': 'workspace-dark',
-    'knight': 'workspace-dark',
-    'sublime': 'workspace-dark',
-}
+def application_palette(key):
+    colors = WORKSPACE_PALETTES[key]
+    palette = QPalette(QColor(colors['surface']))
+    roles = {
+        'background': (QPalette.Window,), 'surface': (QPalette.Base, QPalette.Button, QPalette.ToolTipBase),
+        'text': (QPalette.WindowText, QPalette.Text, QPalette.ButtonText, QPalette.ToolTipText,
+                 QPalette.HighlightedText),
+        'muted': (QPalette.PlaceholderText,), 'accent': (QPalette.Link, QPalette.LinkVisited),
+        'selected': (QPalette.Highlight,), 'stripe': (QPalette.AlternateBase,),
+        'line': (QPalette.Mid,), 'soft': (QPalette.Midlight,), 'red': (QPalette.BrightText,),
+    }
+    for token, group in roles.items():
+        for role in group:
+            palette.setColor(role, QColor(colors[token]))
+    for role in (*roles['text'], QPalette.PlaceholderText):
+        palette.setColor(QPalette.Disabled, role, QColor(colors['disabled']))
+    return palette
 
 
-def workspace_theme_key(theme_key):
-    return LEGACY_THEMES.get(theme_key, theme_key)
+@lru_cache(maxsize=2)
+def _template(name):
+    return Template(Path(resource.get_path(f'style/{name}.qss')).read_text(encoding='utf-8'))
 
 
-@lru_cache(maxsize=1)
-def _stylesheet():
-    return Template(Path(resource.get_path('style/workspace.qss')).read_text(encoding='utf-8'))
+def _render(name, colors):
+    # Qt has already applied the desktop DPI. Keep type hierarchy relative to the chosen font.
+    px = QFontInfo(QApplication.font()).pixelSize()
+    return _template(name).substitute(colors, icons=resource.get_path('img/workspace'), icon_area=ICON_AREA,
+                                      radius=5, gap=6, inset=8, control=max(28, px + 9),
+                                      small=max(1, round(px * .78)), compact=max(1, round(px * .85)),
+                                      heading=px + 9, title=px + 4, count=px + 2)
+
+
+def common_style(key):
+    return _render('common', WORKSPACE_PALETTES[key])
 
 
 def apply_workspace_style(window, theme_key):
-    palette = WORKSPACE_PALETTES.get(workspace_theme_key(theme_key), LIGHT)
-    window.table_apps.description_color = QColor(palette['muted'])
-    # A style sheet min-height replaces the minimum a widget sets itself, so the sheet owns the launch icon size.
-    window.setStyleSheet(_stylesheet().substitute(palette, icons=resource.get_path('img/workspace'), icon_area=ICON_AREA))
-    window.inspector.colors = palette
+    colors = WORKSPACE_PALETTES[workspace_theme_key(theme_key)]
+    window.table_apps.description_color = QColor(colors['muted'])
+    window.setStyleSheet(_render('workspace', colors))
+    window.inspector.colors = colors
     window.inspector.render(force=True)

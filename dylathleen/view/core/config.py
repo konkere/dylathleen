@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from dylathleen.api.paths import CONFIG_DIR
+from dylathleen.stylesheet import DEFAULT_THEME, workspace_theme_key
 from dylathleen.commons.config import YAMLConfigManager, save_yaml_atomically
 from dylathleen.commons.update_schedule import DEFAULT_MINUTES, valid_minutes
 from dylathleen.view.core.profile import get_profile
@@ -21,6 +22,10 @@ class CoreConfigManager(YAMLConfigManager):
         current_config = current_config.copy()
         current_config.pop('backup', None)
         YAMLConfigManager.merge_config(base_config, current_config)
+        ui = base_config['ui']
+        ui['theme'] = workspace_theme_key(ui.get('theme'))
+        ui.pop('system_theme', None)
+        ui.pop('qt_style', None)
 
     def save_config(self, config_obj):
         save_yaml_atomically(Path(self.file_path), config_obj)
@@ -52,12 +57,12 @@ class CoreConfigManager(YAMLConfigManager):
                     'default_icon': None,
                     'updates_icon': None
                 },
-                'qt_style': 'fusion',
                 'hdpi': True,
                 "auto_scale": False,
                 "scale_factor": 1.0,
-                'theme': 'workspace-light' if get_profile().preview else 'light',
-                'system_theme': False
+                'theme': DEFAULT_THEME,
+                'font_family': None,
+                'font_size': None,  # points, independent of the Qt scale factor
 
             },
             'download': {

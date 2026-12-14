@@ -1,19 +1,25 @@
 QWidget#manage_window, QWidget#workspace, QWidget#workspace_content, QWidget#workspace_controls,
 QWidget#workspace_commands, QWidget#table_filters, QWidget#table_container, QWidget#pager,
 QWidget#workspace QSearchBar { background: $background; color: $text; }
+QWidget#navigator QPushButton, QListWidget#type_navigator,
+QWidget#workspace QPushButton, QWidget#workspace QToolButton, QSearchBar QLineEdit#inp_search,
+QWidget#operation_area QPushButton, QWidget#operation_area QCheckBox, QWidget#workspace QCheckBox,
+PackagesTable#table_packages, PackagesTable QLabel, QWidget#inspector_body QLabel[detail="caption"] {
+    font-size: ${compact}px;
+}
 QWidget#navigator { background: $soft; border-right: 1px solid $line; }
 QWidget#navigator_formats, QLabel[nav_heading="true"] { background: $soft; }
 QLabel[nav_heading="true"] {
-    color: $muted; font-size: 11px; font-weight: 700; padding-left: 8px;
+    color: $muted; font-size: ${small}px; font-weight: 700; padding-left: 8px;
 }
 QLabel#workspace_heading {
-    background: transparent; color: $text; font-size: 23px; font-weight: 700; padding: 4px 0;
+    background: transparent; color: $text; font-size: ${heading}px; font-weight: 700; padding: 4px 0;
 }
 
 QWidget#navigator QPushButton, QWidget#operation_area QPushButton, QWidget#workspace QPushButton,
 QWidget#workspace QToolButton {
-    background: $surface; color: $text; border: 1px solid $line; border-radius: 5px;
-    min-height: 28px; margin: 0; padding: 0 10px; font-size: 12px; font-weight: 400;
+    background: $surface; color: $text; border: 1px solid $line; border-radius: ${radius}px;
+    min-height: ${control}px; margin: 0; padding: 0 10px; font-weight: 400;
 }
 QWidget#navigator QPushButton:hover, QWidget#operation_area QPushButton:hover, QWidget#workspace QPushButton:hover,
 QWidget#workspace QToolButton:hover { background: $hover; }
@@ -46,11 +52,11 @@ QWidget#workspace QPushButton#view_mode::menu-indicator {
 }
 
 QListWidget#type_navigator {
-    background: $soft; color: $text; border: 0; font-size: 12px;
+    background: $soft; color: $text; border: 0;
     selection-background-color: $selected; selection-color: $text; outline: 0;
 }
 QListWidget#type_navigator::item {
-    min-height: 28px; margin: 1px 0; padding: 0 8px; border: 1px solid transparent; border-radius: 5px;
+    min-height: ${control}px; margin: 1px 0; padding: 0 ${inset}px; border: 1px solid transparent; border-radius: ${radius}px;
 }
 QListWidget#type_navigator[compact="true"]::item { padding: 0; }
 QListWidget#type_navigator::item:hover:!selected { background: $hover; }
@@ -62,13 +68,13 @@ QSearchBar QLineEdit#inp_search {
     background: $surface; color: $text; border: 1px solid $line;
     border-right: 0; border-top-left-radius: 5px; border-bottom-left-radius: 5px;
     border-top-right-radius: 0; border-bottom-right-radius: 0;
-    min-height: 28px; max-height: 28px; height: 28px; margin: 0; padding: 0 8px;
-    selection-background-color: $selected; selection-color: $text; font-size: 12px;
+    min-height: ${control}px; max-height: ${control}px; height: ${control}px; margin: 0; padding: 0 ${inset}px;
+    selection-background-color: $selected; selection-color: $text;
 }
 QWidget#workspace QSearchBar QPushButton#search_button {
     background: $surface; border: 1px solid $line; border-left: 0;
     border-top-left-radius: 0; border-bottom-left-radius: 0;
-    min-height: 28px; max-height: 28px; height: 28px; padding: 0 7px;
+    min-height: ${control}px; max-height: ${control}px; height: ${control}px; padding: 0 7px;
     qproperty-icon: url("$icons/search.svg"); qproperty-iconSize: 14px 14px;
 }
 QWidget#workspace QSearchBar#name_filter QPushButton#search_button { qproperty-icon: url("$icons/filter.svg"); }
@@ -77,7 +83,7 @@ QWidget#workspace QSearchBar QPushButton#search_button[focused="true"] { border-
 QWidget#workspace QSearchBar QPushButton#search_button:hover { background: $hover; }
 
 QWidget#operation_area QCheckBox, QWidget#workspace QCheckBox {
-    background: transparent; color: $text; spacing: 6px; font-size: 12px; font-weight: 400;
+    background: transparent; color: $text; spacing: ${gap}px; font-weight: 400;
     padding: 3px; border: 1px solid transparent; border-radius: 4px;
 }
 QWidget#operation_area QCheckBox:hover, QWidget#workspace QCheckBox:hover { background: $hover; }
@@ -91,7 +97,7 @@ QWidget#operation_area QCheckBox::indicator:checked, QWidget#workspace QCheckBox
     background: $primary; border-color: $primary; image: url("$icons/$check.svg");
 }
 QWidget#operation_area QCheckBox::indicator:disabled, QWidget#workspace QCheckBox::indicator:disabled { background: $soft; border-color: $line; }
-QWidget#operation_area QCheckBox#check_details::indicator:disabled:checked { background: $primary; }
+QWidget#operation_area QCheckBox::indicator:disabled:checked, QWidget#workspace QCheckBox::indicator:disabled:checked { background: $primary; }
 
 QWidget#workspace QPushButton#bt_refresh {
     qproperty-icon: url("$icons/refresh.svg"); qproperty-iconSize: 14px 14px;
@@ -101,32 +107,32 @@ QWidget#workspace QPushButton#bt_upgrade {
     qproperty-icon: url("$icons/up-$check.svg"); qproperty-iconSize: 14px 14px;
 }
 QWidget#workspace QPushButton#bt_upgrade:hover { border-color: $primary_text; }
-QWidget#workspace QPushButton#bt_upgrade:focus { border-color: $accent; }
+QWidget#workspace QPushButton#bt_upgrade:focus { border-color: $primary_text; }
 QWidget#workspace QPushButton#bt_upgrade:disabled { background: $soft; color: $disabled; border-color: $line; }
 
 PackagesTable#table_packages {
     background: $surface; alternate-background-color: $stripe; color: $text;
     selection-background-color: $selected; selection-color: $text;
-    border: 1px solid $line; border-radius: 5px; font-size: 12px;
+    border: 1px solid $line; border-radius: ${radius}px;
 }
 PackagesTable#table_packages::item { border-bottom: 1px solid $line; padding-left: 4px; padding-right: 4px; }
 PackagesTable#table_packages::item:selected:active:focus { border: 1px solid $accent; }
 PackagesTable QHeaderView {
-    background: $soft; color: $muted; border: 0; font-size: 11px; font-weight: 700;
+    background: $soft; color: $muted; border: 0; font-size: ${small}px; font-weight: 700;
 }
 PackagesTable QHeaderView::section {
     background: $soft; color: $muted; border: 0; border-bottom: 1px solid $line;
-    min-height: 28px; padding: 0 4px; font-size: 11px; font-weight: 700;
+    min-height: ${control}px; padding: 0 4px; font-size: ${small}px; font-weight: 700;
 }
 PackagesTable QCustomToolbar, PackagesTable QWidget[container="true"],
 PackagesTable QWidget[spacer="true"] { background: transparent; }
-PackagesTable QLabel { background: transparent; color: $text; font-size: 12px; }
+PackagesTable QLabel { background: transparent; color: $text; }
 PackagesTable QLabel#app_version[update="true"] { color: $warning; font-weight: 600; }
 PackagesTable QLabel#app_version[ignored="true"], PackagesTable QLabel#app_description { color: $muted; }
 PackagesTable QLabel:disabled, PackagesTable QLabel#app_version:disabled[update="true"] { color: $disabled; }
 
 QWidget#workspace PackagesTable QToolButton {
-    min-height: 22px; min-width: 22px; padding: 0; margin: 0; font-size: 11px;
+    min-height: 22px; min-width: 22px; padding: 0; margin: 0; font-size: ${small}px;
 }
 QWidget#workspace PackagesTable QToolButton[text_only="true"] {
     min-width: 0; max-width: 500px; padding: 0 7px; font-weight: 400;
@@ -147,57 +153,39 @@ QWidget#workspace PackagesTable UpgradeToggleButton[toggled="true"]:enabled {
 QWidget#workspace PackagesTable UpgradeToggleButton[toggled="true"]:hover,
 QWidget#workspace PackagesTable UpgradeToggleButton[toggled="true"]:focus { border-color: $accent; }
 
-QWidget#pager QLabel { background: transparent; color: $muted; font-size: 11px; }
+QWidget#pager QLabel { background: transparent; color: $muted; font-size: ${small}px; }
 QWidget#workspace QWidget#pager QToolButton { min-width: 24px; min-height: 22px; padding: 0; }
 QWidget#log_divider { background: $line; border-radius: 3px; }
 QWidget#log_divider:hover { background: $accent; }
 QWidget#operation_area { background: $background; border-top: 1px solid $line; }
-QWidget#operation_area QLabel { background: transparent; color: $muted; font-size: 11px; }
+QWidget#operation_area QLabel { background: transparent; color: $muted; font-size: ${small}px; }
 QWidget#operation_area QLabel#label_status { font-weight: 400; letter-spacing: 0px; }
 QWidget#operation_area QLabel#label_status[ready="true"] { color: $green; }
-QWidget#operation_area QPlainTextEdit { background: $surface; color: $text; border: 1px solid $line; border-radius: 5px; }
+QWidget#operation_area QPlainTextEdit { background: $surface; color: $text; border: 1px solid $line; border-radius: ${radius}px; }
 QWidget#operation_area QProgressBar { background: $soft; border: 0; border-radius: 3px; }
 QWidget#operation_area QProgressBar::chunk { background: $primary; border-radius: 3px; }
 QWidget#operation_area OperationProgressPanel { background: transparent; }
 
-PackagesTable QScrollBar:vertical { width: 10px; }
-PackagesTable QScrollBar:horizontal { height: 10px; }
-PackagesTable QScrollBar { background: $soft; margin: 0; }
-PackagesTable QScrollBar::handle { background: $muted; border: 2px solid $soft; border-radius: 5px; }
-PackagesTable QScrollBar::handle:vertical { min-height: 24px; }
-PackagesTable QScrollBar::handle:horizontal { min-width: 24px; }
-PackagesTable QScrollBar::add-line, PackagesTable QScrollBar::sub-line { width: 0; height: 0; }
-PackagesTable QScrollBar::add-page, PackagesTable QScrollBar::sub-page { background: transparent; }
-
-QWidget#navigator QMenu, QMenu#view_mode_menu {
-    background: $surface; color: $text; border: 1px solid $line; padding: 4px;
-}
-QWidget#navigator QMenu::item, QMenu#view_mode_menu::item { padding: 5px 25px 5px 20px; }
-QWidget#navigator QMenu::item:selected, QMenu#view_mode_menu::item:selected { background: $selected; color: $text; }
-QWidget#navigator QMenu::item:disabled, QMenu#view_mode_menu::item:disabled { color: $disabled; }
-QWidget#navigator QMenu::right-arrow { image: url("$icons/chevron-right.svg"); width: 11px; height: 11px; }
-
 QScrollArea#inspector { background: $surface; border: 0; border-left: 1px solid $line; }
 QWidget#inspector_body { background: $surface; }
 QWidget#inspector_body QLabel {
-    color: $text; background: transparent; padding: 0; margin: 0; border: none; font-size: 13px;
+    color: $text; background: transparent; padding: 0; margin: 0; border: none;
 }
-QWidget#inspector_body QLabel[detail="title"] { font-size: 18px; font-weight: 700; }
-QWidget#inspector_body QLabel[detail="caption"] { color: $muted; font-size: 12px; }
-QWidget#inspector_body QLabel[detail="column"] { color: $muted; font-size: 11px; }
+QWidget#inspector_body QLabel[detail="title"] { font-size: ${title}px; font-weight: 700; }
+QWidget#inspector_body QLabel[detail="caption"] { color: $muted; }
+QWidget#inspector_body QLabel[detail="column"] { color: $muted; font-size: ${small}px; }
 QWidget#inspector_body QLabel[detail="current"] { color: $current; font-weight: 600; }
 QWidget#inspector_body QLabel[detail="outdated"] { color: $outdated; font-weight: 600; }
 QWidget#inspector_body QLabel[detail="uncertain"] { color: $uncertain; font-weight: 600; }
-QWidget#workspace QWidget#inspector_body QPushButton { padding: 0 3px; font-size: 13px; }
+QWidget#workspace QWidget#inspector_body QPushButton { padding: 0 3px; }
 QWidget#workspace QWidget#inspector_body QPushButton[counter="total"]:enabled {
-    font-size: 16px; font-weight: 700; background: $selected; color: $text;
+    font-size: ${count}px; font-weight: 700; background: $selected; color: $text;
 }
 QWidget#workspace QWidget#inspector_body QPushButton[counter]:hover:enabled {
     border-color: $accent; background: $hover;
 }
 QWidget#workspace QScrollArea#inspector QPushButton[action="true"] {
-    font-size: 13px;
-    text-align: left; padding: 0 9px; min-height: 30px; qproperty-iconSize: 16px 16px;
+    text-align: left; padding: 0 5px; min-height: 30px; qproperty-iconSize: 16px 16px;
 }
 QWidget#workspace QWidget#inspector_body QPushButton#inspector_uninstall { color: $red; }
 QWidget#workspace QWidget#inspector_body QPushButton#inspector_uninstall:disabled { color: $disabled; }
@@ -209,3 +197,9 @@ QWidget#workspace QToolButton#inspector_launch:hover,
 QWidget#workspace QToolButton#inspector_launch:pressed,
 QWidget#workspace QToolButton#inspector_launch:focus,
 QWidget#workspace QToolButton#inspector_launch:disabled { background: transparent; }
+PackagesTable QLabel#icon_publisher_verified {
+    qproperty-scaledContents: true; qproperty-pixmap: url("$icons/verified.svg");
+    min-height: 10px; max-height: 10px; min-width: 10px; max-width: 10px;
+}
+QWidget#workspace PackagesTable QToolButton#flatpak_pin { min-width: 24px; min-height: 24px; }
+QWidget#workspace PackagesTable QToolButton#app_run { padding: 2px; }
