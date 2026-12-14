@@ -1,11 +1,16 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from PyQt5.QtCore import QPoint
+from PyQt5.QtCore import QEvent, QPoint, QSettings, Qt
+from PyQt5.QtGui import QMouseEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QPushButton
 
+from dylathleen.api.progress import Phase, Progress, QueueProgress
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.view.qt.progress import OperationLog
 from tests.view.package_window import PackageWindowTest
 
 
@@ -21,7 +26,10 @@ class OperationAreaTest(PackageWindowTest):
                     w.check_updates, w.check_apps, refresh, w.bt_upgrade)
 
         def positions():
-            return [(c.isVisible(), c.mapTo(w, QPoint()), c.size()) for c in controls]
+            # In compact mode the footer follows the bottom of the shortened navigator.
+            footer = w._navigator_buttons[1:]
+            return [(c.isVisible(), c.mapTo(w, QPoint()) - QPoint(0, w.navigator.height() if c in footer else 0),
+                     c.size()) for c in controls]
 
         for mode in ('full', 'normal', 'compact'):
             w.view_actions[mode].trigger()
@@ -44,3 +52,148 @@ class OperationAreaTest(PackageWindowTest):
                     self.assertEqual(before, positions())
                     self.assertEqual(enabled, [c.isEnabled() for c in controls])
                     self.assertEqual(2, len(w.pkgs_installed))
+
+    def test_log_and_progress_share_space_with_the_table_in_every_mode(self):
+        w = self.window
+        self.full_view()
+        self.refresh_installed([FlatpakApplication(id='org.app', name='App', installed=True)])
+        panel = w.operation_area
+        log = w.textarea_details
+        progress = w.operation_progress
+        for mode in ('full', 'normal', 'compact'):
+            with self.subTest(mode=mode):
+                w.view_actions[mode].trigger()
+                QTest.qWait(20)
+                original = w.geometry()
+                idle = w.table_apps.height()
+                self.assertEqual(0 if mode == 'compact' else w.navigator.width(), panel.x())
+                self.assertEqual(w.width(), panel.x() + panel.width())
+                self.assertEqual(w.height(), panel.y() + panel.height())
+                self.assertFalse(w.log_divider.isVisible())
+                self.assertFalse(progress.isVisible())
+                w._begin_action('Updating')
+                w._handle_console_option(True)
+                w._enable_cancel_action(w.thread_update)
+                w._update_action_output('line\n' * 40)
+                QTest.qWait(20)
+                self.assertTrue(progress.overall.isVisible())
+                self.assertLess(w.table_apps.height(), idle)
+                progress.render(Progress(Phase.APPLYING, label='App'), QueueProgress(4, succeeded=1))
+                for busy in (True, False):
+                    if not busy:
+                        w._finish_action()
+                    QTest.qWait(20)
+                    closed = w.table_apps.height()
+                    w.check_details.click()
+                    QTest.qWait(20)
+                    self.assertTrue(w.log_divider.isVisible())
+                    self.assertTrue(log.isVisible())
+                    self.assertGreaterEqual(log.viewport().height(), 4 * log.fontMetrics().lineSpacing())
+                    self.assertLess(w.table_apps.height(), closed)
+                    self.assertEqual(original, w.geometry())
+                    self.assertGreaterEqual(w.check_details.height(), w.check_details.sizeHint().height())
+                    self.assertLess(log.geometry().bottom(), w.check_details.y())
+                    self.assertEqual(busy, progress.current.isVisible())
+                    if busy:
+                        self.assertLess(progress.geometry().bottom(), log.y())
+                        self.assertTrue(progress.rect().contains(progress.cancel.geometry()))
+                    if mode == 'full':
+                        self.assertEqual(panel.y(), w.inspector.height())
+                    w.check_details.click()
+                    QTest.qWait(20)
+                    self.assertFalse(w.log_divider.isVisible())
+                    self.assertEqual(closed, w.table_apps.height())
+                w._handle_console_option(False)
+                QTest.qWait(20)
+                self.assertEqual(idle, w.table_apps.height())
+
+    def test_drag_persists_log_height_but_window_constraints_do_not(self):
+        w = self.window
+        self.full_view()
+        self.refresh_installed([])
+        log = w.textarea_details
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = str(Path(temp.name) / 'windows.ini')
+        log.settings = QSettings(path, QSettings.IniFormat)
+        w._handle_console_option(True)
+        w.check_details.click()
+        QTest.qWait(20)
+        geometry = w.geometry()
+        divider = w.log_divider
+
+        def drag(delta):
+            point = divider.rect().center()
+            QTest.mousePress(divider, Qt.LeftButton, pos=point)
+            target = point + QPoint(0, delta)
+            move = QMouseEvent(QEvent.MouseMove, target, divider.mapToGlobal(target),
+                               Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+            self.qt.sendEvent(divider, move)
+            QTest.qWait(20)
+            QTest.mouseRelease(divider, Qt.LeftButton, pos=point)
+            QTest.qWait(20)
+            self.assertEqual(geometry, w.geometry())
+
+        original = log.height()
+        drag(-64)
+        self.assertEqual(original + 64, log.height())
+        w.check_details.click()
+        w.check_details.click()
+        QTest.qWait(20)
+        self.assertEqual(original + 64, log.height())
+        w.resize(w.width(), 420)
+        QTest.qWait(20)
+        self.assertLess(log.height(), original + 64)
+        self.assertGreaterEqual(w.table_apps.viewport().height(), w.table_apps.verticalHeader().defaultSectionSize())
+        w.resize(geometry.size())
+        QTest.qWait(20)
+        self.assertEqual(original + 64, log.height())
+        restored = OperationLog(QSettings(path, QSettings.IniFormat))
+        self.assertEqual(log.height(), restored.sizeHint().height())
+        drag(800)
+        self.assertEqual(log.minimumHeight(), log.height())
+        drag(-900)
+        self.assertGreaterEqual(w.table_apps.viewport().height(), w.table_apps.verticalHeader().defaultSectionSize())
+
+    def test_post_upgrade_refresh_keeps_commands_and_error_output(self):
+        w = self.window
+        self.refresh_installed([FlatpakApplication(id='org.app', name='App', installed=True, update=True)])
+        refresh = w.findChild(QPushButton, 'bt_refresh')
+        with patch.object(w.thread_update, 'start'), patch.object(w.thread_refresh, 'start') as start, \
+                patch('dylathleen.view.qt.window.notify_tray'):
+            w.upgrade_selected()
+            w._update_action_output('failed')
+            w._finish_upgrade_selected({'types': {FlatpakApplication}, 'success': False})
+            start.assert_called_once()
+            self.assertTrue(refresh.isVisible())
+            self.assertFalse(refresh.isEnabled())
+            self.assertTrue(w.installed_button.isVisible())
+            self.assertFalse(w.check_details.isVisible())
+            w._finish_refresh_packages({'installed': None, 'types': None})
+            self.assertTrue(refresh.isEnabled())
+            self.assertTrue(w.check_details.isChecked())
+            self.assertTrue(w.log_divider.isVisible())
+            self.assertIn('failed', w.textarea_details.toPlainText())
+
+    def test_opening_details_at_minimum_height_does_not_resize_the_window(self):
+        w = self.window
+        self.full_view()
+        self.refresh_installed([])
+        for mode in ('full', 'normal', 'compact'):
+            with self.subTest(mode=mode):
+                w.view_actions[mode].trigger()
+                w.resize(1280, w.minimumSizeHint().height())
+                QTest.qWait(20)
+                original = w.geometry()
+                w._begin_action('Updating')
+                w._enable_cancel_action(w.thread_update)
+                w.operation_progress.render(Progress(Phase.APPLYING), QueueProgress(2))
+                w._handle_console_option(True)
+                w.check_details.click()
+                QTest.qWait(20)
+                self.assertEqual(original, w.geometry())
+                self.assertGreaterEqual(w.table_container.height(), w.table_apps.minimumHeight())
+                self.assertGreaterEqual(w.textarea_details.height(), w.textarea_details.minimumHeight())
+                self.assertTrue(w.operation_area.rect().contains(w.check_details.geometry()))
+                w._finish_action()
+                w._handle_console_option(False)

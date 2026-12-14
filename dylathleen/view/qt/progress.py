@@ -2,11 +2,75 @@ from html import escape
 
 from PyQt5.QtCore import QRect, QSize, Qt
 from PyQt5.QtGui import QPalette
-from PyQt5.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QStyle, \
+from PyQt5.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QStyle, \
     QStyleOptionButton, QStylePainter, QVBoxLayout, QWidget
 
 from dylathleen.api.progress import Phase, Progress
 from dylathleen.commons.view_utils import get_human_size_str
+
+
+class OperationLog(QPlainTextEdit):
+    HEIGHT_KEY = 'operations/log_height'
+
+    def __init__(self, settings):
+        super().__init__()
+        self.settings = settings
+        self.setObjectName('textarea_details')
+        self.setProperty('console', 'true')
+        self.setReadOnly(True)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumHeight(56)
+        self.preferred_height = 160
+        if settings is not None:
+            try:
+                height = int(settings.value(self.HEIGHT_KEY, self.preferred_height))
+                if self.minimumHeight() <= height <= self.maximumHeight():
+                    self.preferred_height = height
+            except (TypeError, ValueError, OverflowError):
+                pass
+
+    def minimumSizeHint(self):
+        return QSize(0, self.minimumHeight())
+
+    def sizeHint(self):
+        return QSize(0, self.preferred_height)
+
+
+class LogDivider(QWidget):
+    """Resize the log within the layout. Only a user drag changes the saved preference."""
+
+    def __init__(self, log):
+        super().__init__()
+        self.log = log
+        self.setObjectName('log_divider')
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setFixedHeight(7)
+        self.setCursor(Qt.SplitVCursor)
+        self._start = None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._start = event.globalY(), self.log.height(), self.log.preferred_height
+
+    def mouseMoveEvent(self, event):
+        if self._start is not None:
+            y, height, _ = self._start
+            self.log.preferred_height = max(self.log.minimumHeight(), height + y - event.globalY())
+            self.log.updateGeometry()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._start is not None:
+            _, height, preferred = self._start
+            self._start = None
+            if height == self.log.height():
+                self.log.preferred_height = preferred
+                self.log.updateGeometry()
+                return
+            self.log.preferred_height = self.log.height()
+            self.log.updateGeometry()
+            if self.log.settings is not None:
+                self.log.settings.setValue(self.log.HEIGHT_KEY, self.log.preferred_height)
+                self.log.settings.sync()
 
 
 class ProgressCancelButton(QPushButton):
@@ -54,6 +118,7 @@ class OperationProgressPanel(QWidget):
         self.setSizePolicy(policy)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
         self.current_label = self._label()
         self.current = self._bar('progress_operation_current', 7)
         self.overall_label = self._label()

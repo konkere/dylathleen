@@ -9,8 +9,8 @@ from typing import List, Type, Set, Tuple, Optional
 from PyQt5.QtCore import Qt, pyqtSignal, QEvent, QRect, QSize, QTimer
 from PyQt5.QtGui import QIcon, QCursor, QCloseEvent, QShowEvent
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QAction, QActionGroup, \
-    QLabel, QPlainTextEdit, QPushButton, QApplication, QSizePolicy, \
-    QMenu, QHBoxLayout, QToolButton
+    QLabel, QGridLayout, QPushButton, QApplication, QSizePolicy, \
+    QMenu, QHBoxLayout, QSpacerItem, QToolButton
 
 from dylathleen.api import user
 from dylathleen.api.abstract.cache import MemoryCache
@@ -43,7 +43,7 @@ from dylathleen.view.qt.package_sort import FIELDS, PackageSort, ordered_package
 from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.package_table_delegate import ElidedLabel
 from dylathleen.view.qt.package_type_list import PackageTypeList
-from dylathleen.view.qt.progress import OperationProgressPanel
+from dylathleen.view.qt.progress import LogDivider, OperationLog, OperationProgressPanel
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.screenshots import ScreenshotsDialog
@@ -103,10 +103,25 @@ GROUP_UPPER_BAR = 4
 GROUP_LOWER_BTS = 5
 
 
+class WorkspaceGrid(QGridLayout):
+    """Leave room for wrapped controls before assigning spare height to the log."""
+
+    def setGeometry(self, rect):
+        window = self.parentWidget()
+        if hasattr(window, 'operation_area'):
+            width = rect.width() - window.navigator.width()
+            available = rect.height() - window.workspace.heightForWidth(width)
+            maximum = max(window.operation_area.minimumSizeHint().height(), available)
+            if window.operation_area.maximumHeight() != maximum:
+                window.operation_area.setMaximumHeight(maximum)
+        super().setGeometry(rect)
+
+
 class ManageWindow(QWidget):
     NAVIGATOR_WIDTH = 200
     COMPACT_NAVIGATOR_WIDTH = 52
     PREFERRED_SIZE = QSize(1120, 650)
+    MIN_WORKSPACE_HEIGHT = 420
     VIEW_MODE_KEY = 'manage_window_view'
 
     signal_user_res = pyqtSignal(bool)
@@ -145,22 +160,27 @@ class ManageWindow(QWidget):
         self.icon_app = icon
         self.setWindowIcon(self.icon_app)
 
-        layout = QHBoxLayout(self)
+        layout = WorkspaceGrid(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.navigator = QWidget()
+        layout.setRowStretch(0, 1)
+        layout.setColumnStretch(1, 1)
+        # One minimum across both rows keeps opening the log from growing the window.
+        # It reserves no space for the panel while the log is closed.
+        self._workspace_minimum = QSpacerItem(0, self.MIN_WORKSPACE_HEIGHT, QSizePolicy.Minimum, QSizePolicy.Minimum)
+        layout.addItem(self._workspace_minimum, 0, 1, 2, 1)
+        self.navigator = QWidget(self)
         self.navigator.setObjectName('navigator')
         navigation = QVBoxLayout(self.navigator)
         navigation.setContentsMargins(10, 14, 11, 10)
         navigation.setSpacing(5)
-        layout.addWidget(self.navigator)
 
         self.workspace = QWidget()
         self.workspace.setObjectName('workspace')
         workspace = QVBoxLayout(self.workspace)
         workspace.setContentsMargins(0, 0, 0, 0)
         workspace.setSpacing(0)
-        layout.addWidget(self.workspace, 1)
+        layout.addWidget(self.workspace, 0, 1)
 
         overview = QLabel(i18n['manage_window.navigator.overview'].upper())
         overview.setProperty('nav_heading', True)
@@ -344,7 +364,9 @@ class ManageWindow(QWidget):
         self._order_dirty = False
         self._metadata_sort = QTimer(self, singleShot=True)
         self._metadata_sort.timeout.connect(self._resort_metadata)
-        self.table_apps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        # Keep a header and a row, but let the log use space beyond that minimum.
+        self.table_apps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.table_apps.setMinimumHeight(72)
         self.table_container.layout().addWidget(self.table_apps)
 
         content_layout.addWidget(self.table_container, 1)
@@ -378,14 +400,13 @@ class ManageWindow(QWidget):
         pager_layout.addWidget(self.next_page)
         self.pager.hide()
 
-        self.operation_area = QWidget()
+        self.operation_area = QWidget(self)
         self.operation_area.setObjectName('operation_area')
         operation_layout = QVBoxLayout(self.operation_area)
-        operation_layout.setContentsMargins(15, 8, 15, 8)
-        workspace.addWidget(self.operation_area)
+        operation_layout.setContentsMargins(15, 4, 15, 4)
+        operation_layout.setSpacing(3)
 
         status_row = QHBoxLayout()
-        operation_layout.addLayout(status_row)
         self.label_status = QLabel()
         self.label_status.setObjectName('label_status')
         self.label_status.setWordWrap(True)
@@ -402,14 +423,11 @@ class ManageWindow(QWidget):
         status_row.addWidget(self.check_details)
         self.comp_manager.register_component(CHECK_DETAILS, self.check_details)
 
-        self.textarea_details = QPlainTextEdit(self)
-        self.textarea_details.setObjectName('textarea_details')
-        self.textarea_details.setProperty('console', 'true')
-        self.textarea_details.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.textarea_details.setMinimumHeight(72)
-        operation_layout.addWidget(self.textarea_details)
-        self.textarea_details.setVisible(False)
-        self.textarea_details.setReadOnly(True)
+        self.textarea_details = OperationLog(window_settings)
+        self.log_divider = LogDivider(self.textarea_details)
+        operation_layout.addWidget(self.log_divider)
+        self.log_divider.hide()
+        self.textarea_details.hide()
 
         self.label_substatus = QLabel()
         self.label_substatus.setObjectName('label_substatus')
@@ -500,6 +518,8 @@ class ManageWindow(QWidget):
         self._action_label = ''
         self._cancel_label_key = 'cancel'
         operation_layout.addWidget(self.operation_progress)
+        operation_layout.addWidget(self.textarea_details, 1)
+        operation_layout.addLayout(status_row)
 
         self.filter_only_apps = True
         self.filter_only_verified = False
@@ -576,6 +596,11 @@ class ManageWindow(QWidget):
             width = max(self.NAVIGATOR_WIDTH,
                         max(widget.sizeHint().width() for widget in labels) + margins[0] + margins[2])
         self.navigator.setFixedWidth(width)
+        grid = self.layout()
+        grid.removeWidget(self.navigator)
+        grid.removeWidget(self.operation_area)
+        grid.addWidget(self.navigator, 0, 0, 1 if compact else 2, 1)
+        grid.addWidget(self.operation_area, 1, 0 if compact else 1, 1, -1)
         # Propagate pane minimums before fitting the outer frame to a new screen.
         self.table_container.parentWidget().layout().activate()
         self.workspace.layout().activate()
@@ -856,9 +881,14 @@ class ManageWindow(QWidget):
         area = self._work_area
         if area is None or area.isEmpty():
             return
+        frame = self.frameGeometry().size() - self.size()
+        available = area.size() - frame
+        height = min(self.MIN_WORKSPACE_HEIGHT, available.height())
+        if self._workspace_minimum.sizeHint().height() != height:
+            self._workspace_minimum.changeSize(0, height, QSizePolicy.Minimum, QSizePolicy.Minimum)
+            self.layout().invalidate()
+            self.layout().activate()
         if self._view_mode == 'full':
-            frame = self.frameGeometry().size() - self.size()
-            available = area.size() - frame
             minimum = self.minimumSizeHint()
             if minimum.width() > available.width() or minimum.height() > available.height():
                 self._view_mode = 'normal'
@@ -867,8 +897,7 @@ class ManageWindow(QWidget):
         if self.isMaximized() or self.isFullScreen() or self.isMinimized():
             return
 
-        chrome = self.frameGeometry().size() - self.size()
-        size = self.size().boundedTo(area.size() - chrome)
+        size = self.size().boundedTo(available)
         if size != self.size():
             self.resize(size)
         frame = self.frameGeometry()
@@ -901,10 +930,8 @@ class ManageWindow(QWidget):
             QTimer.singleShot(0, self._fit_to_work_area)
 
     def _handle_console(self, checked: bool):
-        if checked:
-            self.textarea_details.show()
-        else:
-            self.textarea_details.hide()
+        self.log_divider.setVisible(bool(checked))
+        self.textarea_details.setVisible(bool(checked))
 
     def _handle_console_option(self, enable: bool):
         if enable:
@@ -912,7 +939,7 @@ class ManageWindow(QWidget):
 
         self.comp_manager.set_component_visible(CHECK_DETAILS, enable)
         self.check_details.setChecked(False)
-        self.textarea_details.hide()
+        self._handle_console(False)
 
     def begin_refresh_packages(self, pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
                                after_transaction: bool = False):

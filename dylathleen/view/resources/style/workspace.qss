@@ -10,18 +10,18 @@ QLabel#workspace_heading {
     background: transparent; color: $text; font-size: 23px; font-weight: 700; padding: 4px 0;
 }
 
-QWidget#navigator QPushButton, QWidget#workspace QPushButton,
+QWidget#navigator QPushButton, QWidget#operation_area QPushButton, QWidget#workspace QPushButton,
 QWidget#workspace QToolButton {
     background: $surface; color: $text; border: 1px solid $line; border-radius: 5px;
     min-height: 28px; margin: 0; padding: 0 10px; font-size: 12px; font-weight: 400;
 }
-QWidget#navigator QPushButton:hover, QWidget#workspace QPushButton:hover,
+QWidget#navigator QPushButton:hover, QWidget#operation_area QPushButton:hover, QWidget#workspace QPushButton:hover,
 QWidget#workspace QToolButton:hover { background: $hover; }
-QWidget#navigator QPushButton:pressed, QWidget#workspace QPushButton:pressed,
+QWidget#navigator QPushButton:pressed, QWidget#operation_area QPushButton:pressed, QWidget#workspace QPushButton:pressed,
 QWidget#workspace QToolButton:pressed { background: $selected; }
-QWidget#navigator QPushButton:focus, QWidget#workspace QPushButton:focus,
+QWidget#navigator QPushButton:focus, QWidget#operation_area QPushButton:focus, QWidget#workspace QPushButton:focus,
 QWidget#workspace QToolButton:focus { border-color: $accent; }
-QWidget#navigator QPushButton:disabled, QWidget#workspace QPushButton:disabled,
+QWidget#navigator QPushButton:disabled, QWidget#operation_area QPushButton:disabled, QWidget#workspace QPushButton:disabled,
 QWidget#workspace QToolButton:disabled { background: $soft; color: $disabled; }
 
 QWidget#navigator QPushButton {
@@ -76,21 +76,21 @@ QSearchBar QLineEdit#inp_search:focus,
 QWidget#workspace QSearchBar QPushButton#search_button[focused="true"] { border-color: $accent; }
 QWidget#workspace QSearchBar QPushButton#search_button:hover { background: $hover; }
 
-QWidget#workspace QCheckBox {
+QWidget#operation_area QCheckBox, QWidget#workspace QCheckBox {
     background: transparent; color: $text; spacing: 6px; font-size: 12px; font-weight: 400;
     padding: 3px; border: 1px solid transparent; border-radius: 4px;
 }
-QWidget#workspace QCheckBox:hover { background: $hover; }
-QWidget#workspace QCheckBox:focus { border-color: $accent; }
-QWidget#workspace QCheckBox:disabled { color: $disabled; }
-QWidget#workspace QCheckBox::indicator {
+QWidget#operation_area QCheckBox:hover, QWidget#workspace QCheckBox:hover { background: $hover; }
+QWidget#operation_area QCheckBox:focus, QWidget#workspace QCheckBox:focus { border-color: $accent; }
+QWidget#operation_area QCheckBox:disabled, QWidget#workspace QCheckBox:disabled { color: $disabled; }
+QWidget#operation_area QCheckBox::indicator, QWidget#workspace QCheckBox::indicator {
     width: 12px; height: 12px; border: 1px solid $line; border-radius: 3px; background: $surface;
 }
-QWidget#workspace QCheckBox::indicator:unchecked { image: none; }
-QWidget#workspace QCheckBox::indicator:checked {
+QWidget#operation_area QCheckBox::indicator:unchecked, QWidget#workspace QCheckBox::indicator:unchecked { image: none; }
+QWidget#operation_area QCheckBox::indicator:checked, QWidget#workspace QCheckBox::indicator:checked {
     background: $primary; border-color: $primary; image: url("$icons/$check.svg");
 }
-QWidget#workspace QCheckBox::indicator:disabled { background: $soft; border-color: $line; }
+QWidget#operation_area QCheckBox::indicator:disabled, QWidget#workspace QCheckBox::indicator:disabled { background: $soft; border-color: $line; }
 
 QWidget#workspace QPushButton#bt_refresh {
     qproperty-icon: url("$icons/refresh.svg"); qproperty-iconSize: 14px 14px;
@@ -148,6 +148,8 @@ QWidget#workspace PackagesTable UpgradeToggleButton[toggled="true"]:focus { bord
 
 QWidget#pager QLabel { background: transparent; color: $muted; font-size: 11px; }
 QWidget#workspace QWidget#pager QToolButton { min-width: 24px; min-height: 22px; padding: 0; }
+QWidget#log_divider { background: $line; border-radius: 3px; }
+QWidget#log_divider:hover { background: $accent; }
 QWidget#operation_area { background: $background; border-top: 1px solid $line; }
 QWidget#operation_area QLabel { background: transparent; color: $muted; font-size: 11px; }
 QWidget#operation_area QLabel#label_status { font-weight: 400; letter-spacing: 0px; }
