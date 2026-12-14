@@ -11,7 +11,7 @@ from PyQt5.QtCore import Qt, pyqtSignal, QEvent, QRect, QSize, QTimer
 from PyQt5.QtGui import QIcon, QCursor, QCloseEvent, QShowEvent
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QAction, QActionGroup, \
     QLabel, QGridLayout, QPushButton, QApplication, QSizePolicy, \
-    QMenu, QHBoxLayout, QSpacerItem, QToolButton
+    QMenu, QHBoxLayout, QSpacerItem, QToolButton, QStackedLayout
 
 from dylathleen.api import user
 from dylathleen.api.abstract.cache import MemoryCache
@@ -31,6 +31,7 @@ from dylathleen.view.qt.about import AboutDialog
 from dylathleen.view.qt.apps_table import PackagesTable
 from dylathleen.view.qt.components import QtComponentsManager, to_widget, QSearchBar, QCustomToolbar
 from dylathleen.view.qt.dialog import ConfirmationDialog
+from dylathleen.view.qt.upgrade_preview import UpgradeConfirmation, UpgradePreviewQt
 from dylathleen.view.qt.flow_layout import FlowLayout
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
@@ -361,7 +362,9 @@ class ManageWindow(QWidget):
         self.table_container = QWidget()
         self.table_container.setObjectName('table_container')
         self.table_container.setContentsMargins(0, 0, 0, 0)
-        self.table_container.setLayout(QVBoxLayout())
+        self._upgrade_confirmation = None
+        self._action_scroll = self._plan_scroll = None
+        self.table_container.setLayout(QStackedLayout())
         self.table_container.layout().setContentsMargins(0, 0, 0, 0)
 
         self.table_apps = PackagesTable(parent=self,
@@ -766,6 +769,22 @@ class ManageWindow(QWidget):
             notice = escape(self._operation_notice).replace('\n', '<br>')
             body = f'<p>{notice}</p>' + (body or '')
             self._operation_notice = None
+        if any(isinstance(widget, UpgradePreviewQt) for widget in extra_widgets or ()):
+            worker = self.sender()
+            if worker.should_stop():
+                worker.confirm(False)
+                return
+            page = UpgradeConfirmation(msg, body, extra_widgets, self.i18n)
+            self._plan_scroll = self._action_scroll
+            self._upgrade_confirmation = page
+            stack = self.table_container.layout()
+            stack.addWidget(page)
+            stack.setCurrentWidget(page)
+            self.bt_cancel_action.hide()
+            page.answered.connect(lambda accepted: self._answer_upgrade(page, worker, accepted))
+            page.setFocus()
+            return
+
         diag = ConfirmationDialog(title=msg['title'],
                                   body=body,
                                   i18n=self.i18n,
@@ -783,6 +802,16 @@ class ManageWindow(QWidget):
         diag.ask()
         res = diag.confirmed
         self.signal_user_res.emit(res)
+
+    def _answer_upgrade(self, page, worker, accepted):
+        if self._upgrade_confirmation is not page:
+            return
+        self._upgrade_confirmation = None
+        stack = self.table_container.layout()
+        stack.setCurrentWidget(self.table_apps)
+        stack.removeWidget(page)
+        page.deleteLater()
+        worker.confirm(accepted)
 
     def _pause_and_ask_root_password(self):
         action = self.sender()
@@ -1440,6 +1469,11 @@ class ManageWindow(QWidget):
         if action_id is not None:
             self.comp_manager.save_states(action_id, only_visible=True)
 
+        # Hiding the toolbars can temporarily enlarge the viewport and clamp
+        # the scrollbars, even when the table model stays untouched.
+        if action_id in (ACTION_UPGRADE, ACTION_CUSTOM_ACTION):
+            self._action_scroll = [(bar, bar.value()) for bar in
+                                   (self.table_apps.verticalScrollBar(), self.table_apps.horizontalScrollBar())]
         self._set_table_enabled(False)
         if action_id != ACTION_REFRESH:
             self.comp_manager.set_component_visible(SEARCH_BAR, False)
@@ -1480,6 +1514,12 @@ class ManageWindow(QWidget):
         self._change_status()
         self._change_label_substatus('')
         self._set_table_enabled(True)
+        if self._plan_scroll:
+            self.table_container.parentWidget().layout().activate()
+            self.table_apps.updateGeometries()
+            for bar, value in self._plan_scroll:
+                bar.setValue(value)
+        self._action_scroll = self._plan_scroll = None
 
     def begin_downgrade(self, pkg: PackageView):
         pwd, proceed = self._ask_root_password(SoftwareAction.DOWNGRADE, pkg)
@@ -1886,6 +1926,10 @@ class ManageWindow(QWidget):
         self.begin_refresh_packages()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._upgrade_confirmation is not None:
+            self._upgrade_confirmation.answered.emit(False)
+            event.ignore()
+            return
         if self._cancellable_action:
             self._cancel_package_action()
             event.ignore()

@@ -414,8 +414,7 @@ class UpgradeSelected(AsyncAction):
         targets = tuple(req.pkg for req in requirements.to_upgrade or ())
         blocked = tuple(req.pkg for req in requirements.cannot_upgrade or ())
         can_upgrade = bool(targets)
-        if can_upgrade:
-            comps.append(UpgradePreview(requirements.to_upgrade))
+        comps.append(UpgradePreview(requirements.to_upgrade or ()))
 
         if requirements.related_downloads:
             comps.append(self._download_form(requirements.related_downloads, 'action.update.related_downloads'))

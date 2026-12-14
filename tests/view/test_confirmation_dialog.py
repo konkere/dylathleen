@@ -13,6 +13,7 @@ from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.components import to_widget
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.thread import DowngradePackage, UpgradeSelected
+from dylathleen.view.qt.upgrade_preview import UpgradeConfirmation
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
 
@@ -47,6 +48,17 @@ class ConfirmationDialogTest(TestCase):
                 scroll = self._show([FormComponent(components)], body)
                 self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
                 self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+
+    def test_short_wrapped_warning_fits_with_the_confirmation_icon(self):
+        self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
+        set_theme('light', self.qt, getLogger(__name__))
+        tr = I18n(*get_locale_keys('ru'), *get_locale_keys('en'))
+        scroll = self._show([], tr['action.update.debget_scope'])
+        self.qt.processEvents()
+        message = scroll.findChild(QLabel, 'confirm_msg')
+        self.assertGreaterEqual(message.height(), message.heightForWidth(message.width()))
+        self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
 
     def test_content_taller_than_the_screen_is_scrollable(self):
         widget = QWidget()
@@ -92,9 +104,8 @@ class ConfirmationDialogTest(TestCase):
                     worker.run()
                 request, = requests
                 widgets = [to_widget(component, i18n) for component in request['components']]
-                with patch('dylathleen.view.qt.qt_utils.dialog_work_area', return_value=work_area):
-                    dialog = ConfirmationDialog(request['title'], request['body'], i18n, widgets=widgets,
-                                                min_width=request['min_width'])
+                dialog = UpgradeConfirmation(request, request['body'], widgets, i18n)
+                dialog.resize(work_area)
                 self.addCleanup(dialog.close)
                 dialog.show()
                 self.qt.processEvents()
@@ -107,16 +118,22 @@ class ConfirmationDialogTest(TestCase):
                 self.assertIn(f'Flatpak: {len(rows)}', preview.findChild(QLabel).text())
                 if work_area.height() == 680:
                     self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
-                with patch('dylathleen.view.qt.qt_utils.dialog_work_area', return_value=work_area):
-                    preview.findChild(QCheckBox).click()
-                    self.qt.processEvents()
+                preview.findChild(QCheckBox).click()
+                self.qt.processEvents()
+                self.qt.processEvents()
                 self.assertTrue(preview.details.isVisible())
-                self.assertEqual(len(preview.details.text().splitlines()), len(rows))
-                self.assertGreaterEqual(preview.details.height(), preview.details.heightForWidth(preview.details.width()))
+                grid = preview.details.layout()
+                self.assertEqual(grid.rowCount(), len(rows))
+                for row, pkg in enumerate(rows):
+                    self.assertEqual(grid.itemAtPosition(row, 0).widget().text(), pkg.name)
+                    self.assertEqual(grid.itemAtPosition(row, 1).widget().text(), 'Flatpak')
+                    for column in range(3):
+                        cell = grid.itemAtPosition(row, column).widget()
+                        self.assertGreaterEqual(cell.height(), cell.heightForWidth(cell.width()))
                 self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
                 self.assertEqual(scroll.verticalScrollBar().maximum() > 0, needs_scroll)
                 self.assertTrue(note.wordWrap())
-                self.assertGreater(note.heightForWidth(note.width()), note.fontMetrics().height())
+                self.assertGreaterEqual(note.heightForWidth(note.width()), note.fontMetrics().height())
                 self.assertGreaterEqual(note.height(), note.heightForWidth(note.width()))
                 if needs_scroll:
                     scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())

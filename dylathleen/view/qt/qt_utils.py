@@ -153,6 +153,10 @@ def _fit_dialog(dialog, scroll):
             scrollbar = scroll.verticalScrollBar().sizeHint().width()
             width = min(width + scrollbar, available.width())
             height = height_at(width, scrollbar)
+    # Qt may initially measure wrapping with the vertical bar still present.
+    # Leave room for that layout pass so a short prompt cannot keep the bar.
+    if height <= available.height() and body_layout.hasHeightForWidth():
+        height = max(height, height_at(width, scroll.verticalScrollBar().sizeHint().width()))
     dialog.resize(width, min(max(preferred.height(), height), available.height()))
     if dialog.isVisible():
         area = dialog.screen().availableGeometry()
