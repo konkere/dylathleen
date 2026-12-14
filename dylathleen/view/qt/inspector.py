@@ -99,13 +99,17 @@ class InventorySummary:
         # The installed shortcut selects applications. Updates also cover runtimes.
         metric = 'apps_count' if key == 'installed' else 'updates'
         total = 0
+        if not self.states and self.saved:
+            if backend == ALL_PACKAGE_TYPES:
+                return str(sum(values[metric] for values in self.saved.values()))
+            return str(self.saved[backend][metric]) if backend in self.saved else '—'
         complete = True
+        saved = False
         for name in names:
             if self.using_saved(name):
                 total += self.saved[name][metric]
-                complete &= not self.states
-                continue
-            if not self.states and self.saved:
+                saved = True
+                complete = False
                 continue
             value = self.counts.get(name, {}).get(metric, 0)
             state = self.states.get(name)
@@ -114,11 +118,9 @@ class InventorySummary:
             total += value
             known = state == InventoryState.CHECKED or (key == 'installed' and state == InventoryState.UNCHECKED)
             complete &= known
-        if not self.states and self.saved:
-            return str(total) if backend == ALL_PACKAGE_TYPES or backend in self.saved else '—'
         if complete and (total or any(self.states.get(n) not in (None, InventoryState.UNAVAILABLE) for n in names)):
             return str(total)
-        return f'{total} ?' if total else '—'
+        return f'{total} ?' if total or saved else '—'
 
 
 def _wrapped_lines(value, font, width, anywhere=False):

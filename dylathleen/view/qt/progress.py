@@ -181,7 +181,7 @@ class OperationProgressPanel(QWidget):
 
     @staticmethod
     def stop_action(progress, queue, default):
-        if progress.phase == Phase.CONFIRMING:
+        if progress.phase == Phase.CONFIRMING or (queue and not queue.pending):
             return None
         if progress.stop_mode == StopMode.OBSERVATION:
             return 'operation.stop_observing'

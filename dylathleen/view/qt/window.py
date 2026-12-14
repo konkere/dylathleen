@@ -657,7 +657,9 @@ class ManageWindow(QWidget):
         self.operation_progress.render(event.current, event.queue)
         if event.queue is not None and event.queue.total > 1:
             self._bulk_progress = True
-            title = ' '.join(filter(None, (self._action_label, event.current.label)))
+            title = self._action_label
+            if event.current.label and event.current.label != title:
+                title += ' ' + event.current.label
             if self.label_status.text() != title + '...':
                 self._change_status(title)
         if self._cancellable_action and not self._stop_requested:
@@ -675,7 +677,7 @@ class ManageWindow(QWidget):
         button.show()
 
     def _change_status(self, status: str = None):
-        result = getattr(self, '_operation_result', None)
+        result = self._operation_result if not status else None
         ready = not status and (not result or result[1])
         if self.label_status.property('ready') != ready:
             self.label_status.setProperty('ready', ready)
@@ -1368,17 +1370,19 @@ class ManageWindow(QWidget):
     def _record_result(self, result):
         queue = result.get('queue')
         unknown = result.get('unknown') or result.get('error') == 'operation.outcome_unknown'
-        if self._stop_requested == 'operation.stop_observing' and result.get('cancelled'):
-            outcome = 'observation_stopped'
-        elif queue and queue.succeeded and queue.succeeded < queue.total:
+        changed = result.get('installed') or result.get('removed')
+        if (queue and 0 < queue.succeeded < queue.total) or (changed and not result['success']):
             outcome = 'partial'
+        elif self._stop_requested == 'operation.stop_observing' and result.get('cancelled'):
+            outcome = 'observation_stopped'
         elif unknown or (queue and queue.unknown):
             outcome = 'unknown'
-        elif (queue and queue.failed) or (not result['success'] and not result.get('cancelled')
-                                          and not (queue and queue.cancelled)):
+        elif queue and queue.failed:
             outcome = 'failed'
         elif result.get('cancelled') or (queue and queue.cancelled):
             outcome = 'cancelled'
+        elif not result['success']:
+            outcome = 'failed'
         elif queue and queue.skipped:
             outcome = 'skipped'
         else:

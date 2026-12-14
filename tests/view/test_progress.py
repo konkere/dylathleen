@@ -190,3 +190,22 @@ class ProgressPanelTest(TestCase):
         self.assertIsNone(stop(Progress(Phase.AUTHORIZING), queue, 'operation.cancel'))
         observing = Progress(Phase.WAITING, stop_mode=StopMode.OBSERVATION)
         self.assertEqual('operation.stop_observing', stop(observing, queue, 'operation.cancel'))
+
+    def test_active_group_does_not_leave_measurements_after_completion(self):
+        from dylathleen.view.qt.thread import AsyncAction
+        worker = AsyncAction({})
+        worker.prepare_progress(object())
+        events = []
+        worker.signal_operation_progress.connect(events.append)
+        packages = [SnapApplication(id=str(i), name=str(i), installed=True) for i in range(3)]
+        worker.set_operation_queue(packages)
+        worker.begin_items(packages[:2])
+        worker.report_progress(Progress(Phase.DOWNLOADING, percent=90, bytes_per_second=2000))
+        self.assertEqual(2, events[-1].queue.active_count)
+        worker.finish_items(packages[:2], Outcome.SUCCESS)
+        self.assertEqual(0, events[-1].queue.active_count)
+        self.assertIsNone(events[-1].current.fraction)
+        self.assertIsNone(events[-1].current.bytes_per_second)
+        worker.begin_items(packages[2:])
+        self.assertEqual(1, events[-1].queue.active_count)
+        self.assertEqual(Phase.PREPARING, events[-1].current.phase)

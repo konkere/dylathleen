@@ -168,7 +168,8 @@ class PackageListTest(PackageWindowTest):
         result.inventory_states[FlatpakApplication] = InventoryState.FAILED
         refresh()
         self.assertEqual(last, panel.summary.last_check)
-        self.assertEqual('—', panel.summary.count('any', 'updates'))
+        self.assertEqual('0 ?', panel.summary.count('any', 'updates'))
+        self.assertEqual('0 ?', panel.summary.count('flatpak', 'updates'))
         self.assertEqual('1 ?', panel.summary.count('any', 'installed'))
         self.assertEqual('uncertain', panel.widget().findChild(QLabel, 'inspector_version').property('detail'))
         pkg.update = True

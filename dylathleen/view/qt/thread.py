@@ -72,8 +72,13 @@ class AsyncAction(QThread, ProcessWatcher):
         self._last_progress = None
         self._progress_sequence = 0
 
-    def _emit_progress(self):
-        state = self._current_progress, self.queue_progress()
+    def _emit_progress(self, *, finishing=False):
+        queue = self.queue_progress()
+        current = self._current_progress
+        if finishing and queue and queue.active_count == 0:
+            # The last measurement belonged to an item whose outcome is now known.
+            current = Progress(Phase.FINALIZING, label=self._progress_label)
+        state = current, queue
         if self._progress_run is not None and state != self._last_progress:
             self._last_progress = state
             self._progress_sequence += 1
@@ -101,7 +106,7 @@ class AsyncAction(QThread, ProcessWatcher):
     def finish_items(self, packages, outcome):
         if self._operation_queue is not None:
             self._operation_queue.finish(packages, outcome)
-            self._emit_progress()
+            self._emit_progress(finishing=True)
 
     def finish_active_items(self, outcome):
         if self._operation_queue is not None:
