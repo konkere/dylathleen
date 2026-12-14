@@ -118,3 +118,33 @@ class ConfirmationDialogTest(TestCase):
 
         self.assertEqual([(False, True), (False, False)],
                          [(res['success'], res['cancelled']) for res in results])
+
+    def test_long_prompt_and_password_retry_keep_actions_outside_the_viewport(self):
+        from PyQt5.QtWidgets import QLineEdit, QPushButton
+        from dylathleen.view.qt.root import RootDialog
+
+        area = QSize(380, 230)
+        for lang in ('ru', 'en'):
+            tr = I18n(*get_locale_keys(lang), *get_locale_keys('en'))
+            with patch('dylathleen.view.qt.qt_utils.dialog_work_area', return_value=area):
+                prompt = ConfirmationDialog('Test', 'Long message ' * 500, tr, min_width=900, min_height=600)
+                password = RootDialog(tr)
+                for dialog in (prompt, password):
+                    self.addCleanup(dialog.close)
+                    dialog.show()
+                    if dialog is password:
+                        with patch.object(QApplication, 'restoreOverrideCursor'):
+                            password._handle_password_validated(False)
+                        self.assertEqual(QLineEdit.Password, password.input_password.echoMode())
+                        self.assertTrue(password.label_error.isVisible())
+                    self.qt.processEvents()
+                    self.assertLessEqual(dialog.width(), area.width())
+                    self.assertLessEqual(dialog.height(), area.height())
+                    scroll, = dialog.findChildren(QScrollArea)
+                    if dialog is prompt:
+                        self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+                    for name in ('ok', 'bt_cancel'):
+                        button = dialog.findChild(QPushButton, name)
+                        self.assertTrue(button.isVisible())
+                        self.assertGreater(button.mapTo(dialog, QPoint()).y(), scroll.geometry().bottom())
+                    dialog.close()

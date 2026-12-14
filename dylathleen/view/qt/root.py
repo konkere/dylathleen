@@ -6,11 +6,12 @@ from typing import Tuple, Optional
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QCursor
 from PyQt5.QtWidgets import QLineEdit, QApplication, QDialog, QPushButton, QVBoxLayout, \
-    QSizePolicy, QToolBar, QLabel
+    QSizePolicy, QToolBar, QLabel, QWidget
 
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.components import QtComponentsManager, new_spacer
+from dylathleen.view.qt.qt_utils import dialog_body, fit_dialog
 from dylathleen.view.util import util
 from dylathleen.view.util.translation import I18n
 
@@ -49,17 +50,24 @@ class RootDialog(QDialog):
         self.setLayout(QVBoxLayout())
         self.setMinimumWidth(300)
 
+        body = QWidget()
+        fields = QVBoxLayout(body)
+        fields.setContentsMargins(0, 0, 0, 0)
+        self.scroll = dialog_body(self, body)
         self.label_msg = QLabel(i18n['popup.root.msg'])
         self.label_msg.setObjectName('message')
-        self.layout().addWidget(self.label_msg)
+        self.label_msg.setWordWrap(True)
+        fields.addWidget(self.label_msg)
 
         self.input_password = QLineEdit()
         self.input_password.setObjectName('password')
-        self.layout().addWidget(self.input_password)
+        self.input_password.setEchoMode(QLineEdit.Password)
+        fields.addWidget(self.input_password)
 
         self.label_error = QLabel()
         self.label_error.setProperty('error', 'true')
-        self.layout().addWidget(self.label_error)
+        self.label_error.setWordWrap(True)
+        fields.addWidget(self.label_error)
         self.label_error.hide()
 
         self.lower_bar = QToolBar()
@@ -89,6 +97,7 @@ class RootDialog(QDialog):
         self.password = None
         self.validate_password = ValidatePassword()
         self.validate_password.signal_valid.connect(self._handle_password_validated)
+        fit_dialog(self, self.scroll)
 
     def _validate_password(self):
         password = self.input_password.text()
@@ -124,6 +133,8 @@ class RootDialog(QDialog):
                 self.bt_ok.setEnabled(True)
                 self.input_password.setEnabled(True)
                 self.input_password.setFocus()
+            fit_dialog(self, self.scroll)
+            self.scroll.ensureWidgetVisible(self.label_error)
         else:
             self.close()
 

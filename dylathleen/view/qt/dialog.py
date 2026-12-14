@@ -3,11 +3,11 @@ from typing import List, Optional
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon, QCursor
 from PyQt5.QtWidgets import QMessageBox, QLabel, QWidget, QHBoxLayout, QDialog, QVBoxLayout, QSizePolicy, QPushButton, \
-    QScrollArea, QFrame, QCheckBox
+    QBoxLayout, QCheckBox, QPlainTextEdit
 
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.view.qt.components import new_spacer
-from dylathleen.view.qt.qt_utils import fit_dialog
+from dylathleen.view.qt import qt_utils
 from dylathleen.view.util.translation import I18n
 
 MSG_TYPE_MAP = {
@@ -63,21 +63,8 @@ class ConfirmationDialog(QDialog):
         container_body.setObjectName('confirm_container_body')
         container_body.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
 
-        scroll = None
-        if widgets:
-            container_body.setLayout(QVBoxLayout())
-            if scroll_content:
-                scroll = QScrollArea(self)
-                scroll.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
-                scroll.setFrameShape(QFrame.NoFrame)
-                scroll.setWidgetResizable(True)
-                self.layout().addWidget(scroll, 1)
-            else:
-                self.layout().addWidget(container_body, 1)
-        else:
-            container_body.setLayout(QHBoxLayout())
-            self.layout().addWidget(container_body)
-
+        container_body.setLayout(QVBoxLayout() if widgets else QHBoxLayout())
+        if not widgets:
             if confirmation_icon:
                 lb_icon = QLabel()
                 lb_icon.setObjectName("confirm_dialog_icon")
@@ -93,8 +80,14 @@ class ConfirmationDialog(QDialog):
         if widgets:
             for w in widgets:
                 container_body.layout().addWidget(w)
+
+        # A text editor owns its scrolling. Plain forms without an editor
+        # can still need a viewport on a small screen.
+        if scroll_content or not container_body.findChild(QPlainTextEdit):
+            scroll = qt_utils.dialog_body(self, container_body)
         else:
-            container_body.layout().addWidget(new_spacer())
+            scroll = None
+            self.layout().addWidget(container_body, 1)
 
         container_bottom = QWidget()
         container_bottom.setObjectName('confirm_container_bottom')
@@ -137,9 +130,12 @@ class ConfirmationDialog(QDialog):
                 bt_cancel.setDefault(True)
                 bt_cancel.setAutoDefault(True)
 
-        if scroll:
-            scroll.setWidget(container_body)
-        fit_dialog(self, scroll)
+        container_bottom.ensurePolished()
+        margins = self.layout().contentsMargins()
+        width = min(qt_utils.dialog_work_area(self).width(), self.maximumWidth())
+        if container_bottom.sizeHint().width() + margins.left() + margins.right() > width:
+            container_bottom.layout().setDirection(QBoxLayout.TopToBottom)
+        qt_utils.fit_dialog(self, scroll)
 
     def confirm(self):
         self.confirmed = True
