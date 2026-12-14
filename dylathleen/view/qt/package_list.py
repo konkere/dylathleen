@@ -1,7 +1,7 @@
 from typing import List, NamedTuple, Optional, Set, Type
 
 from dylathleen.api.abstract.model import SoftwarePackage
-from dylathleen.view.qt.commons import new_pkgs_info, sort_packages, update_info
+from dylathleen.view.qt.commons import new_pkgs_info, update_info
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
 from dylathleen.view.util.translation import I18n
 
@@ -105,9 +105,6 @@ def _matches_package(model: SoftwarePackage, filters: PackageFilters, name: str)
 def select_packages(packages: List[PackageView], filters: PackageFilters) -> PackageSelection:
     name = filters.name.strip().lower()
     matched = [row for row in packages if _matches_package(row.model, filters, name)]
-    # Keep the inventory order or catalogue relevance unless the name filter sets its own ranking.
-    if name:
-        matched = sort_packages(matched, name)
     installed_only = all(row.model.installed for row in packages)
     show_update_checks = installed_only and any(row.model.update and not row.model.is_update_ignored()
                                                 for row in matched)

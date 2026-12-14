@@ -1,6 +1,5 @@
-from typing import List, Dict, Any, Optional, TypeVar, Iterable
+from typing import Dict, Any
 
-from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.view.qt.view_model import PackageView
 
 
@@ -39,42 +38,3 @@ def update_info(pkgv: PackageView, pkgs_info: Dict[str, Any]):
         pkgs_info['installed'] += 1
     else:
         pkgs_info['not_installed'] += 1
-
-
-Package = TypeVar('Package', SoftwarePackage, PackageView)
-
-
-def _by_name(pkg: Package):
-    return pkg.name.lower()
-
-
-def sort_packages(pkgs: Iterable[Package], word: Optional[str], limit: int = 0) -> List[Package]:
-    exact, starts_with, contains, others = [], [], [], []
-
-    if not word:
-        others.extend(pkgs)
-    else:
-        for p in pkgs:
-            lower_name = p.name.lower()
-            if word == lower_name:
-                exact.append(p)
-            elif lower_name.startswith(word):
-                starts_with.append(p)
-            elif word in lower_name:
-                contains.append(p)
-            else:
-                others.append(p)
-
-    res = []
-    for app_list in (exact, starts_with, contains, others):
-        if app_list:
-            last = limit - len(res) if limit is not None and limit > 0 else None
-
-            if last is not None and last <= 0:
-                break
-
-            to_add = app_list[0:last]
-            to_add.sort(key=_by_name)
-            res.extend(to_add)
-
-    return res

@@ -111,23 +111,23 @@ class PackageListTest(PackageWindowTest):
         self.assertEqual('flatpak', window.type_filter)
         self.assertTrue(window.filter_updates)
         self.assertFalse(window.filter_only_apps)
-        self.assertEqual([user, system], [p.model for p in window.matched_packages])
+        self.assertEqual([system, user], [p.model for p in window.matched_packages])
         self.assertFalse(window.pkgs[0].update_checked)
         window.table_apps.selectRow(0)
-        self.assertIs(panel.active.model, user)
+        self.assertIs(panel.active.model, system)
         window.next_page.click()
         self.assertIsNone(panel.active)
         panel.widget().findChild(QPushButton, 'any_installed').click()
         self.assertEqual('any', window.type_filter)
         self.assertFalse(window.filter_updates)
         self.assertEqual(3, len(window.matched_packages))
-        self.assertIs(panel.active.model, user)
+        self.assertIs(panel.active.model, system)
         self.assertFalse(panel.active.update_checked)
         self.filter_name('other')
         self.assertIsNone(panel.active)
         self.filter_name('')
-        self.assertIs(panel.active.model, user)
-        self.refresh_installed([system], {FlatpakApplication})
+        self.assertIs(panel.active.model, system)
+        self.refresh_installed([user], {FlatpakApplication})
         self.assertIsNone(panel.active)
         self.assertEqual('1', panel.summary.count('flatpak', 'installed'))
 
@@ -540,7 +540,7 @@ class PackageListTest(PackageWindowTest):
         self.assertIs(window.pkgs[0].model, system)
         self.assertFalse(window.pkgs[0].update_checked)
 
-        updated_user, updated_system = flatpak('user', '2'), flatpak('system', '2')
+        updated_user, updated_system = flatpak('user', '2'), flatpak('system', '2.1')
         self.refresh_installed([updated_user, updated_system], pkg_types={FlatpakApplication})
         self.assertIs(window.pkgs[0].model, updated_user)
         self.assertTrue(window.pkgs[0].update_checked)
@@ -576,7 +576,7 @@ class PackageListTest(PackageWindowTest):
         table = window.table_apps
         scopes = [FlatpakApplication(id='org.example.Same', name='Same', installed=True, update=True,
                                      version='1', latest_version='2', installation=scope)
-                  for scope in ('user', 'system')]
+                  for scope in ('system', 'user')]
         self.refresh_installed(scopes)
         table.setFocus()
         table.selectRow(0)
@@ -741,7 +741,7 @@ class PackageListTest(PackageWindowTest):
         window.display_limit = 1
         url = 'https://example.invalid/icon.svg'
         scopes = [FlatpakApplication(id='org.example.Same', name='Same', installed=True, installation=scope)
-                  for scope in ('user', 'system')]
+                  for scope in ('system', 'user')]
         for package in scopes:
             package.icon_url = url
         self.refresh_installed(scopes)
@@ -827,7 +827,7 @@ class PackageListTest(PackageWindowTest):
         self.refresh_installed([system, user])
         table.selectRow(0)
 
-        refreshed_user, refreshed_system = flatpak('user', '2'), flatpak('system', '2')
+        refreshed_user, refreshed_system = flatpak('user', '2'), flatpak('system', '2.1')
         self.refresh_installed([refreshed_user, refreshed_system], pkg_types={FlatpakApplication})
         self.assertEqual(1, table.currentIndex().row())
         self.assertIs(window.pkgs[1].model, refreshed_system)

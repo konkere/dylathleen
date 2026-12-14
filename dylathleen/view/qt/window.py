@@ -39,6 +39,8 @@ from dylathleen.view.qt.package_actions import package_cancel_label
 from dylathleen.view.qt.package_list import (ALL_PACKAGE_TYPES, PackageFilters, PackageSelection, apply_installed_changes,
                                              apply_search_changes, merge_installed_packages, paginate_packages,
                                              select_packages, summarize_packages)
+from dylathleen.view.qt.package_sort import FIELDS, PackageSort, ordered_packages
+from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.package_table_delegate import ElidedLabel
 from dylathleen.view.qt.package_type_list import PackageTypeList
 from dylathleen.view.qt.progress import OperationProgressPanel
@@ -327,6 +329,18 @@ class ManageWindow(QWidget):
                                         icon_cache=self.icon_cache,
                                         download_icons=bool(self.config['download']['icons']),
                                         logger=logger)
+        self._normal_sort = PackageSort.load(qt_utils.preview_window_settings())
+        self._sort = self._normal_sort
+        self._catalogue_query = ''
+        self._queries = ('', '')
+        header = self.table_apps.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.sectionClicked.connect(self._sort_by_column)
+        self._show_sort_indicator()
+        self._pending_metadata = []
+        self._order_dirty = False
+        self._metadata_sort = QTimer(self, singleShot=True)
+        self._metadata_sort.timeout.connect(self._resort_metadata)
         self.table_apps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.table_container.layout().addWidget(self.table_apps)
 
@@ -622,10 +636,16 @@ class ManageWindow(QWidget):
         self.table_apps.setEnabled(enabled)
         if enabled:
             self.table_container.unsetCursor()
+            pending, self._pending_metadata = self._pending_metadata, []
+            for pkg in pending:
+                self._update_package_data(pkg)
+            if self._order_dirty:
+                self._metadata_sort.start(100)
         else:
             self.table_container.setCursor(QCursor(Qt.WaitCursor))
 
     def begin_apply_filters(self, keep_page=False, *, focus_after=None):
+        self._keep_filter_page = keep_page
         if not keep_page:
             self.page_index = 0
         self.stop_notifying_package_states()
@@ -648,13 +668,7 @@ class ManageWindow(QWidget):
 
     def _finish_apply_filters(self, selection: PackageSelection):
         self.thread_apply_filters.wait()
-        self._update_table(selection)
-
-        if self.pkgs:
-            self.stop_notifying_package_states()
-            self.thread_notify_pkgs_ready.pkgs = self.pkgs
-            self.thread_notify_pkgs_ready.work = True
-            self.thread_notify_pkgs_ready.start()
+        self._update_table(selection, self.thread_apply_filters.filters.name, self._keep_filter_page)
 
         self._finish_action(ACTION_APPLY_FILTERS)
         self.update_bt_upgrade(selection.installed_only)
@@ -810,8 +824,15 @@ class ManageWindow(QWidget):
             self.begin_apply_filters(focus_after=self.type_navigator if self.type_navigator.hasFocus() else None)
 
     def _update_package_data(self, pkg: PackageView):
-        if self.table_apps.isEnabled() and any(row is pkg for row in self.pkgs):
-            pkg.status = PackageViewStatus.READY
+        if not self.table_apps.isEnabled():
+            self._pending_metadata.append(pkg)
+            return
+        if not any(row is pkg for row in self.matched_packages):
+            return
+        pkg.status = PackageViewStatus.READY
+        self._order_dirty = True
+        self._metadata_sort.start(100)
+        if any(row is pkg for row in self.pkgs):
             self.table_apps.update_package(pkg)
             if self.table_apps.active_package() is pkg:
                 self.inspector.render(force=True)
@@ -967,19 +988,76 @@ class ManageWindow(QWidget):
         self.label_substatus.setText('<p>{}</p>'.format(substatus))
         self.label_substatus.setVisible(bool(substatus) and self.operation_progress.isVisible())
 
-    def _update_table(self, selection: PackageSelection):
-        self.table_apps.retain_active_package(chain(self.pkgs_available, self.pkgs_installed))
-        self.matched_packages = selection.packages
-        self._page_update_check = selection.show_update_checks
+    def _show_sort_indicator(self):
+        header = self.table_apps.horizontalHeader()
+        header.setSortIndicatorShown(self._sort is not None)
+        if self._sort is not None:
+            header.setSortIndicator(self._sort.column, Qt.DescendingOrder if self._sort.descending else Qt.AscendingOrder)
+
+    def _sort_by_column(self, section):
+        if section not in FIELDS or not self.table_apps.isEnabled():
+            # QHeaderView moves its indicator even for non-sortable sections.
+            self._show_sort_indicator()
+            return
+        descending = self._sort is not None and self._sort.column == section and not self._sort.descending
+        self._sort = PackageSort(PackageColumn(section), descending)
+        if not any(self._queries):
+            self._normal_sort = self._sort
+            self._sort.save(qt_utils.preview_window_settings())
+        self._show_sort_indicator()
+        self._reorder_matches()
+
+    def _ordered(self, rows):
+        self._metadata_sort.stop()
+        self._order_dirty = False
+        catalogue, name = self._queries
+        return ordered_packages(rows, self._sort, name or catalogue)
+
+    def _resort_metadata(self):
+        if self.table_apps.isEnabled():
+            self._reorder_matches(only_if_changed=True)
+
+    def _reorder_matches(self, only_if_changed=False):
+        ordered = self._ordered(self.matched_packages)
+        if only_if_changed and all(a is b for a, b in zip(ordered, self.matched_packages)):
+            return
+        self.matched_packages = ordered
+        if not only_if_changed:
+            self.page_index = 0
+        self._follow_active_package()
         self._render_page()
 
-    def _change_page(self, step: int):
+    def _follow_active_package(self):
+        active = self.table_apps.active_package()
+        if active is not None and self.display_limit > 0:
+            for index, row in enumerate(self.matched_packages):
+                if row.key == active.key:
+                    self.page_index = index // self.display_limit
+                    break
+
+    def _update_table(self, selection: PackageSelection, name: str, follow_active: bool):
+        queries = (self._catalogue_query if self.search_performed else '', name.strip())
+        if self._queries != queries:
+            self._queries = queries
+            self._sort = None if any(queries) else self._normal_sort
+            self._show_sort_indicator()
+        self.table_apps.retain_active_package(chain(self.pkgs_available, self.pkgs_installed))
+        self.matched_packages = self._ordered(selection.packages)
+        self._page_update_check = selection.show_update_checks
+        if follow_active:
+            self._follow_active_package()
+        self._render_page()
+
+        # Late metadata can move a result from another page into the current one.
         self.stop_notifying_package_states()
+        if self.matched_packages:
+            self.thread_notify_pkgs_ready.pkgs = self.matched_packages
+            self.thread_notify_pkgs_ready.work = True
+            self.thread_notify_pkgs_ready.start()
+
+    def _change_page(self, step: int):
         self.page_index += step
         self._render_page()
-        self.thread_notify_pkgs_ready.pkgs = self.pkgs
-        self.thread_notify_pkgs_ready.work = True
-        self.thread_notify_pkgs_ready.start()
 
     def _render_page(self):
         page = paginate_packages(self.matched_packages, self.page_index, self.display_limit)
@@ -1036,9 +1114,6 @@ class ManageWindow(QWidget):
         self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
         self.update_pkgs(None, as_installed=True, shortcut=(backend, updates))
         self._update_installed_button()
-        self.thread_notify_pkgs_ready.pkgs = self.pkgs
-        self.thread_notify_pkgs_ready.work = True
-        self.thread_notify_pkgs_ready.start()
 
     def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool,
                     types: Optional[Set[type]] = None, ignore_updates: bool = False,
@@ -1091,15 +1166,8 @@ class ManageWindow(QWidget):
         if not keep_filters:
             self.page_index = 0
         selection = select_packages(packages, self._gen_filters())
-        self._update_table(selection)
+        self._update_table(selection, self.input_name.text(), follow_active=as_installed and new_pkgs is not None)
         self.update_bt_upgrade(selection.installed_only)
-
-        if new_pkgs:
-            self.stop_notifying_package_states()
-            self.thread_notify_pkgs_ready.work = True
-            self.thread_notify_pkgs_ready.pkgs = self.pkgs
-            self.thread_notify_pkgs_ready.start()
-
 
         if not self.installed_loaded and as_installed and not shortcut:
             self.installed_loaded = True
@@ -1363,7 +1431,9 @@ class ManageWindow(QWidget):
 
     def search(self):
         word = self.search_bar.text().strip()
-        if word:
+        if not word and self.search_performed:
+            self._begin_loading_installed()
+        elif word:
             self.table_apps.stop_file_downloader()
             self._handle_console(False)
             self.filter_updates = False
@@ -1376,9 +1446,9 @@ class ManageWindow(QWidget):
 
     def _finish_search(self, res: dict):
         self._finish_action()
-        self.search_performed = True
-
         if not res['error']:
+            self.search_performed = True
+            self._catalogue_query = res['query']
             self.comp_manager.set_group_visible(GROUP_VIEW_SEARCH, True)
             self.update_pkgs(res['pkgs_found'], as_installed=False, ignore_updates=True)
             self._set_lower_buttons_visible(True)

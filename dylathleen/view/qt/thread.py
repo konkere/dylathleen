@@ -35,7 +35,6 @@ from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
-from dylathleen.view.qt.commons import sort_packages
 from dylathleen.view.qt.package_actions import select_upgrade_targets
 from dylathleen.view.qt.package_list import PackageFilters, select_packages
 from dylathleen.view.qt.qt_utils import get_current_screen_geometry
@@ -643,12 +642,12 @@ class SearchPackages(AsyncAction):
         self.manager = manager
 
     def run(self):
-        search_res = {'pkgs_found': [], 'error': None}
+        search_res = {'pkgs_found': [], 'error': None, 'query': self.word}
 
         if self.word:
             try:
                 res = self.manager.search(words=self.word, disk_loader=None, limit=-1)
-                search_res['pkgs_found'] = sort_packages((*(res.installed or ()), *(res.new or ())), self.word)
+                search_res['pkgs_found'] = [*(res.installed or ()), *(res.new or ())]
             except NoInternetException:
                 search_res['error'] = 'internet.required'
             finally:
@@ -872,7 +871,7 @@ class ApplyFilters(AsyncAction):
 
         start = time.monotonic()
         selection = select_packages(self.pkgs, self.filters)
-        self.logger.info(f"Took {time.monotonic() - start:.9f} seconds to filter and sort packages")
+        self.logger.info(f"Took {time.monotonic() - start:.9f} seconds to filter packages")
         self.notify_finished(selection)
 
 
