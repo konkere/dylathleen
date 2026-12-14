@@ -76,7 +76,7 @@ class BulkUpgradeTest(TestCase):
         stack.enter_context(patch('dylathleen.view.qt.thread.user.is_root', return_value=False))
         stack.enter_context(patch('dylathleen.view.core.config.FILE_PATH', str(directory / 'config.yml')))
         self.config = CoreConfigManager().get_default_config()
-        self.config['updates']['ask_for_reboot'] = False
+        self.config['updates']['ask_for_reboot'] = True  # Legacy settings must not prompt after a successful upgrade.
         self.config['disk']['trim']['after_upgrade'] = None
         CoreConfigManager().save_config(self.config)
         self.directory = directory

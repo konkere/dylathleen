@@ -175,16 +175,6 @@ class AsyncAction(QThread, ProcessWatcher):
     def should_stop(self):
         return self.stop or self.isInterruptionRequested()
 
-    def request_reboot(self, msg: str) -> bool:
-        if self.request_confirmation(title=self.i18n['action.request_reboot.title'],
-                                     body=msg,
-                                     confirmation_label=self.i18n['yes'].capitalize(),
-                                     deny_label=self.i18n['bt.not_now']):
-            ProcessHandler(self).handle_simple(SimpleProcess(['reboot']))
-            return True
-
-        return False
-
 
 class UpgradeSelected(AsyncAction):
 
@@ -498,12 +488,6 @@ class UpgradeSelected(AsyncAction):
         if result['success']:
             if should_trim and not self.should_stop():
                 self._trim_disk(root_password)
-
-            if app_config['updates']['ask_for_reboot'] and not self.should_stop():
-                msg = '<p>{}</p>{}</p><br/><p>{}</p>'.format(self.i18n['action.update.success.reboot.line1'],
-                                                             self.i18n['action.update.success.reboot.line2'],
-                                                             self.i18n['action.update.success.reboot.line3'])
-                self.request_reboot(msg)
 
 
 class RefreshApps(AsyncAction):

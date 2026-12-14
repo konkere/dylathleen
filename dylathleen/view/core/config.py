@@ -39,7 +39,6 @@ class CoreConfigManager(YAMLConfigManager):
             'locale': None,
             'updates': {
                 'periodic_interval': DEFAULT_MINUTES,
-                'ask_for_reboot': True
             },
             'system': {
                 'notifications': True,

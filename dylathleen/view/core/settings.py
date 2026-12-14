@@ -302,14 +302,6 @@ class GenericSettingsManager(SettingsController):
                                                  value=bool(core_config['boot']['load_apps']),
                                                  id_='boot.load_apps')
 
-        inp_reboot = new_select(label=self.i18n['core.config.updates.reboot'],
-                                tip=self.i18n['core.config.updates.reboot.tip'],
-                                id_='ask_for_reboot',
-                                max_width=None,
-                                value=bool(core_config['updates']['ask_for_reboot']),
-                                opts=[(self.i18n['ask'].capitalize(), True, None),
-                                      (self.i18n['no'].capitalize(), False, None)])
-
         system_interval = None
         try:
             system_interval = system_minutes()
@@ -328,7 +320,7 @@ class GenericSettingsManager(SettingsController):
                                       read_only=self.preview and system_interval is None,
                                       only_int=True, id_='updates_interval',
                                       value=value)
-        inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, inp_reboot, interval]
+        inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, interval]
         panel = PanelComponent([FormComponent(inputs, spaces=False)], id_='general')
         return TabComponent(self.i18n['core.config.tab.general'].capitalize(), panel, None, 'core.gen')
 
@@ -384,9 +376,6 @@ class GenericSettingsManager(SettingsController):
 
         store_root_pwd = gen_form.get_component('store_pwd', SingleSelectComponent).get_selected()
         core_config['store_root_password'] = store_root_pwd
-
-        ask_reboot = gen_form.get_component('ask_for_reboot', SingleSelectComponent).get_selected()
-        core_config['updates']['ask_for_reboot'] = ask_reboot
 
         load_apps = gen_form.get_component('boot.load_apps', SingleSelectComponent).get_selected()
         core_config['boot']['load_apps'] = load_apps
