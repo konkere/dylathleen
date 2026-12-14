@@ -76,6 +76,7 @@ ACTION_LAUNCH = 9
 ACTION_CUSTOM_ACTION = 10
 ACTION_SCREENSHOTS = 11
 ACTION_IGNORE_UPDATES = 12
+ACTION_REFRESH = 13
 
 # components ids
 SEARCH_BAR = 1
@@ -918,9 +919,9 @@ class ManageWindow(QWidget):
         self.table_apps.stop_file_downloader()
         self.search_bar.clear()
 
-        self._begin_action(self.i18n['manage_window.status.refreshing'])
-        self.comp_manager.set_components_visible(False)
         self._handle_console_option(False)
+        self._begin_action(self.i18n['manage_window.status.refreshing'], action_id=ACTION_REFRESH)
+        self.comp_manager.disable_visible()
 
         self.search_performed = False
 
@@ -929,9 +930,8 @@ class ManageWindow(QWidget):
         self.thread_refresh.start()
 
     def _finish_refresh_packages(self, res: dict, as_installed: bool = True):
-        self._finish_action()
+        self._finish_action(ACTION_REFRESH)
         self._set_lower_buttons_visible(True)
-        self.comp_manager.set_component_visible(SEARCH_BAR, True)
 
         self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
         if as_installed:
@@ -1263,7 +1263,7 @@ class ManageWindow(QWidget):
         self._enable_cancel_action(self.thread_update)
 
     def _finish_upgrade_selected(self, res: dict):
-        self._finish_action()
+        self._finish_action(ACTION_UPGRADE)
 
         self._append_queue_summary(res.get('queue'))
         if res.get('id'):
@@ -1273,12 +1273,9 @@ class ManageWindow(QWidget):
             self.textarea_details.appendPlainText(summ_msg)
 
         if res['types']:
-            self.comp_manager.remove_saved_state(ACTION_UPGRADE)
             self._post_transaction_failed = not res['success']
             self.begin_refresh_packages(pkg_types=res['types'], after_transaction=True)
             notify_tray()
-        else:
-            self.comp_manager.restore_state(ACTION_UPGRADE)
 
         if res['success']:
             if self._can_notify_user():
@@ -1321,7 +1318,8 @@ class ManageWindow(QWidget):
             self.comp_manager.save_states(action_id, only_visible=True)
 
         self._set_table_enabled(False)
-        self.comp_manager.set_component_visible(SEARCH_BAR, False)
+        if action_id != ACTION_REFRESH:
+            self.comp_manager.set_component_visible(SEARCH_BAR, False)
         self._change_status(action_label)
 
     def _set_lower_buttons_visible(self, visible: bool):
@@ -1377,11 +1375,10 @@ class ManageWindow(QWidget):
         self.thread_downgrade.start()
 
     def _finish_downgrade(self, res: dict):
-        self._finish_action()
+        self._finish_action(ACTION_DOWNGRADE)
         self._write_operation_logs('downgrade', res['app'])
 
         if res['success']:
-            self.comp_manager.remove_saved_state(ACTION_DOWNGRADE)
 
             if self._can_notify_user():
                 util.notify_user('{} {}'.format(res['app'], self.i18n['downgraded']))
@@ -1391,7 +1388,6 @@ class ManageWindow(QWidget):
             self.update_custom_actions()
             notify_tray()
         else:
-            self.comp_manager.restore_state(ACTION_DOWNGRADE)
             self._show_console_errors()
             if not res.get('cancelled') and not res.get('unknown'):
 
@@ -1648,14 +1644,13 @@ class ManageWindow(QWidget):
             self._enable_cancel_action(self.thread_custom_action)
 
     def _finish_execute_custom_action(self, res: dict):
-        self._finish_action()
+        self._finish_action(ACTION_CUSTOM_ACTION)
         self._append_queue_summary(res.get('queue'))
 
         queue = res.get('queue')
         attempted = queue and (queue.succeeded or queue.failed or queue.cancelled or queue.unknown)
         refreshing = res['action'].refresh and (res['success'] or attempted)
         if refreshing:
-            self.comp_manager.remove_saved_state(ACTION_CUSTOM_ACTION)
             self._post_transaction_failed = not res['success']
             self.update_custom_actions()
             self.begin_refresh_packages(pkg_types={type(res['pkg'].model)} if res['pkg'] else None,
@@ -1663,7 +1658,6 @@ class ManageWindow(QWidget):
             if res['pkg'] or attempted:
                 notify_tray()
         else:
-            self.comp_manager.restore_state(ACTION_CUSTOM_ACTION)
             if res['success']:
                 self._show_console_checkbox_if_output()
             else:
