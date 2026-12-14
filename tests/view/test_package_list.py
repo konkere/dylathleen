@@ -664,6 +664,90 @@ class PackageListTest(PackageWindowTest):
             QTest.keyClick(run, Qt.Key_Space)
             launch.assert_called_once_with(pkg)
 
+    def test_tab_scrolls_to_row_buttons_without_changing_the_active_package(self):
+        window = self.window
+        table = window.table_apps
+        panel = self.full_view()
+        window.display_limit = 30
+        self.refresh_installed([FlatpakApplication(id=f'org.example.App{i}', name=f'App{i}', installed=True,
+                                                   version='1', latest_version='2', update=True)
+                                for i in range(24)])
+        self.qt.setActiveWindow(window)
+        table.selectRow(0)
+        self.update_toggle(1).click()
+        marks = [pkg.update_checked for pkg in window.pkgs]
+        self.assertEqual({False, True}, set(marks))
+        active = table.active_package()
+        runs = [table.indexWidget(table.model().index(row, PackageColumn.LAUNCH)).findChild(QToolButton, 'app_run')
+                for row in range(24)]
+        viewport = table.viewport()
+        bar = table.verticalScrollBar()
+
+        def walk(buttons, modifiers):
+            seen = []
+            for _ in range(300):
+                QTest.keyClick(self.qt.focusWidget(), Qt.Key_Tab, modifiers)
+                focused = self.qt.focusWidget()
+                if table.isAncestorOf(focused) and isinstance(focused, QToolButton):
+                    rect = QRect(focused.mapTo(viewport, QPoint()), focused.size())
+                    self.assertTrue(viewport.rect().contains(rect), (focused.objectName(), rect, viewport.rect()))
+                if focused in runs:
+                    self.qt.processEvents()
+                    self.assertIs(focused, self.qt.focusWidget())
+                    self.assertFalse(focused.visibleRegion().isEmpty())
+                    seen.append(focused)
+                    if len(seen) == len(buttons):
+                        break
+            self.assertEqual(buttons, seen)
+            self.assertIs(active, table.active_package())
+            self.assertEqual(marks, [pkg.update_checked for pkg in window.pkgs])
+
+        for mode in ('full', 'normal', 'compact'):
+            with self.subTest(mode=mode), patch.object(window, 'begin_launch_package') as launch:
+                window.view_actions[mode].trigger()
+                if mode == 'full':
+                    panel.show_state(panel.WORKING)
+                self.qt.processEvents()
+                self.wait_for_fitted_columns()
+                self.assertGreater(bar.maximum(), 0)
+                table.setFocus()
+                table.scrollToBottom()
+                if mode == 'full':
+                    back = panel.findChild(QPushButton, 'inspector_back')
+                    back.setFocus()
+                    self.assertIs(back, self.qt.focusWidget())
+                walk(runs, Qt.NoModifier)
+                self.assertEqual(bar.maximum(), bar.value())
+                launch.assert_not_called()
+                QTest.keyClick(runs[-1], Qt.Key_Space)
+                launch.assert_called_once_with(window.pkgs[-1])
+                walk(runs[-2::-1], Qt.ShiftModifier)
+                self.assertEqual(0, bar.value())
+                launch.assert_called_once_with(window.pkgs[-1])
+
+    def test_rebuilt_launch_button_scrolls_only_on_keyboard_traversal(self):
+        table = self.window.table_apps
+        self.full_view()
+        self.window.display_limit = 30
+        self.refresh_installed([FlatpakApplication(id=f'org.example.App{i}', name=f'App{i}', installed=True)
+                                for i in range(24)])
+        self.qt.setActiveWindow(self.window)
+        table.selectRow(0)
+        table.update_package(self.window.pkgs[-1])
+        self.qt.processEvents()
+        index = table.model().index(23, PackageColumn.LAUNCH)
+        run = table.indexWidget(index).findChild(QToolButton, 'app_run')
+        bar = table.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        table.scrollToTop()
+        run.setFocus(Qt.OtherFocusReason)
+        self.assertIs(run, self.qt.focusWidget())
+        self.assertEqual(0, bar.value())
+        table.setFocus()
+        run.setFocus(Qt.BacktabFocusReason)
+        self.assertEqual(bar.maximum(), bar.value())
+        self.assertEqual(0, table.currentIndex().row())
+
     def test_application_icons_and_actions_are_separate_for_all_backends(self):
         table = self.window.table_apps
         image = AppImage(name='Image', installed=True, version='1', i18n=self.window.i18n)

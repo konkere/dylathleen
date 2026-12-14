@@ -1,4 +1,4 @@
-from PyQt5.QtCore import QSize, Qt
+from PyQt5.QtCore import QEvent, QModelIndex, QObject, QPersistentModelIndex, QSize, Qt
 from PyQt5.QtGui import QFont, QFontMetrics, QPainter, QPalette
 from PyQt5.QtWidgets import QLabel, QStyledItemDelegate, QStyleOptionViewItem, QToolButton
 
@@ -54,6 +54,21 @@ class UpgradeToggleButton(QToolButton):
         self.style().polish(self)
 
 
+class CellButtonFocus(QObject):
+    """Tab moves between child buttons without moving the view's current index."""
+
+    def __init__(self, editor, table, index):
+        super().__init__(editor)
+        self.table = table
+        self.index = QPersistentModelIndex(index)
+
+    def eventFilter(self, button, event):
+        if (event.type() == QEvent.FocusIn and event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
+                and self.index.isValid()):
+            self.table.scrollTo(QModelIndex(self.index))
+        return False
+
+
 class PackageTableDelegate(QStyledItemDelegate):
     """Paint text cells and host the existing Qt controls in rich cells."""
 
@@ -77,6 +92,11 @@ class PackageTableDelegate(QStyledItemDelegate):
         editor = self.parent().create_cell_widget(index)
         if editor is not None:
             editor.setParent(parent)
+            buttons = editor.findChildren(QToolButton)
+            if buttons:
+                focus = CellButtonFocus(editor, self.parent(), index)
+                for button in buttons:
+                    button.installEventFilter(focus)
         return editor
 
     def setEditorData(self, editor, index):
