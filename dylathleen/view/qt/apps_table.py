@@ -689,6 +689,12 @@ class PackagesTable(QTableView):
                                                   int(available * self.TEXT_WIDTH_LIMITS.get(column, 1))))
                   for column in columns}
 
+        # A text width cap should not hide the sorted heading when there is room.
+        header = self.horizontalHeader()
+        section = header.sortIndicatorSection()
+        if header.isSortIndicatorShown() and section in widths and section in self.TEXT_COLUMNS:
+            widths[section] = max(widths[section], header.sectionSizeHint(section))
+
         overflow = sum(widths.values()) - available
         for column in self.TEXT_COLUMNS:
             if overflow <= 0:
@@ -700,7 +706,6 @@ class PackagesTable(QTableView):
         if overflow < 0 and PackageColumn.DESCRIPTION in widths:
             widths[PackageColumn.DESCRIPTION] -= overflow
 
-        header = self.horizontalHeader()
         for column, width in widths.items():
             if header.sectionSize(column) != width:
                 header.resizeSection(column, width)

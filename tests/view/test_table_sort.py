@@ -120,6 +120,16 @@ class TableSortTest(PackageWindowTest):
             finally:
                 second.close()
 
+    def test_sorted_heading_fits_when_the_description_can_yield_space(self):
+        self.full_view()
+        self.window.resize(1170, 620)
+        self.refresh_installed([flatpak('Editor', '1')])
+        self.click(Column.PUBLISHER)
+        QTest.qWait(50)
+        self.wait_for_fitted_columns()
+        header = self.window.table_apps.horizontalHeader()
+        self.assertGreaterEqual(header.sectionSize(Column.PUBLISHER), header.sectionSizeHint(Column.PUBLISHER))
+
     def test_partial_refresh_does_not_group_backend_or_change_sort(self):
         self.window.display_limit = 1
         image = AppImage(name='B', version='3', install_id='b', installed=True)
