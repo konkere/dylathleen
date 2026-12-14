@@ -20,7 +20,7 @@ class SettingsWindowTest(TestCase):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
 
     def test_close_respects_a_protected_widget_walk(self):
-        window = Mock(saving=False)
+        window = Mock()
         with patch('dylathleen.view.qt.settings.save_preview_geometry'), no_cyclic_collection():
             with patch.object(gc, 'collect') as collect:
                 SettingsWindow.closeEvent(window, Mock())
@@ -42,6 +42,6 @@ class SettingsWindowTest(TestCase):
         window.adjustSize()
         window.show()
         self.qt.processEvents()
-        self.assertEqual('Основные', window.tab_group.tabText(0))
-        scroll = window.tab_group.currentWidget()
+        self.assertEqual('Общие', window.page.nav.item(0).text())
+        scroll = window.page.stack.currentWidget()
         self.assertEqual(0, scroll.horizontalScrollBar().maximum())

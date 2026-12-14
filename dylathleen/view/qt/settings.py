@@ -1,23 +1,27 @@
 import gc
-from io import StringIO
-from typing import Optional
+import logging
+from html import escape
 
-from PyQt5.QtCore import Qt, QCoreApplication, QThread, pyqtSignal
-from PyQt5.QtGui import QCursor, QShowEvent
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QPushButton, QHBoxLayout, QApplication
+from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtGui import QFontDatabase
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QApplication, QListWidget, QStackedWidget
 
 from dylathleen.api.abstract.controller import SoftwareManager
-from dylathleen.api.abstract.view import MessageType
+from dylathleen.api.abstract.view import MessageType, FormComponent
+from dylathleen.commons.update_schedule import valid_minutes
+from dylathleen.context import apply_font, set_theme
+from dylathleen.stylesheet import WORKSPACE_PALETTES
 from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import dialog
-from dylathleen.view.qt.components import to_widget, new_spacer
 from dylathleen.view.qt.dialog import ConfirmationDialog
-from dylathleen.view.qt.qt_utils import centralize, dialog_work_area, restore_preview_geometry, save_preview_geometry
+from dylathleen.view.qt.pages import WorkspacePage
+from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
 from dylathleen.view.qt.root import RootDialog
+from dylathleen.view.qt.settings_form import FontSize, FormPage, combo, number
 from dylathleen.view.qt.thread import AsyncAction
+from dylathleen.view.qt.workspace_style import apply_workspace_style
 from dylathleen.view.util import util
-from dylathleen.view.util.translation import I18n
 
 
 class ReloadManagePanel(QThread):
@@ -43,160 +47,226 @@ class SaveSettings(AsyncAction):
         self.result = None
 
     def run(self):
-        self.result = self.view.save(self)
+        try:
+            self.result = self.view.save(self)
+        except Exception as error:
+            logging.exception('Saving preferences failed')
+            self.result = False, [escape(str(error))]
 
 
-class SettingsWindow(QWidget):
+class SettingsPage(WorkspacePage):
+    SECTIONS = {
+        'general': ('locale', 'boot.load_apps', 'sys_notify'),
+        'appearance': ('hdpi', 'auto_scale', 'scalef', 'table_max', 'down_icons', 'def_icon', 'up_icon'),
+        'updates': ('updates_interval',),
+        'download': ('down_mthread', 'mthread_client', 'download.check_ssl'),
+        'backends': (),
+        'advanced': ('store_pwd', 'dep_check', 'trim_after_upgrade', 'data_exp', 'icon_exp'),
+    }
 
-    def __init__(self, manager: SoftwareManager, i18n: I18n, window: QWidget, parent: Optional[QWidget] = None):
-        super(SettingsWindow, self).__init__(parent=parent, flags=Qt.CustomizeWindowHint | Qt.WindowTitleHint)
-        self.setObjectName('settings_window')
-        self.setWindowTitle(f"{i18n['settings'].capitalize()} ({get_profile().title})")
-        self.setLayout(QVBoxLayout())
-        self.manager = manager
-        self.i18n = i18n
-        self.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
-        self.window = window
-
-        settings = next(iter(self.manager.get_settings()))
-        self.thread_save_settings = SaveSettings(settings, i18n)
+    def __init__(self, window):
+        super().__init__(window)
+        self.setObjectName('preferences')
+        self.i18n = window.i18n
+        self.manager = window.manager
+        self.standalone = isinstance(window, SettingsWindow)
+        self.saving = False
+        self.accepted = False
+        view = next(iter(self.manager.get_settings()))
+        tabs = view.component
+        self.appearance = tabs.get_tab('core.ui').get_content().appearance
+        self.original = self.appearance.copy()
+        self.thread_save_settings = SaveSettings(view, self.i18n)
         self.thread_save_settings.finished.connect(self._settings_saved)
         self.thread_save_settings.signal_root_password.connect(self._ask_root_password)
-        self.saving = False
-        self._initial_width_pending = True
-        self._geometry_restored = False
 
-        self.tab_group = to_widget(settings.component, i18n)
-        self.tab_group.setObjectName('settings')
-        self.layout().addWidget(self.tab_group)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        content = QHBoxLayout()
+        layout.addLayout(content, 1)
+        self.sidebar = QVBoxLayout()
+        content.addLayout(self.sidebar)
+        self.nav = QListWidget()
+        self.nav.setObjectName('preferences_nav')
+        self.sidebar.addWidget(self.nav)
+        self.stack = QStackedWidget()
+        content.addWidget(self.stack, 1)
+        self.forms = {}
+        core = {c.id: c for tab in tabs.tabs if tab.id and tab.id.startswith('core.')
+                for form in tab.get_content().components if isinstance(form, FormComponent) for c in form.components}
+        self.interval = core['updates_interval']
+        for key, fields in self.SECTIONS.items():
+            label = self.i18n['prefs.' + key]
+            self.nav.addItem(label)
+            page = self.new_form(key, label)
+            if key == 'appearance':
+                self._appearance_fields(page)
+                page.group(self.i18n['prefs.display'])
+            for name in fields:
+                if name in core:
+                    if name == 'data_exp':
+                        page.group(self.i18n['prefs.cache'])
+                    if name == 'def_icon':
+                        page.group(self.i18n['core.config.tab.tray'])
+                    page.add_component(core[name])
+        self._backend_forms(tabs)
+        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.setCurrentRow(0)
+        self._fit_sidebar()
+        self.setFocusProxy(self.nav)
 
-        lower_container = QWidget()
-        lower_container.setObjectName('lower_container')
-        lower_container.setProperty('container', 'true')
-        lower_container.setLayout(QHBoxLayout())
-        lower_container.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        buttons.addStretch()
+        cancel = QPushButton(self.i18n['cancel'].capitalize())
+        cancel.setObjectName('cancel')
+        cancel.clicked.connect(self.cancel)
+        buttons.addWidget(cancel)
+        save = QPushButton(self.i18n['prefs.save'])
+        save.setObjectName('ok')
+        save.clicked.connect(self.save)
+        buttons.addWidget(save)
 
-        self.bt_close = QPushButton()
-        self.bt_close.setObjectName('cancel')
-        self.bt_close.setAutoDefault(True)
-        self.bt_close.setCursor(QCursor(Qt.PointingHandCursor))
-        self.bt_close.setText(self.i18n['close'].capitalize())
-        self.bt_close.clicked.connect(lambda: self.close())
-        lower_container.layout().addWidget(self.bt_close)
+    def new_form(self, key, title):
+        form = FormPage(title, self.i18n)
+        self.forms[key] = form
+        self.stack.addWidget(form)
+        return form
 
-        lower_container.layout().addWidget(new_spacer())
+    def _backend_forms(self, tabs):
+        for tab in tabs.tabs:
+            if not tab.id or tab.id == 'core.types':
+                self.forms['backends'].group(tab.label)
+                self.forms['backends'].add_component(tab.get_content())
 
-        self.bt_change = QPushButton()
-        self.bt_change.setAutoDefault(True)
-        self.bt_change.setObjectName('ok')
-        self.bt_change.setCursor(QCursor(Qt.PointingHandCursor))
-        self.bt_change.setText(self.i18n['change'].capitalize())
-        self.bt_change.clicked.connect(self._save_settings)
-        lower_container.layout().addWidget(self.bt_change)
+    def _fit_sidebar(self):
+        self.nav.setFixedWidth(max(self.nav.fontMetrics().horizontalAdvance(self.nav.item(i).text())
+                                   for i in range(self.nav.count())) + 36)
 
-        self.layout().addWidget(lower_container)
+    def _appearance_fields(self, page):
+        prefs = self.appearance
+        system = self.i18n['prefs.system']
+        theme = combo([(self.i18n['theme.' + k], k, None) for k in WORKSPACE_PALETTES], prefs['theme'])
+        families = [(system, None, None)] + [(f, f, None) for f in QFontDatabase().families()]
+        family = combo(families, prefs['font_family'])
+        size = number(prefs['font_size'] or 0, ' ' + self.i18n['prefs.pt'], high=512, spin_type=FontSize)
+        size.setSpecialValueText(system)
+        for key, box in (('theme', theme), ('family', family)):
+            page.field(key, self.i18n['prefs.' + key], None, box, box.currentData)
+        page.field('size', self.i18n['prefs.size'], None, size, size.value)
 
-        self.thread_reload_panel = ReloadManagePanel(manager=manager)
-        self.thread_reload_panel.signal_finished.connect(self._reload_manage_panel)
-        centralize(self)
+        def preview():
+            prefs.update(theme=theme.currentData(), font_family=family.currentData(), font_size=size.value() or None)
+            self._apply(prefs)
 
-    def showEvent(self, event: Optional[QShowEvent]):
-        super(SettingsWindow, self).showEvent(event)
-        if self._initial_width_pending:
-            self._initial_width_pending = False
-            self._fit_initial_width()
-            self._geometry_restored = restore_preview_geometry(self)
-        if not self._geometry_restored:
-            centralize(self)
+        theme.currentIndexChanged.connect(preview)
+        family.currentIndexChanged.connect(preview)
+        size.valueChanged.connect(preview)
 
-    def _fit_initial_width(self):
-        pages = [self.tab_group.widget(index) for index in range(self.tab_group.count())]
-        for page in pages:
-            page.widget().ensurePolished()
-        # Qt caps the scroll area size hint before the window sees it.
-        # Measure the actual forms and leave space for a vertical scrollbar.
-        viewport_width = max(page.widget().sizeHint().expandedTo(page.widget().minimumSizeHint()).width()
-                             + 2 * page.frameWidth() + page.verticalScrollBar().sizeHint().width()
-                             for page in pages)
-        scroll_hint = max(page.sizeHint().width() for page in pages)
-        available = dialog_work_area(self).width()
-        hint = self.sizeHint().width()
-        self.setMinimumWidth(min(hint, available))
-        width = min(max(self.width(), hint + max(0, viewport_width - scroll_hint)), available)
-        self.resize(width, self.height())
+    def _apply(self, prefs):
+        app = QApplication.instance()
+        apply_font(app, prefs['font_family'], prefs['font_size'])
+        set_theme(prefs['theme'], app, logging.getLogger(__name__))
+        if not self.standalone:
+            apply_workspace_style(self.host, prefs['theme'])
+        self._fit_sidebar()
 
-    def closeEvent(self, event):
+    def cancel(self):
+        if not self.saving:
+            self.accepted = True
+            self.host.leave_page()
+
+    def can_leave(self):
         if self.saving:
-            event.ignore()
+            return False
+        if not self.accepted and any(page.changed() for page in self.forms.values()):
+            if not ConfirmationDialog(self.i18n['settings'], self.i18n['prefs.discard'], self.i18n).ask():
+                return False
+        if self.appearance != self.original:
+            self._apply(self.original)
+        return True
+
+    def save(self):
+        if self.saving:
             return
-        save_preview_geometry(self)
-        if self.window and self.window.settings_window == self:
-            self.deleteLater()
-            self.window.settings_window = None
-        elif not self.window:
-            QCoreApplication.exit()
-
-        # A close event can be delivered during a protected Qt widget walk.
-        if gc.isenabled():
-            gc.collect()
-
-    def handle_display(self):
-        if self.isMinimized():
-            self.setWindowState(Qt.WindowNoState)
-        elif self.isHidden():
-            self.show()
-        else:
-            self.setWindowState(self.windowState() and Qt.WindowMinimized or Qt.WindowActive)
-
-    def _save_settings(self):
+        if not self.interval.read_only and not valid_minutes(self.interval.get_int_value()):
+            self.nav.setCurrentRow(list(self.SECTIONS).index('updates'))
+            self._error([self.i18n['core.config.updates.interval.invalid']])
+            return
         self.saving = True
-        self.tab_group.setEnabled(False)
-        self.bt_change.setEnabled(False)
-        self.bt_close.setEnabled(False)
-
+        self.setEnabled(False)
         self.thread_save_settings.start()
 
     def _ask_root_password(self):
         self.thread_save_settings.set_root_password(*RootDialog.ask_password(self.manager.context, self.i18n))
 
+    def _error(self, warnings):
+        body = ''.join(f'<p>{line}</p>' for line in (self.i18n['settings.error'], *(warnings or ())))
+        dialog.show_message(title=self.i18n['warning'].capitalize(), body=body, type_=MessageType.WARNING)
+
     def _settings_saved(self):
-        self.saving = False
         success, warnings = self.thread_save_settings.result
-
-        if success:
-            if not self.window:
-                ConfirmationDialog(title=self.i18n['success'].capitalize(),
-                                   body=f"<p>{self.i18n['settings.changed.success.warning']}</p>",
-                                   i18n=self.i18n,
-                                   confirmation_label=self.i18n['ok'],
-                                   confirmation_icon=False,
-                                   deny_button=False).ask()
-                QCoreApplication.exit()
-            elif ConfirmationDialog(title=self.i18n['warning'].capitalize(),
-                                    body=f"<p>{self.i18n['settings.changed.success.warning']}</p>"
-                                         f"<p>{self.i18n['settings.changed.success.reboot']}</p>",
-                                    i18n=self.i18n).ask():
-                self.close()
-                util.restart_app()
-            else:
-                self.thread_reload_panel.start()
-                QApplication.setOverrideCursor(Qt.WaitCursor)
+        if not success:
+            self.saving = False
+            self.setEnabled(True)
+            self._error(warnings)
+            return
+        self.accepted = True
+        self.original = self.appearance.copy()
+        if self.standalone:
+            ConfirmationDialog(self.i18n['success'], self.i18n['settings.changed.success.warning'], self.i18n,
+                               deny_button=False).ask()
+            self.saving = False
+            self.host.close()
+            return
+        host = self.host
+        host.config.update(self.manager.configman.get_config())
+        if ConfirmationDialog(self.i18n['settings'], self.i18n['prefs.restart'], self.i18n).ask():
+            self.saving = False
+            host.leave_page()
+            util.restart_app()
+            return
+        if self.forms['backends'].changed():
+            self.reload_thread = ReloadManagePanel(self.manager)
+            self.reload_thread.finished.connect(self._finish)
+            self.reload_thread.start()
         else:
-            msg = StringIO()
-            msg.write(f"<p>{self.i18n['settings.error']}</p>")
+            self._finish()
 
-            for w in warnings or ():
-                msg.write(f'<p style="font-weight: bold">* {w}</p><br/>')
+    def _finish(self):
+        self.saving = False
+        host = self.host
+        host.leave_page()
+        host._apply_view()
+        limit = host.config['ui']['table']['max_displayed'] or 0
+        if limit != host.display_limit:
+            host.display_limit = limit
+            host._follow_active_package()
+            host._render_page()
+        if hasattr(self, 'reload_thread'):
+            host.reload()
 
-            dialog.show_message(title=self.i18n['warning'].capitalize(), body=msg.getvalue(), type_=MessageType.WARNING)
 
-            self.tab_group.setEnabled(True)
-            self.bt_change.setEnabled(True)
-            self.bt_close.setEnabled(True)
+class SettingsWindow(QWidget):
+    """The tray and --settings entry point use the same editors without a package window."""
+    def __init__(self, manager, i18n, window=None):
+        super().__init__()
+        self.setObjectName('settings_window')
+        self.setWindowTitle(f"{i18n['settings'].capitalize()} ({get_profile().title})")
+        self.manager = manager
+        self.i18n = i18n
+        self.page = SettingsPage(self)
+        QVBoxLayout(self).addWidget(self.page)
+        self.resize(820, 620)
+        restore_preview_geometry(self)
 
-    def _reload_manage_panel(self):
-        if self.window and self.window.isVisible():
-            self.window.reload()
-
-        QApplication.restoreOverrideCursor()
+    def leave_page(self):
         self.close()
+
+    def closeEvent(self, event):
+        if not self.page.can_leave():
+            event.ignore()
+            return
+        save_preview_geometry(self)
+        if gc.isenabled():
+            gc.collect()

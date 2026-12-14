@@ -22,6 +22,12 @@ from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import translation
 
 
+class InterfacePanel(PanelComponent):
+    def __init__(self, form, ui):
+        super().__init__([form], id_='interface')
+        self.appearance = {key: ui.get(key) for key in ('theme', 'font_family', 'font_size')}
+
+
 class GenericSettingsManager(SettingsController):
 
     def __init__(self, context: ApplicationContext, managers: List[SoftwareManager],
@@ -224,7 +230,7 @@ class GenericSettingsManager(SettingsController):
                                     select_dicons, input_maxd], spaces=False)]
 
         return TabComponent(self.i18n['core.config.tab.ui'].capitalize(),
-                            PanelComponent(sub_comps, id_='interface'), None, 'core.ui')
+                            InterfacePanel(sub_comps[0], core_config['ui']), None, 'core.ui')
 
     def _gen_general_settings(self, core_config: dict) -> TabComponent:
         locale_keys = translation.get_available_keys()
@@ -306,7 +312,7 @@ class GenericSettingsManager(SettingsController):
                        advanced: PanelComponent,
                        ui: PanelComponent,
                        tray: Optional[PanelComponent],
-                       gems_panel: PanelComponent) -> Tuple[bool, Optional[List[str]]]:
+                       gems_panel: Optional[PanelComponent]) -> Tuple[bool, Optional[List[str]]]:
         core_config = self.configman.get_config()
 
         # general
@@ -388,6 +394,7 @@ class GenericSettingsManager(SettingsController):
         core_config['download']['icons'] = ui_form.get_component('down_icons', SingleSelectComponent).get_selected()
         core_config['ui']['hdpi'] = ui_form.get_component('hdpi', SingleSelectComponent).get_selected()
 
+        core_config['ui'].update(ui.appearance)
         previous_autoscale = core_config['ui']['auto_scale']
 
         core_config['ui']['auto_scale'] = ui_form.get_component('auto_scale', SingleSelectComponent).get_selected()
@@ -402,19 +409,20 @@ class GenericSettingsManager(SettingsController):
         core_config['ui']['table']['max_displayed'] = table_max
 
         # gems
-        checked_gems = gems_panel.components[1].get_component('gems', MultipleSelectComponent).get_selected_values()
+        if gems_panel is not None:
+            checked_gems = gems_panel.components[1].get_component('gems', MultipleSelectComponent).get_selected_values()
 
-        for man in self.managers:
-            modname = man.__module__.split('.')[-2]
-            enabled = modname in checked_gems
-            man.set_enabled(enabled)
+            for man in self.managers:
+                modname = man.__module__.split('.')[-2]
+                enabled = modname in checked_gems
+                man.set_enabled(enabled)
 
-        if core_config['gems'] is None and len(checked_gems) == len(self.managers):
-            sel_gems = None
-        else:
-            sel_gems = checked_gems
+            if core_config['gems'] is None and len(checked_gems) == len(self.managers):
+                sel_gems = None
+            else:
+                sel_gems = checked_gems
 
-        core_config['gems'] = sel_gems
+            core_config['gems'] = sel_gems
 
         try:
             self.configman.save_config(core_config)
@@ -447,11 +455,12 @@ class GenericSettingsManager(SettingsController):
         success = False
 
         try:
+            types = tabs.get_tab('core.types')
             success, errors = self._save_settings(general=tabs.get_tab('core.gen').get_content(PanelComponent),
                                                   advanced=tabs.get_tab('core.adv').get_content(PanelComponent),
                                                   tray=None if self.preview else tabs.get_tab('core.tray').get_content(PanelComponent),
                                                   ui=tabs.get_tab('core.ui').get_content(PanelComponent),
-                                                  gems_panel=tabs.get_tab('core.types').get_content(PanelComponent))
+                                                  gems_panel=types.get_content() if types else None)
             if errors:
                 warnings.extend(errors)
 

@@ -80,3 +80,22 @@ QScrollBar::handle:vertical { min-height: 24px; }
 QScrollBar::handle:horizontal { min-width: 24px; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+QWidget#form_body, QWidget#preferences, QWidget#backend_actions { background: $background; }
+QWidget#preference { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
+QWidget#form_body QLabel[detail="heading"] { font-size: ${title}px; font-weight: 700; }
+QWidget#form_body QLabel[detail="group"] { color: $accent; font-weight: 600; }
+QWidget#form_body QLabel[detail="field"] { font-weight: 600; }
+QWidget#form_body QLabel[detail="hint"] { color: $muted; font-size: ${compact}px; }
+QListWidget#preferences_nav { background: $soft; border: 0; outline: 0; }
+QListWidget#preferences_nav::item { padding: 7px 8px; border: 1px solid transparent; border-radius: ${radius}px; }
+QListWidget#preferences_nav::item:hover { background: $hover; }
+QListWidget#preferences_nav::item:selected { background: $selected; color: $text; }
+QListWidget#preferences_nav::item:selected:focus { border-color: $accent; }
+QWidget#preference QSpinBox::up-button, QWidget#preference QSpinBox::down-button {
+    width: 18px; border: 0; background: transparent;
+}
+QWidget#preference QSpinBox::up-arrow { image: url("$icons/chevron-up.svg"); }
+QWidget#preference QSpinBox::down-arrow { image: url("$icons/chevron.svg"); }
+QWidget#preference QComboBox::drop-down { border: 0; width: 22px; }
+QWidget#preference QComboBox::down-arrow { image: url("$icons/chevron.svg"); }

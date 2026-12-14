@@ -44,10 +44,9 @@ from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.package_table_delegate import ElidedLabel
 from dylathleen.view.qt.package_type_list import PackageTypeList
 from dylathleen.view.qt.progress import LogDivider, OperationLog, OperationProgressPanel
-from dylathleen.view.qt.qt_utils import get_current_screen_geometry
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.screenshots import ScreenshotsDialog
-from dylathleen.view.qt.settings import SettingsWindow
+from dylathleen.view.qt.settings import SettingsPage
 from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPackage, DowngradePackage, ShowPackageInfo, \
     ShowPackageHistory, SearchPackages, InstallPackage, NotifyPackagesReady, \
     ListWarnings, \
@@ -560,7 +559,6 @@ class ManageWindow(QWidget):
         self.thread_warnings.signal_warnings.connect(self._show_warnings)
         self.current_page = None
         self.application_button = application_button
-        self.settings_window = None
         self.search_performed = False
 
         self.thread_save_theme = SaveTheme(theme_key='')
@@ -1890,15 +1888,7 @@ class ManageWindow(QWidget):
         return True
 
     def show_settings(self):
-        if self.settings_window:
-            self.settings_window.handle_display()
-        else:
-            self.settings_window = SettingsWindow(manager=self.manager, i18n=self.i18n, window=self)
-            screen_width = get_current_screen_geometry(self).width()
-            self.settings_window.setMinimumWidth(int(screen_width / 4))
-            self.settings_window.resize(self.size())
-            self.settings_window.adjustSize()
-            self.settings_window.show()
+        self.open_page(SettingsPage)
 
     def _populate_backend_menu(self, menu: QMenu):
         menu.clear()
