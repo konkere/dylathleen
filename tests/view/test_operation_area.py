@@ -197,3 +197,22 @@ class OperationAreaTest(PackageWindowTest):
                 self.assertTrue(w.operation_area.rect().contains(w.check_details.geometry()))
                 w._finish_action()
                 w._handle_console_option(False)
+
+    def test_log_leaves_a_full_row_above_the_horizontal_scrollbar(self):
+        w = self.window
+        w.view_actions['normal'].trigger()
+        w.display_limit = 1
+        self.refresh_installed([FlatpakApplication(id=f'org.example.App{i}', name=f'App{i}', installed=True,
+                                                   version='1', update=True) for i in range(3)])
+        w.resize(640, 420)
+        w._begin_action('Updating')
+        w._enable_cancel_action(w.thread_update)
+        w._handle_console_option(True)
+        w.operation_progress.render(Progress(Phase.APPLYING), QueueProgress(3))
+        w.check_details.click()
+        QTest.qWait(50)
+        table = w.table_apps
+        self.assertTrue(table.horizontalScrollBar().isVisible())
+        self.assertGreaterEqual(table.viewport().height(), table.rowHeight(0))
+        self.assertTrue(w.table_container.rect().contains(table.geometry()))
+        w._finish_action()

@@ -110,8 +110,25 @@ class WorkspaceGrid(QGridLayout):
         window = self.parentWidget()
         if hasattr(window, 'operation_area'):
             width = rect.width() - window.navigator.width()
+            minimum = window.operation_area.minimumSizeHint().height()
+            # At narrow widths the filter and command rows wrap. Consume vertical
+            # padding before letting those rows overlap the table or pagination.
+            content = window.table_container.parentWidget().layout()
+            gaps = 2 if window.pager.isHidden() else 3
+            _, top, _, bottom = content.getContentsMargins()
+            padding = top + bottom + gaps * content.spacing()
+            content_width = width if window.inspector.isHidden() else width - window.inspector.width()
+            required = content.heightForWidth(content_width) - padding
+            room = max(0, rect.height() - minimum - required)
+            scale = min(1, room / (14 + 9 + gaps * 10))
+            margins = (15, int(14 * scale), 15, int(9 * scale))
+            spacing = int(10 * scale)
+            if content.getContentsMargins() != margins:
+                content.setContentsMargins(*margins)
+            if content.spacing() != spacing:
+                content.setSpacing(spacing)
             available = rect.height() - window.workspace.heightForWidth(width)
-            maximum = max(window.operation_area.minimumSizeHint().height(), available)
+            maximum = max(minimum, available)
             if window.operation_area.maximumHeight() != maximum:
                 window.operation_area.setMaximumHeight(maximum)
         super().setGeometry(rect)
@@ -364,9 +381,7 @@ class ManageWindow(QWidget):
         self._order_dirty = False
         self._metadata_sort = QTimer(self, singleShot=True)
         self._metadata_sort.timeout.connect(self._resort_metadata)
-        # Keep a header and a row, but let the log use space beyond that minimum.
         self.table_apps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
-        self.table_apps.setMinimumHeight(72)
         self.table_container.layout().addWidget(self.table_apps)
 
         content_layout.addWidget(self.table_container, 1)
@@ -554,6 +569,10 @@ class ManageWindow(QWidget):
         for before, after in zip(focus_order, focus_order[1:]):
             QWidget.setTabOrder(before, after)
         apply_workspace_style(self, config['ui']['theme'])
+        # Keep a full row even when narrow windows need the horizontal scrollbar.
+        table = self.table_apps
+        table.setMinimumHeight(header.sizeHint().height() + table.verticalHeader().defaultSectionSize()
+                               + table.horizontalScrollBar().sizeHint().height() + 2 * table.frameWidth())
         self._apply_view()
         self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
 
