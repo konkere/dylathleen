@@ -513,3 +513,6 @@ prefs.individual=Индивидуальные настройки
 prefs.none=Нет доступных настроек
 prefs.unavailable=Недоступно
 prefs.enable=Включите нужные бэкенды. Отключение скрывает их приложения и действия, сохраняя программы и настройки.
+actions.common=Общие действия
+actions.individual=Отдельные бэкенды
+actions.applications=К списку приложений

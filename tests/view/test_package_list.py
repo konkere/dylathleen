@@ -505,18 +505,24 @@ class PackageListTest(PackageWindowTest):
         self.refresh_installed([])
         button = window.navigator.findChild(QPushButton, 'application_menu')
         self.assertTrue(button.isVisible())
-        themes, backend, about = button.menu().actions()
+        themes, about = button.menu().actions()
+        backend = window.navigator.findChild(QPushButton, 'backend_button')
         self.assertTrue(backend.isVisible())
         self.assertTrue(themes.isVisible())
         self.assertTrue(about.isVisible())
 
-        submenu = backend.menu()
-        with patch.object(window, 'begin_execute_custom_action') as execute:
-            submenu.popup(button.mapToGlobal(button.rect().bottomLeft()))
-            self.qt.processEvents()
-            submenu.setActiveAction(submenu.actions()[0])
-            QTest.keyClick(submenu, Qt.Key_Return)
+        with patch.object(window.manager, 'gen_custom_actions', return_value=iter([action])), \
+                patch.object(window, 'begin_execute_custom_action') as execute:
+            backend.click()
+            page = window.current_page
+            next(iter(page.links.values())).click()
+            command = page.stack.currentWidget().findChildren(QPushButton)[1]
+            QTest.keyClick(command, Qt.Key_Space)
             execute.assert_called_once_with(None, action)
+            page.back()
+            self.assertIs(page.stack.currentWidget(), page.index)
+            page.back()
+        self.assertIsNone(window.current_page)
         window._set_lower_buttons_visible(False)
         self.assertFalse(button.isVisible())
         window.custom_actions = []

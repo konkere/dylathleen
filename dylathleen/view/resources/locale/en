@@ -513,3 +513,6 @@ prefs.individual=Individual settings
 prefs.none=No settings available
 prefs.unavailable=Unavailable
 prefs.enable=Choose which backends to enable. Disabling a backend hides its applications and actions and keeps installed software and configuration.
+actions.common=Common actions
+actions.individual=Individual backends
+actions.applications=Back to applications

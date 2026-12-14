@@ -204,3 +204,4 @@ PackagesTable QLabel#icon_publisher_verified {
 }
 QWidget#workspace PackagesTable QToolButton#flatpak_pin { min-width: 24px; min-height: 24px; }
 QWidget#workspace PackagesTable QToolButton#app_run { padding: 2px; }
+QWidget#navigator QPushButton#backend_button { qproperty-icon: url("$icons/backends.svg"); }

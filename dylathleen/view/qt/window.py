@@ -47,6 +47,7 @@ from dylathleen.view.qt.progress import LogDivider, OperationLog, OperationProgr
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.screenshots import ScreenshotsDialog
 from dylathleen.view.qt.settings import SettingsPage
+from dylathleen.view.qt.backend_actions import BackendActionsPage
 from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPackage, DowngradePackage, ShowPackageInfo, \
     ShowPackageHistory, SearchPackages, InstallPackage, NotifyPackagesReady, \
     ListWarnings, \
@@ -489,6 +490,17 @@ class ManageWindow(QWidget):
         self.thread_reload = StartAsyncAction(delay_in_milis=5)
         self.thread_reload.signal_start.connect(self._reload)
 
+        self.custom_actions = list(manager.gen_custom_actions())
+        backend = QPushButton(i18n['manage_window.backend_actions_menu'])
+        backend.setObjectName('backend_button')
+        backend.setAccessibleName(backend.text())
+        backend.setToolTip(backend.text())
+        backend.setCursor(Qt.PointingHandCursor)
+        backend.clicked.connect(self.show_backend_actions)
+        backend.setVisible(bool(self.custom_actions))
+        navigation.addWidget(backend)
+        self.comp_manager.register_component(BT_CUSTOM_ACTIONS, backend)
+
         settings = QPushButton(i18n['settings'].capitalize())
         settings.setObjectName('settings')
         settings.setAccessibleName(settings.text())
@@ -510,12 +522,6 @@ class ManageWindow(QWidget):
         themes_menu = application_menu.addMenu(i18n['manage_window.themes_menu'])
         themes_menu.setToolTipsVisible(True)
         themes_menu.aboutToShow.connect(lambda: self._populate_themes_menu(themes_menu))
-        self.custom_actions = [a for a in manager.gen_custom_actions()]
-        backend_menu = application_menu.addMenu(i18n['manage_window.backend_actions_menu'])
-        backend_menu.setToolTipsVisible(True)
-        backend_menu.aboutToShow.connect(lambda: self._populate_backend_menu(backend_menu))
-        backend_action = backend_menu.menuAction()
-        backend_action.setVisible(bool(self.custom_actions))
         about_action = application_menu.addAction(i18n['manage_window.settings.about'], self._show_about)
 
         def update_menu_button():
@@ -524,7 +530,7 @@ class ManageWindow(QWidget):
             application_button.setEnabled(any(action.isEnabled() for action in available))
 
         for component_id, action in ((BT_THEMES, themes_menu.menuAction()),
-                                     (BT_CUSTOM_ACTIONS, backend_action), (BT_ABOUT, about_action)):
+                                     (BT_ABOUT, about_action)):
             self.comp_manager.register_component(component_id, action)
             action.changed.connect(update_menu_button)
 
@@ -567,10 +573,10 @@ class ManageWindow(QWidget):
         self.thread_load_installed = NotifyInstalledLoaded()
         self.thread_load_installed.signal_loaded.connect(self._finish_loading_installed)
         self._register_groups()
-        self._navigator_buttons = (self.installed_button, settings, application_button)
+        self._navigator_buttons = (self.installed_button, backend, settings, application_button)
         self._navigator_headings = (overview, formats_heading)
         focus_order = (
-            self.installed_button, self.type_navigator, settings, application_button,
+            self.installed_button, self.type_navigator, backend, settings, application_button,
             self.search_bar.inp_search, self.search_bar.search_button, self.view_button, self.input_name.inp_search,
             self.input_name.search_button, self.check_updates, self.check_installed, self.check_apps,
             self.check_verified, bt_ref, self.bt_upgrade, self.table_apps,
@@ -1801,6 +1807,8 @@ class ManageWindow(QWidget):
             if not valid:
                 return
 
+        if not self.leave_page():
+            return False
         action_label = self.i18n[action.i18n_status_key]
 
         if pkg:
@@ -1902,17 +1910,10 @@ class ManageWindow(QWidget):
     def show_settings(self):
         self.open_page(SettingsPage)
 
-    def _populate_backend_menu(self, menu: QMenu):
-        menu.clear()
-        for action in self.custom_actions:
-            item = menu.addAction(self.i18n[action.i18n_label_key])
-            if action.icon_path:
-                path = action.icon_path
-                item.setIcon(QIcon(path) if os.path.isabs(path) else QIcon.fromTheme(path))
-            if action.i18n_description_key:
-                item.setToolTip(self.i18n[action.i18n_description_key])
-            item.triggered.connect(lambda checked=False, selected=action:
-                                   self.begin_execute_custom_action(None, selected))
+    def show_backend_actions(self):
+        if self._progress_run is None and not isinstance(self.current_page, BackendActionsPage):
+            self.update_custom_actions()
+            self.open_page(BackendActionsPage)
 
     def begin_ignore_updates(self, pkg: PackageView):
         status_key = 'ignore_updates' if not pkg.model.is_update_ignored() else 'ignore_updates_reverse'

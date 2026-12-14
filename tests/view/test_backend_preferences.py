@@ -85,3 +85,24 @@ class BackendPreferencesTest(PackageWindowTest):
                 self.assertEqual(enabled, self.deb.is_enabled())
                 self.assertEqual(enabled, any(a.manager is self.deb for a in w.custom_actions))
                 self.assertEqual('Edit', w.input_name.text())
+
+    def test_action_groups_follow_availability_and_confirm_reset(self):
+        w = self.window
+        self.deb.set_enabled(False)
+        self.manager.reset_cache()
+        w.show_backend_actions()
+        page = w.current_page
+        labels = [link.text() for link in page.links.values()]
+        self.assertEqual('Common actions', labels[0])
+        self.assertNotIn('deb-get', labels)
+        self.assertEqual(sorted(labels[1:], key=str.casefold), labels[1:])
+        self.assertIn('AppImage', labels)
+        next(iter(page.links.values())).click()
+        with patch.object(w.thread_custom_action, 'start') as start, \
+                patch('dylathleen.view.qt.window.ConfirmationDialog.ask', return_value=False) as confirm:
+            page.stack.currentWidget().findChildren(QPushButton)[1].click()
+            confirm.assert_called_once()
+            start.assert_not_called()
+            self.assertIs(page, w.current_page)
+        page.back()
+        page.back()
