@@ -45,3 +45,25 @@ class SettingsWindowTest(TestCase):
         self.assertEqual('Общие', window.page.nav.item(0).text())
         scroll = window.page.stack.currentWidget()
         self.assertEqual(0, scroll.horizontalScrollBar().maximum())
+
+    def test_long_backend_labels_and_actions_fit_a_narrow_form_after_resizing(self):
+        from PyQt5.QtGui import QFont
+        from dylathleen.api.abstract.view import TextInputComponent
+        from dylathleen.view.qt.settings_form import FormLabel, FormPage
+
+        page = FormPage('Настройки', {})
+        self.addCleanup(page.close)
+        page.setFont(QFont('DejaVu Sans', 14))
+        page.group('Индивидуальные настройки')
+        page.add_component(TextInputComponent('Пользовательский каталог',
+                                               tooltip='При смене каталога переносится содержимое. ' * 4))
+        button = page.link('Обновить все приложения выбранного бэкенда', lambda: None)
+        page.show()
+        for width in (310, 680, 280):
+            page.resize(width, 230)
+            for _ in range(5):
+                self.qt.processEvents()
+            self.assertEqual(0, page.horizontalScrollBar().maximum())
+            self.assertGreaterEqual(button.width(), button.sizeHint().width())
+            for label in page.findChildren(FormLabel):
+                self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text())

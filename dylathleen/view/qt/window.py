@@ -53,7 +53,7 @@ from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPac
     ListWarnings, \
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
-    IgnorePackageUpdates, SaveTheme, StartAsyncAction
+    IgnorePackageUpdates, SaveTheme
 from dylathleen.view.qt.table_state import load_table_state, restored_position, save_table_state
 from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style, workspace_theme_key
@@ -186,7 +186,7 @@ class ManageWindow(QWidget):
         # It reserves no space for the panel while the log is closed.
         # Reserve the extra line height of the heading, controls, status and
         # progress labels up front when a larger desktop font is in use.
-        self._workspace_height = self.MIN_WORKSPACE_HEIGHT + 6 * max(0, self.fontMetrics().height() - 17)
+        self._workspace_height = self.MIN_WORKSPACE_HEIGHT
         self._workspace_minimum = QSpacerItem(0, self._workspace_height, QSizePolicy.Minimum, QSizePolicy.Minimum)
         layout.addItem(self._workspace_minimum, 0, 1, 2, 1)
         self.navigator = QWidget(self)
@@ -487,9 +487,6 @@ class ManageWindow(QWidget):
         self.thread_ignore_updates = IgnorePackageUpdates(i18n=i18n, manager=self.manager)
         self._bind_async_action(self.thread_ignore_updates, finished_call=self.finish_ignore_updates)
 
-        self.thread_reload = StartAsyncAction(delay_in_milis=5)
-        self.thread_reload.signal_start.connect(self._reload)
-
         self.custom_actions = list(manager.gen_custom_actions())
         backend = QPushButton(i18n['manage_window.backend_actions_menu'])
         backend.setObjectName('backend_button')
@@ -584,12 +581,17 @@ class ManageWindow(QWidget):
         for before, after in zip(focus_order, focus_order[1:]):
             QWidget.setTabOrder(before, after)
         apply_workspace_style(self, config['ui']['theme'])
-        # Keep a full row even when narrow windows need the horizontal scrollbar.
+        self.fit_workspace_font()
+        self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
+
+    def fit_workspace_font(self):
+        # Recompute after a live font change as well as on first display.
+        self._workspace_height = self.MIN_WORKSPACE_HEIGHT + 6 * max(0, self.fontMetrics().height() - 17)
         table = self.table_apps
-        table.setMinimumHeight(header.sizeHint().height() + table.verticalHeader().defaultSectionSize()
+        table.setMinimumHeight(table.horizontalHeader().sizeHint().height()
+                               + table.verticalHeader().defaultSectionSize()
                                + table.horizontalScrollBar().sizeHint().height() + 2 * table.frameWidth())
         self._apply_view()
-        self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
 
     def _change_view(self, mode: str):
         if mode == self._view_mode:
@@ -1961,9 +1963,6 @@ class ManageWindow(QWidget):
             action.triggered.connect(lambda checked, selected=key: self._change_theme(selected))
 
     def reload(self):
-        self.thread_reload.start()
-
-    def _reload(self):
         self.update_custom_actions()
         self.verify_warnings()
         # A partial refresh retains failed inventories. Never retain rows of disabled managers.

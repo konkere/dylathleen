@@ -4,9 +4,8 @@ from PyQt5.QtWidgets import QVBoxLayout, QPushButton, QStackedWidget
 
 from dylathleen.commons.html import description_text
 from dylathleen.view.core.settings import backend_key, backend_icon, backend_name
-from dylathleen.view.qt.inspector import WrappedLabel
 from dylathleen.view.qt.pages import WorkspacePage
-from dylathleen.view.qt.settings_form import FormPage
+from dylathleen.view.qt.settings_form import FormLabel, FormPage
 
 
 class BackendActionsPage(WorkspacePage):
@@ -55,7 +54,7 @@ class BackendActionsPage(WorkspacePage):
             if action.i18n_description_key:
                 tip = self.i18n[action.i18n_description_key]
                 button.setToolTip(tip)
-                page.rows.addWidget(WrappedLabel(description_text(tip), 'hint'))
+                page.rows.addWidget(FormLabel(description_text(tip), 'hint'))
 
     def back(self):
         current = self.stack.currentWidget()

@@ -8,7 +8,7 @@ from dylathleen.api.abstract.view import SingleSelectComponent, RangeInputCompon
     FileChooserComponent, FormComponent, PanelComponent, TextComponent
 from dylathleen.commons.html import description_text
 from dylathleen.view.qt.components import to_widget
-from dylathleen.view.qt.inspector import WrappedLabel
+from dylathleen.view.qt.inspector import ActionButton, WrappedLabel
 
 
 class Switch(QCheckBox):
@@ -71,6 +71,23 @@ def number(value, suffix='', low=0, high=2147483647, step=1, spin_type=QSpinBox)
     return spin
 
 
+class FormLabel(WrappedLabel):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Native QLabel hints can underestimate a QTextLayout after the scrollbar appears.
+        self.setMinimumHeight(self.heightForWidth(self.width()))
+
+
+class PageLink(ActionButton):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.oldSize().width() != self.width():
+            self.setText(self.accessibleName())
+            tooltip = self.toolTip()
+            self.wrap_label(self.width())
+            self.setToolTip(tooltip)
+
+
 class FormPage(QScrollArea):
     def __init__(self, title, i18n):
         super().__init__()
@@ -84,12 +101,13 @@ class FormPage(QScrollArea):
         self.rows.setSpacing(10)
         self.rows.setAlignment(Qt.AlignTop)
         self.setWidget(body)
-        self.rows.addWidget(WrappedLabel(title, 'heading'))
+        self.rows.addWidget(FormLabel(title, 'heading'))
         self.values = []
         self.fields = []
 
     def link(self, label, callback, icon=None):
-        button = QPushButton(label)
+        button = PageLink('', label, tooltip=label)
+        button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         button.setProperty('page_link', True)
         button.setCursor(Qt.PointingHandCursor)
         if icon:
@@ -109,7 +127,7 @@ class FormPage(QScrollArea):
         self.field('enable_' + opt.value, opt.label, tip, switch, switch.isChecked)
 
     def group(self, text):
-        self.rows.addWidget(WrappedLabel(text, 'group'))
+        self.rows.addWidget(FormLabel(text, 'group'))
 
     def field(self, key, label, tip, editor, read, browse=None):
         editor.setObjectName(key or '')
@@ -121,7 +139,7 @@ class FormPage(QScrollArea):
         layout = QVBoxLayout(row)
         layout.setContentsMargins(10, 8, 10, 8)
         line = QHBoxLayout()
-        caption = WrappedLabel(label, 'field')
+        caption = FormLabel(label, 'field')
         caption.setBuddy(editor)
         line.addWidget(caption, 1)
         layout.addLayout(line)
@@ -136,7 +154,7 @@ class FormPage(QScrollArea):
                 controls.addWidget(button)
             layout.addLayout(controls)
         if tip:
-            layout.addWidget(WrappedLabel(description_text(tip), 'hint'))
+            layout.addWidget(FormLabel(description_text(tip), 'hint'))
         self.rows.addWidget(row)
         self.fields.append((label, tip, editor))
 
@@ -150,7 +168,7 @@ class FormPage(QScrollArea):
             for child in c.components:
                 self.add_component(child)
         elif isinstance(c, TextComponent):
-            self.rows.addWidget(WrappedLabel(description_text(c.value), 'hint'))
+            self.rows.addWidget(FormLabel(description_text(c.value), 'hint'))
         elif isinstance(c, SingleSelectComponent):
             if len(c.options) == 2 and all(type(o.value) is bool for o in c.options):
                 edit = Switch()

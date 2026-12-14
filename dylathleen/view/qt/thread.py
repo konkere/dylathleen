@@ -957,21 +957,6 @@ class SaveTheme(QThread):
                 traceback.print_exc()
 
 
-class StartAsyncAction(QThread):
-
-    signal_start = pyqtSignal()
-
-    def __init__(self, delay_in_milis: int = -1, parent: Optional[QObject] = None):
-        super(StartAsyncAction, self).__init__(parent=parent)
-        self.delay = delay_in_milis
-
-    def run(self):
-        if self.delay > 0:
-            self.msleep(self.delay)
-
-        self.signal_start.emit()
-
-
 class URLFileDownloader(QThread):
 
     signal_downloaded = pyqtSignal(str, bytes, object)

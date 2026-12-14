@@ -2,7 +2,7 @@ import gc
 import logging
 from html import escape
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QThread
 from PyQt5.QtGui import QFontDatabase, QKeySequence
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QApplication, QListWidget, QStackedWidget, \
     QLineEdit, QListWidgetItem, QShortcut
@@ -17,19 +17,16 @@ from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import dialog
 from dylathleen.view.qt.dialog import ConfirmationDialog
-from dylathleen.view.qt.inspector import WrappedLabel
 from dylathleen.view.qt.pages import WorkspacePage
 from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
 from dylathleen.view.qt.root import RootDialog
-from dylathleen.view.qt.settings_form import FontSize, FormPage, combo, number
+from dylathleen.view.qt.settings_form import FontSize, FormLabel, FormPage, combo, number
 from dylathleen.view.qt.thread import AsyncAction
 from dylathleen.view.qt.workspace_style import apply_workspace_style
 from dylathleen.view.util import util
 
 
 class ReloadManagePanel(QThread):
-
-    signal_finished = pyqtSignal()
 
     def __init__(self, manager: SoftwareManager):
         super(ReloadManagePanel, self).__init__()
@@ -40,7 +37,6 @@ class ReloadManagePanel(QThread):
             self.manager.reset_cache()
 
         self.manager.prepare(task_manager=None, root_password=None, internet_available=None)
-        self.signal_finished.emit()
 
 
 class SaveSettings(AsyncAction):
@@ -200,11 +196,11 @@ class SettingsPage(WorkspacePage):
         index = self.forms['backends']
         selector = tabs.get_tab('core.types')
         if not selector:
-            index.rows.addWidget(WrappedLabel(self.i18n['prefs.none']))
+            index.rows.addWidget(FormLabel(self.i18n['prefs.none']))
             return
         gems = selector.get_content().components[1].get_component('gems')
         common = self._backend_page('backend.common', self.i18n['prefs.common'])
-        common.rows.addWidget(WrappedLabel(self.i18n['prefs.enable'], 'hint'))
+        common.rows.addWidget(FormLabel(self.i18n['prefs.enable'], 'hint'))
         for option in gems.options:
             common.toggle_option(gems, option)
         index.group(self.i18n['prefs.individual'])
@@ -220,7 +216,7 @@ class SettingsPage(WorkspacePage):
                 button = index.link(option.label, lambda: None, option.icon_path)
                 button.setEnabled(False)
                 reason = option.tooltip if option.read_only else self.i18n['prefs.none']
-                index.rows.addWidget(WrappedLabel(reason or self.i18n['prefs.unavailable'], 'hint'))
+                index.rows.addWidget(FormLabel(reason or self.i18n['prefs.unavailable'], 'hint'))
 
     def _backend_page(self, key, label, icon=None):
         form = self.new_form(key, label)
@@ -255,13 +251,13 @@ class SettingsPage(WorkspacePage):
             page.field(key, self.i18n['prefs.' + key], None, box, box.currentData)
         page.field('size', self.i18n['prefs.size'], None, size, size.value)
 
-        def preview():
-            prefs.update(theme=theme.currentData(), font_family=family.currentData(), font_size=size.value() or None)
+        def preview(key, value):
+            prefs[key] = value
             self._apply(prefs)
 
-        theme.currentIndexChanged.connect(preview)
-        family.currentIndexChanged.connect(preview)
-        size.valueChanged.connect(preview)
+        theme.currentIndexChanged.connect(lambda: preview('theme', theme.currentData()))
+        family.currentIndexChanged.connect(lambda: preview('font_family', family.currentData()))
+        size.valueChanged.connect(lambda value: preview('font_size', value or None))
 
     def _apply(self, prefs):
         app = QApplication.instance()
@@ -289,7 +285,11 @@ class SettingsPage(WorkspacePage):
     def save(self):
         if self.saving:
             return
-        if not self.interval.read_only and not valid_minutes(self.interval.get_int_value()):
+        try:
+            minutes = self.interval.get_int_value()
+        except ValueError:
+            minutes = None
+        if not self.interval.read_only and not valid_minutes(minutes):
             self.search.clear()
             self.nav.setCurrentRow(list(self.SECTIONS).index('updates'))
             self._error([self.i18n['core.config.updates.interval.invalid']])
@@ -338,7 +338,7 @@ class SettingsPage(WorkspacePage):
         self.saving = False
         host = self.host
         host.leave_page()
-        host._apply_view()
+        host.fit_workspace_font()
         limit = host.config['ui']['table']['max_displayed'] or 0
         if limit != host.display_limit:
             host.display_limit = limit
