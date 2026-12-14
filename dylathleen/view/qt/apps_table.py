@@ -126,6 +126,7 @@ class PackagesTable(QTableView):
         self._measurement_rows = ()
         self._page_capacity = 0
         self._rows_dirty = False
+        self._scroll_anchor = None
         self._column_timer = QTimer(self, singleShot=True)
         self._column_timer.timeout.connect(self._fit_columns)
         self._column_timer.start(0)
@@ -134,6 +135,10 @@ class PackagesTable(QTableView):
         current = self.currentIndex()
         if current.isValid() and self.selectionModel().isSelected(current):
             return current.data(PackageTableModel.PackageRole)
+
+    def restore_active_package(self, row, column):
+        self._active_key = row.key
+        self._active_column = PackageColumn.__members__.get(str(column), PackageColumn.NAME)
 
     def _remember_active_package(self):
         pkg = self.active_package()
@@ -257,7 +262,8 @@ class PackagesTable(QTableView):
     def _should_download_icon(pkg):
         return bool(pkg.model.status == PackageStatus.READY and pkg.model.icon_url and RE_URL.match(pkg.model.icon_url))
 
-    def update_packages(self, pkgs: List[PackageView], update_check_enabled: bool = True, *, page=False):
+    def update_packages(self, pkgs: List[PackageView], update_check_enabled: bool = True, *, page=False, top=None):
+        self._scroll_anchor = top
         if not page:
             self.prepare_columns(pkgs, None, 0)
         # A page may hide the active package temporarily. Only user selection
@@ -689,6 +695,27 @@ class PackagesTable(QTableView):
         else:
             self._reserve_controls(rows, self._column_hints[0])
 
+    def _width_context(self):
+        _, filters = self._column_context
+        return [self.i18n.current_key, self.font().toString(), filters.type, filters.only_apps,
+                filters.only_installed, filters.only_updates, filters.only_verified]
+
+    def column_preferences(self):
+        if self._column_context is not None and self._column_hints is not None:
+            preferred = self._column_hints[1]
+            return {'context': self._width_context(),
+                    'preferred': {col.name: preferred[col] for col in self.TEXT_WIDTH_LIMITS}}
+
+    def restore_column_preferences(self, saved):
+        if not isinstance(saved, dict) or saved.get('context') != self._width_context():
+            return
+        widths = saved.get('preferred')
+        if isinstance(widths, dict):
+            for col in self.TEXT_WIDTH_LIMITS:
+                width = widths.get(col.name)
+                if type(width) is int and 0 < width <= 16777215:
+                    self._column_hints[1][col] = width
+
     def _measure_columns(self):
         header = self.horizontalHeader()
         minimums = {col: header.minimumSectionSize() for col in PackageColumn}
@@ -798,6 +825,13 @@ class PackagesTable(QTableView):
         for column, width in widths.items():
             if header.sectionSize(column) != width:
                 header.resizeSection(column, width)
+
+        # After the model reset Qt has to lay out the rows and scrollbar first.
+        if self._scroll_anchor is not None:
+            row = self._table_model.row_for(self._scroll_anchor)
+            self._scroll_anchor = None
+            if row >= 0:
+                self.scrollTo(self._table_model.index(row, PackageColumn.NAME), QAbstractItemView.PositionAtTop)
 
     def _start_file_downloader(self, max_workers: int = 50, max_downloads: int = -1) -> URLFileDownloader:
         downloader = URLFileDownloader(logger=self.logger, max_workers=max_workers, max_downloads=max_downloads,

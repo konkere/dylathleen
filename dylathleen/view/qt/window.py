@@ -54,6 +54,7 @@ from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPac
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
     IgnorePackageUpdates, SaveTheme, StartAsyncAction
+from dylathleen.view.qt.table_state import load_table_state, restored_position, save_table_state
 from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style, workspace_theme_key
 from dylathleen.view.util import util, resource
@@ -333,6 +334,7 @@ class ManageWindow(QWidget):
         self._sort = self._normal_sort
         self._catalogue_query = ''
         self._queries = ('', '')
+        self._saved_table = load_table_state(window_settings)
         header = self.table_apps.horizontalHeader()
         header.setSectionsClickable(True)
         header.sectionClicked.connect(self._sort_by_column)
@@ -1050,17 +1052,36 @@ class ManageWindow(QWidget):
     def _update_table(self, selection: PackageSelection, name: str, follow_active: bool):
         queries = (self._catalogue_query if self.search_performed else '', name.strip())
         if self._queries != queries:
+            if not any(self._queries):
+                save_table_state(qt_utils.preview_window_settings(), self.table_apps)
             self._queries = queries
             self._sort = None if any(queries) else self._normal_sort
             self._show_sort_indicator()
         self.table_apps.retain_active_package(chain(self.pkgs_available, self.pkgs_installed))
         self.matched_packages = self._ordered(selection.packages)
         self._page_update_check = selection.show_update_checks
-        context = (queries, self._gen_filters()._replace(name=name.strip()))
-        self.table_apps.prepare_columns(self.matched_packages, context, self.display_limit)
-        if follow_active:
+        context = (queries[0], self._gen_filters()._replace(name=queries[1]))
+        table = self.table_apps
+        previous = table.model().package_at(table.rowAt(0)) if follow_active else None
+        table.prepare_columns(self.matched_packages, context, self.display_limit)
+        anchor = None
+        if self._saved_table and not any(queries) and self.matched_packages:
+            state, self._saved_table = self._saved_table, {}
+            table.restore_column_preferences(state.get('widths'))
+            active, anchor = restored_position(state, self.matched_packages)
+            if active is not None:
+                table.restore_active_package(self.matched_packages[active], state.get('column'))
+            index = active if active is not None else anchor
+            if index is not None and self.display_limit > 0:
+                self.page_index = index // self.display_limit
+        elif follow_active:
+            if previous is not None:
+                anchor = next((i for i, row in enumerate(self.matched_packages) if row.key == previous.key), None)
+                if anchor is not None and self.display_limit > 0:
+                    self.page_index = anchor // self.display_limit
             self._follow_active_package()
-        self._render_page()
+        top = self.matched_packages[anchor] if anchor is not None else None
+        self._render_page(top)
 
         # Late metadata can move a result from another page into the current one.
         self.stop_notifying_package_states()
@@ -1073,12 +1094,12 @@ class ManageWindow(QWidget):
         self.page_index += step
         self._render_page()
 
-    def _render_page(self):
+    def _render_page(self, top=None):
         page = paginate_packages(self.matched_packages, self.page_index, self.display_limit)
         self.page_index = page.index
         self.pkgs = page.packages
         self.table_apps.stop_file_downloader()
-        self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check, page=True)
+        self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check, page=True, top=top)
         self.inspector.render(force=True)
         self.pager.show()
         self.previous_page.setVisible(page.last_index > 0)
@@ -1754,6 +1775,8 @@ class ManageWindow(QWidget):
             return
         # needs to be stopped to avoid a Qt exception/crash
         self.table_apps.stop_file_downloader(wait=True)
+        if not any(self._queries):
+            save_table_state(qt_utils.preview_window_settings(), self.table_apps)
         qt_utils.save_preview_geometry(self)
 
     @property
