@@ -3,12 +3,12 @@ from unittest.mock import patch
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QComboBox, QSpinBox, QLabel, QStyle, QStyleOptionSpinBox
+from PyQt5.QtWidgets import QPushButton, QComboBox, QSpinBox, QLabel, QStyle, QStyleOptionSpinBox
 
 from dylathleen.view.qt.font_picker import FontPicker
-from dylathleen.view.qt.settings import SettingsPage
+from dylathleen.view.qt.settings import SettingsPage, LeaveSettingsDialog, SettingsWindow
 from dylathleen.view.qt.settings_form import Switch
-from dylathleen.view.util.translation import get_available_keys
+from dylathleen.view.util.translation import get_available_keys, get_locale_keys
 from tests.view.package_window import PackageWindowTest
 
 
@@ -25,7 +25,7 @@ class PreferencesTest(PackageWindowTest):
         with patch.object(w.manager, 'managers', []):
             w.show_settings()
         self.assertIsInstance(w.current_page, SettingsPage)
-        self.addCleanup(lambda: w.current_page and w.current_page.cancel())
+        self.addCleanup(lambda: w.current_page.cancel() if isinstance(w.current_page, SettingsPage) else w.leave_page())
         return w.current_page
 
     def test_preview_cancel_and_guard(self):
@@ -38,7 +38,7 @@ class PreferencesTest(PackageWindowTest):
         p.findChild(QComboBox, 'theme').setCurrentIndex(2)
         p.findChild(QSpinBox, 'size').setValue(14)
         self.assertEqual(14, self.qt.font().pointSize())
-        with patch('dylathleen.view.qt.settings.ConfirmationDialog.ask', return_value=False) as ask:
+        with patch('dylathleen.view.qt.settings.LeaveSettingsDialog.exec_', return_value=False) as ask:
             self.assertFalse(self.window.leave_page())
             ask.assert_called_once()
         p.cancel()
@@ -130,3 +130,79 @@ class PreferencesTest(PackageWindowTest):
         switch.setDisabled(True)
         QTest.mouseClick(switch, Qt.LeftButton)
         self.assertEqual(state, switch.isChecked())
+
+    def test_leave_routes_preserve_draft_then_discard(self):
+        p = self.open()
+        original = self.qt.font().pointSize()
+        p.findChild(QSpinBox, 'size').setValue(14)
+        w = self.window
+        with patch.object(LeaveSettingsDialog, 'exec_', return_value=LeaveSettingsDialog.Rejected) as ask:
+            for leave in (w._open_applications, w.show_backend_actions, lambda: QTest.keyClick(p, Qt.Key_Escape),
+                          w.close):
+                ask.reset_mock()
+                leave()
+                ask.assert_called_once()
+                self.assertIs(p, w.current_page)
+                self.assertEqual(14, self.qt.font().pointSize())
+        with patch.object(LeaveSettingsDialog, 'exec_', return_value=LeaveSettingsDialog.DISCARD):
+            w.show_backend_actions()
+        self.assertEqual('backend_actions', w.current_page.objectName())
+        self.assertEqual(original, self.qt.font().pointSize())
+
+    def test_save_before_navigation_requires_success(self):
+        p = self.open()
+        w = self.window
+        interval = p.findChild(QSpinBox, 'updates_interval')
+        interval.setValue(2)
+        with patch.object(LeaveSettingsDialog, 'exec_', return_value=LeaveSettingsDialog.Accepted), \
+                patch('dylathleen.view.qt.settings.ConfirmationDialog.ask', return_value=False), \
+                patch.object(p, '_error') as error, patch.object(w.manager, 'managers', []):
+            w.show_backend_actions()
+            error.assert_called_once()
+            self.assertIs(p, w.current_page)
+            interval.setValue(90)
+            with patch.object(p.thread_save_settings.view, 'save', return_value=(False, ['failed'])):
+                w.close()
+                self.assertTrue(p.thread_save_settings.wait(3000))
+                QTest.qWait(50)
+            error.assert_called_with(['failed'])
+            self.assertTrue(p.isEnabled())
+            self.assertEqual(90, interval.value())
+            interval.setValue(60)
+            p.findChild(Switch, 'sys_notify').click()
+            w.show_backend_actions()
+            self.assertIs(p, w.current_page)
+            self.assertTrue(p.thread_save_settings.wait(3000))
+            QTest.qWait(50)
+            self.assertTrue(w.isVisible())
+            self.assertEqual('backend_actions', w.current_page.objectName())
+
+    def test_save_before_closing_main_and_standalone(self):
+        p = self.open()
+        w = self.window
+        with patch.object(LeaveSettingsDialog, 'exec_', return_value=LeaveSettingsDialog.Accepted), \
+                patch('dylathleen.view.qt.settings.ConfirmationDialog.ask', return_value=False), \
+                patch.object(w.manager, 'managers', []):
+            for host in (w, SettingsWindow(w.manager, w.i18n)):
+                host.show()
+                page = p if host is w else host.page
+                page.findChild(Switch, 'sys_notify').click()
+                self.assertFalse(host.close())
+                self.assertTrue(page.thread_save_settings.wait(3000))
+                QTest.qWait(60)
+                self.assertFalse(host.isVisible())
+
+    def test_exit_dialog_wording_order_and_escape(self):
+        dialog = LeaveSettingsDialog(self.window, get_locale_keys('ru')[1])
+        dialog.show()
+        self.assertEqual('Выход из настроек', dialog.windowTitle())
+        self.assertEqual('Есть несохранённые изменения.', dialog.findChild(QLabel).text())
+        buttons = sorted(dialog.findChildren(QPushButton), key=lambda b: b.x())
+        self.assertEqual(['Не сохранять', 'Остаться', 'Сохранить'], [b.text() for b in buttons])
+        for button, expected in zip(buttons, (dialog.DISCARD, dialog.Rejected, dialog.Accepted)):
+            dialog.show()
+            button.click()
+            self.assertEqual(expected, dialog.result())
+        dialog.show()
+        QTest.keyClick(dialog, Qt.Key_Escape)
+        self.assertEqual(dialog.Rejected, dialog.result())

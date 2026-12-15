@@ -9,7 +9,7 @@ class WorkspacePage(QWidget):
         self.host = window
         self.setFocusPolicy(Qt.StrongFocus)
 
-    def can_leave(self):
+    def can_leave(self, after_save=None):
         return True
 
     def back(self):

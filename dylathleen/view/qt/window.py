@@ -377,6 +377,7 @@ class ManageWindow(QWidget):
         self._sort = self._normal_sort
         self._catalogue_query = ''
         self._settings_refresh = False
+        self._after_refresh = None
         self._queries = ('', '')
         self._saved_table = load_table_state(window_settings)
         header = self.table_apps.horizontalHeader()
@@ -1083,6 +1084,7 @@ class ManageWindow(QWidget):
 
         if self.first_refresh:
             self.first_refresh = False
+        self._resume_navigation()
 
     def load_without_packages(self):
         self._handle_console_option(False)
@@ -1677,6 +1679,7 @@ class ManageWindow(QWidget):
             dialog.show_message(title=self.i18n['warning'].capitalize(), body=self.i18n[res['error']], type_=MessageType.WARNING)
 
         self._settings_refresh = False
+        self._resume_navigation()
 
     def _ask_root_password(self, action: SoftwareAction, pkg: PackageView) -> Tuple[Optional[str], bool]:
         pwd = None
@@ -1794,6 +1797,9 @@ class ManageWindow(QWidget):
         self._finish_installation_change(pkg, res, installing=True)
 
     def begin_execute_custom_action(self, pkg: Optional[PackageView], action: CustomSoftwareAction):
+        if isinstance(self.current_page, SettingsPage) and not self.leave_page(
+                lambda: self.begin_execute_custom_action(pkg, action)):
+            return False
         if pkg is None and action.requires_confirmation and \
                 not ConfirmationDialog(title=self.i18n['confirmation'].capitalize(),
                                        body='<p>{}</p>'.format(self.i18n['custom_action.proceed_with'].capitalize().format(bold(self.i18n[action.i18n_label_key]))),
@@ -1871,7 +1877,7 @@ class ManageWindow(QWidget):
     def open_page(self, page_type):
         if self._progress_run is not None or self._upgrade_confirmation is not None:
             return
-        if isinstance(self.current_page, page_type) or not self.leave_page():
+        if isinstance(self.current_page, page_type) or not self.leave_page(lambda: self.open_page(page_type)):
             return
         self.thread_save_theme.wait()
         page = page_type(self)
@@ -1889,11 +1895,11 @@ class ManageWindow(QWidget):
         page.show()
         page.setFocus()
 
-    def leave_page(self):
+    def leave_page(self, after_save=None):
         page = self.current_page
         if page is None:
             return True
-        if not page.can_leave():
+        if not page.can_leave(after_save):
             return False
         self.current_page = None
         self.layout().removeWidget(page)
@@ -1962,7 +1968,13 @@ class ManageWindow(QWidget):
             action.setChecked(key == current)
             action.triggered.connect(lambda checked, selected=key: self._change_theme(selected))
 
-    def reload(self):
+    def _resume_navigation(self):
+        callback, self._after_refresh = self._after_refresh, None
+        if callback:
+            callback()
+
+    def reload(self, after_refresh=None):
+        self._after_refresh = after_refresh
         self.update_custom_actions()
         self.verify_warnings()
         # A partial refresh retains failed inventories. Never retain rows of disabled managers.
@@ -1977,7 +1989,7 @@ class ManageWindow(QWidget):
             self.begin_refresh_packages()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self.leave_page():
+        if not self.leave_page(self.close):
             event.ignore()
             return
         if self._upgrade_confirmation is not None:

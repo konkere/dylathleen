@@ -5,7 +5,7 @@ from html import escape
 from PyQt5.QtCore import Qt, QThread
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QApplication, QListWidget, QStackedWidget, \
-    QLineEdit, QListWidgetItem, QShortcut
+    QLineEdit, QListWidgetItem, QShortcut, QDialog, QLabel, QSpinBox
 
 from dylathleen.api.abstract.controller import SoftwareManager
 from dylathleen.api.abstract.view import MessageType, FormComponent
@@ -54,6 +54,28 @@ class SaveSettings(AsyncAction):
             self.result = False, [escape(str(error))]
 
 
+class LeaveSettingsDialog(QDialog):
+    DISCARD = 2
+
+    def __init__(self, parent, i18n):
+        super().__init__(parent)
+        self.setWindowTitle(i18n['prefs.exit'])
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(i18n['prefs.unsaved']))
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        for key, result in (('discard', self.DISCARD), ('stay', self.Rejected), ('save', self.Accepted)):
+            button = QPushButton(i18n['prefs.' + key])
+            button.setAutoDefault(False)
+            if key == 'stay':
+                button.setDefault(True)
+                button.setFocus()
+            elif key == 'save':
+                button.setObjectName('ok')
+            button.clicked.connect(lambda checked, choice=result: self.done(choice))
+            buttons.addWidget(button)
+
+
 class SettingsPage(WorkspacePage):
     SECTIONS = {
         'general': ('locale', 'boot.load_apps', 'sys_notify'),
@@ -72,6 +94,7 @@ class SettingsPage(WorkspacePage):
         self.standalone = isinstance(window, SettingsWindow)
         self.saving = False
         self.accepted = False
+        self.after_save = None
         view = next(iter(self.manager.get_settings()))
         tabs = view.component
         self.appearance = tabs.get_tab('core.ui').get_content().appearance
@@ -272,17 +295,25 @@ class SettingsPage(WorkspacePage):
             self.accepted = True
             self.host.leave_page()
 
-    def can_leave(self):
+    def can_leave(self, after_save=None):
         if self.saving:
             return False
+        focus = QApplication.focusWidget()
+        if isinstance(focus, QSpinBox) and self.isAncestorOf(focus) and not self.accepted:
+            focus.interpretText()
         if not self.accepted and any(page.changed() for page in self.forms.values()):
-            if not ConfirmationDialog(self.i18n['settings'], self.i18n['prefs.discard'], self.i18n).ask():
+            dialog = LeaveSettingsDialog(self, self.i18n)
+            choice = dialog.exec_()
+            dialog.deleteLater()
+            if choice == dialog.Accepted:
+                self.save(after_save=after_save)
+            if choice != dialog.DISCARD:
                 return False
         if self.appearance != self.original:
             self._apply(self.original)
         return True
 
-    def save(self):
+    def save(self, *, after_save=None):
         if self.saving:
             return
         try:
@@ -294,6 +325,7 @@ class SettingsPage(WorkspacePage):
             self.nav.setCurrentRow(list(self.SECTIONS).index('updates'))
             self._error([self.i18n['core.config.updates.interval.invalid']])
             return
+        self.after_save = after_save
         self.saving = True
         self.setEnabled(False)
         self.thread_save_settings.start()
@@ -308,6 +340,7 @@ class SettingsPage(WorkspacePage):
     def _settings_saved(self):
         success, warnings = self.thread_save_settings.result
         if not success:
+            self.after_save = None
             self.saving = False
             self.setEnabled(True)
             self._error(warnings)
@@ -345,7 +378,9 @@ class SettingsPage(WorkspacePage):
             host._follow_active_package()
             host._render_page()
         if hasattr(self, 'reload_thread'):
-            host.reload()
+            host.reload(self.after_save)
+        elif self.after_save:
+            self.after_save()
 
 
 class SettingsWindow(QWidget):
