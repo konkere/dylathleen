@@ -456,7 +456,7 @@ operation.stop_observing=Прекратить наблюдение
 operation.stop_after_current=Остановить после текущей операции
 operation.stop_requested=Запрошена остановка…
 
-manage_window.view.full=Полный
+manage_window.view.full=Расширенный
 inspector.total=Всего
 inspector.checked=Проверено
 inspector.unchecked=Нет проверки

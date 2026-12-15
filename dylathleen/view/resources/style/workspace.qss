@@ -32,7 +32,7 @@ QWidget#navigator QPushButton:disabled, QWidget#operation_area QPushButton:disab
 QWidget#workspace QToolButton:disabled { background: $soft; color: $disabled; }
 
 QWidget#navigator QPushButton {
-    min-height: 32px; text-align: left; background: transparent; border-color: transparent;
+    min-height: 30px; text-align: left; background: transparent; border-color: transparent;
     qproperty-iconSize: 15px 15px;
 }
 QWidget#navigator QPushButton#bt_installed {
@@ -42,10 +42,9 @@ QWidget#navigator QPushButton#bt_installed:checked {
     background: $selected; color: $text;
 }
 QWidget#navigator QPushButton#settings { qproperty-icon: url("$icons/settings.svg"); }
-QWidget#navigator QPushButton#application_menu { qproperty-icon: url("$icons/more.svg"); }
 QWidget#navigator QPushButton::menu-indicator { image: url("$icons/chevron.svg"); subcontrol-position: right center; right: 9px; }
 QWidget#navigator QPushButton[compact="true"] { text-align: center; padding: 0; }
-QWidget#navigator QPushButton#application_menu[compact="true"]::menu-indicator { image: none; width: 0; }
+QWidget#navigator QPushButton#themes[compact="true"]::menu-indicator { image: none; width: 0; }
 QWidget#workspace QPushButton#view_mode { padding-right: 22px; }
 QWidget#workspace QPushButton#view_mode::menu-indicator {
     image: url("$icons/chevron.svg"); subcontrol-position: right center; right: 7px;

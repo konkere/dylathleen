@@ -55,6 +55,7 @@ def apply_workspace_style(window, theme_key):
     window.table_apps.description_color = QColor(colors['muted'])
     sizes = _sizes()
     window.setStyleSheet(_render('workspace', colors, sizes))
+    window.update_navigation_icons(colors)
     window.inspector.fit_overview(sizes['small'], sizes['compact'])
     window.inspector.colors = colors
     window.inspector.render(force=True)

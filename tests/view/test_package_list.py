@@ -325,7 +325,7 @@ class PackageListTest(PackageWindowTest):
         index = table.model().index(0, PackageColumn.NAME)
         table.setCurrentIndex(index)
         geometry = window.geometry()
-        themes_menu = window.navigator.findChild(QPushButton, 'application_menu').menu().actions()[0].menu()
+        themes_menu = window.themes_button.menu()
 
         with patch.object(CoreConfigManager, 'get_config', return_value=window.config):
             window._populate_themes_menu(themes_menu)
@@ -498,14 +498,21 @@ class PackageListTest(PackageWindowTest):
                                                       table.viewport().mapToGlobal(point)))
         self.assertEqual(f'<p>{summary}<br>Full catalogue details &amp; notes.</p>', QToolTip.text())
 
-    def test_application_menu_dispatch_and_busy_visibility(self):
+    def test_direct_navigation_dispatch_and_busy_visibility(self):
         window = self.window
         action = CustomSoftwareAction('cancel', 'cancel', None, 'fixture', requires_root=False)
         window.custom_actions = [action]
         self.refresh_installed([])
-        button = window.navigator.findChild(QPushButton, 'application_menu')
-        self.assertTrue(button.isVisible())
-        themes, about = button.menu().actions()
+        self.assertIsNone(window.navigator.findChild(QPushButton, 'application_menu'))
+        themes, about = window.themes_button, window.about_button
+        self.assertIsNotNone(themes.menu())
+        self.assertIsNone(about.menu())
+        self.full_view()
+        for mode, view in window.view_actions.items():
+            view.trigger()
+            self.assertFalse(view.icon().isNull())
+            self.assertEqual(view.icon().cacheKey(), window.view_button.icon().cacheKey())
+        window.view_actions['normal'].trigger()
         backend = window.navigator.findChild(QPushButton, 'backend_button')
         self.assertTrue(backend.isVisible())
         self.assertTrue(themes.isVisible())
@@ -524,10 +531,10 @@ class PackageListTest(PackageWindowTest):
             page.back()
         self.assertIsNone(window.current_page)
         window._set_lower_buttons_visible(False)
-        self.assertFalse(button.isVisible())
+        self.assertFalse(themes.isVisible() or about.isVisible())
         window.custom_actions = []
         window._set_lower_buttons_visible(True)
-        self.assertTrue(button.isVisible())
+        self.assertTrue(themes.isVisible() and about.isVisible())
         self.assertFalse(backend.isVisible())
 
     def test_package_keys_distinguish_backend_installations_and_variants(self):

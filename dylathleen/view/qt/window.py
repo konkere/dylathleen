@@ -57,6 +57,7 @@ from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPac
     IgnorePackageUpdates, SaveTheme
 from dylathleen.view.qt.table_state import load_table_state, restored_position, save_table_state
 from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus
+from dylathleen.view.qt.workspace_icons import glyph_icon
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style, workspace_theme_key
 from dylathleen.view.util import util, resource
 from dylathleen.view.util.translation import I18n
@@ -194,7 +195,7 @@ class ManageWindow(QWidget):
         self.navigator.setObjectName('navigator')
         navigation = QVBoxLayout(self.navigator)
         navigation.setContentsMargins(10, 14, 11, 10)
-        navigation.setSpacing(5)
+        navigation.setSpacing(3)
 
         self.workspace = QWidget()
         self.workspace.setObjectName('workspace')
@@ -312,7 +313,7 @@ class ManageWindow(QWidget):
         formats = QWidget()
         formats.setObjectName('navigator_formats')
         formats_layout = QVBoxLayout(formats)
-        formats_layout.setContentsMargins(0, 14, 0, 0)
+        formats_layout.setContentsMargins(0, 8, 0, 0)
         formats_layout.setSpacing(7)
         formats_heading = QLabel(i18n['manage_window.navigator.formats'].upper())
         formats_heading.setProperty('nav_heading', True)
@@ -509,31 +510,21 @@ class ManageWindow(QWidget):
         navigation.addWidget(settings)
         self.comp_manager.register_component(BT_SETTINGS, settings)
 
-        application_button = QPushButton(i18n['manage_window.application_menu'])
-        application_button.setObjectName('application_menu')
-        application_button.setAccessibleName(application_button.text())
-        application_button.setToolTip(application_button.text())
-        application_button.setCursor(Qt.PointingHandCursor)
-        application_menu = QMenu(application_button)
-        application_button.setMenu(application_menu)
-        navigation.addWidget(application_button)
-
-        themes_menu = application_menu.addMenu(i18n['manage_window.themes_menu'])
+        self.themes_button = QPushButton(i18n['manage_window.themes_menu'])
+        self.about_button = QPushButton(i18n['manage_window.settings.about'])
+        for component, button, name in ((BT_THEMES, self.themes_button, 'themes'),
+                                        (BT_ABOUT, self.about_button, 'about')):
+            button.setObjectName(name)
+            button.setAccessibleName(button.text())
+            button.setToolTip(button.text())
+            button.setCursor(Qt.PointingHandCursor)
+            navigation.addWidget(button)
+            self.comp_manager.register_component(component, button)
+        themes_menu = QMenu(self.themes_button)
+        self.themes_button.setMenu(themes_menu)
         themes_menu.setToolTipsVisible(True)
         themes_menu.aboutToShow.connect(lambda: self._populate_themes_menu(themes_menu))
-        about_action = application_menu.addAction(i18n['manage_window.settings.about'], self._show_about)
-
-        def update_menu_button():
-            available = [action for action in application_menu.actions() if action.isVisible()]
-            application_button.setVisible(bool(available))
-            application_button.setEnabled(any(action.isEnabled() for action in available))
-
-        for component_id, action in ((BT_THEMES, themes_menu.menuAction()),
-                                     (BT_ABOUT, about_action)):
-            self.comp_manager.register_component(component_id, action)
-            action.changed.connect(update_menu_button)
-
-        update_menu_button()
+        self.about_button.clicked.connect(self._show_about)
 
         self.operation_progress = OperationProgressPanel(self.i18n, self)
         self.bt_cancel_action = self.operation_progress.cancel
@@ -565,7 +556,6 @@ class ManageWindow(QWidget):
         self.thread_warnings = ListWarnings(man=manager, i18n=i18n)
         self.thread_warnings.signal_warnings.connect(self._show_warnings)
         self.current_page = None
-        self.application_button = application_button
         self.search_performed = False
 
         self.thread_save_theme = SaveTheme(theme_key='')
@@ -573,10 +563,10 @@ class ManageWindow(QWidget):
         self.thread_load_installed = NotifyInstalledLoaded()
         self.thread_load_installed.signal_loaded.connect(self._finish_loading_installed)
         self._register_groups()
-        self._navigator_buttons = (self.installed_button, backend, settings, application_button)
+        self._navigator_buttons = (self.installed_button, backend, settings, self.themes_button, self.about_button)
         self._navigator_headings = (overview, formats_heading)
         focus_order = (
-            self.installed_button, self.type_navigator, backend, settings, application_button,
+            self.installed_button, self.type_navigator, backend, settings, self.themes_button, self.about_button,
             self.search_bar.inp_search, self.search_bar.search_button, self.view_button, self.input_name.inp_search,
             self.input_name.search_button, self.check_updates, self.check_installed, self.check_apps,
             self.check_verified, bt_ref, self.bt_upgrade, self.table_apps,
@@ -586,6 +576,14 @@ class ManageWindow(QWidget):
         apply_workspace_style(self, config['ui']['theme'])
         self.fit_workspace_font()
         self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
+
+    def update_navigation_icons(self, colors):
+        for mode, action in self.view_actions.items():
+            action.setIcon(glyph_icon('view-' + mode, colors['text'], 20))
+        self.view_button.setIconSize(QSize(20, 20))
+        self.view_button.setIcon(self.view_actions[self._view_mode].icon())
+        self.themes_button.setIcon(glyph_icon('palette', colors['muted']))
+        self.about_button.setIcon(glyph_icon('info', colors['muted']))
 
     def fit_workspace_font(self):
         # Recompute after a live font change as well as on first display.
@@ -610,6 +608,7 @@ class ManageWindow(QWidget):
         compact = self._view_mode == 'compact'
         full = self._view_mode == 'full'
         self.view_actions[self._view_mode].setChecked(True)
+        self.view_button.setIcon(self.view_actions[self._view_mode].icon())
         self.table_container.setMinimumWidth(self.table_apps.MIN_FULL_WIDTH if full else 0)
         # The inspector offers the row operations in the full view. Launch and update marks stay in the table.
         self.table_apps.set_row_actions_visible(not full)
@@ -1926,7 +1925,8 @@ class ManageWindow(QWidget):
         self._page_scroll = [(bar, bar.value()) for bar in
                              (table.verticalScrollBar(), table.horizontalScrollBar())]
         self._page_controls = [(control, control.isEnabled()) for control in
-                               (self.type_navigator, self.application_button, self.operation_area, self.installed_button)]
+                               (self.type_navigator, self.themes_button, self.about_button,
+                                self.operation_area, self.installed_button)]
         self.current_page = page
         for control, _ in self._page_controls:
             control.setEnabled(control is self.installed_button)
