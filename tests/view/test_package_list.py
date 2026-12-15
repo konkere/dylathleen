@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QHelpEvent, QIcon, QPixmap
+from PyQt5.QtGui import QHelpEvent, QIcon, QPainter, QPixmap
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
     QStyleOptionViewItem, QToolButton, QToolTip, QWidget
@@ -201,20 +201,33 @@ class PackageListTest(PackageWindowTest):
                 self.assertGreaterEqual(view.width() - content.right() - 1, 12 + 7)
                 # The last stroke must be present before the separate chevron area.
                 image = view.grab().toImage()
-                bg = image.pixelColor(content.left(), content.center().y()).lightness()
-                right = max(x for x in range(content.center().x(), content.right() + 1)
-                            for y in range(content.top(), content.bottom() + 1)
-                            if abs(image.pixelColor(x, y).lightness() - bg) > 40)
-                metrics = view.fontMetrics()
-                end = content.center().x() + (view.iconSize().width() + 6 +
-                                              metrics.horizontalAdvance(caption)) // 2
-                self.assertLessEqual(abs(right - (end - metrics.rightBearing(caption[-1]))), 2)
+                scale = image.devicePixelRatio()
+                bg = image.pixelColor(round(content.left() * scale), round(content.center().y() * scale))
+                reference = QPixmap(image.size())
+                reference.setDevicePixelRatio(scale)
+                reference.fill(bg)
+                painter = QPainter(reference)
+                painter.setPen(view.palette().buttonText().color())
+                painter.setFont(view.font())
+                x = content.x() + (content.width() - view._label_width()) // 2 + view.iconSize().width() + view.GAP
+                bounds = QRect(x, content.y(), view.width() - x, content.height())
+                painter.drawText(bounds, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextDontClip, caption)
+                painter.end()
+
+                def last_stroke(rendered, limit):
+                    return max(x for x in range(round(content.center().x() * scale), limit)
+                               for y in range(round(2 * scale), round((view.height() - 2) * scale))
+                               if abs(rendered.pixelColor(x, y).lightness() - bg.lightness()) > 40)
+
+                self.assertEqual(last_stroke(reference.toImage(), image.width()),
+                                 last_stroke(image, round(content.right() * scale)))
             image = button.grab().toImage()
             pixels = [(x, y) for x in range(image.width()) for y in range(image.height())
                       if image.pixelColor(x, y).red() - image.pixelColor(x, y).green() > 35]
             self.assertTrue(pixels)
             for axis, extent in zip(zip(*pixels), (image.width(), image.height())):
-                self.assertLessEqual(abs(max(axis) + min(axis) + 1 - extent), 1)
+                error = abs(max(axis) + min(axis) + 1 - extent)
+                self.assertLessEqual(error, 0 if image.devicePixelRatio() == 1 else 1)
 
     def test_workspace_wraps_commands_and_keeps_window_geometry_during_refresh(self):
         window = self.window

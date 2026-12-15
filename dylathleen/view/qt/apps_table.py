@@ -34,7 +34,8 @@ class UninstallButton(QToolButton):
         target = QRectF(0, 0, self.iconSize().width(), self.iconSize().height())
         target.moveCenter(QRectF(self.rect()).center())
         mode = QIcon.Normal if self.isEnabled() else QIcon.Disabled
-        pixmap = self.icon().pixmap(self.window().windowHandle(), self.iconSize(), mode)
+        pixmap = self.icon().pixmap(self.window().windowHandle(), self.iconSize() * 2, mode)
+        painter.setRenderHint(QPainter.Antialiasing)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
 
@@ -411,7 +412,7 @@ class PackagesTable(QTableView):
                 label.setPixmap(icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE))
         self._button_icons = {
             'app_run': glyph_icon('play', colors['muted']),
-            'bt_uninstall': glyph_icon('trash-2', colors['red']),
+            'bt_uninstall': glyph_icon('trash-2', colors['red'], self.DEFAULT_ICON_SIZE.width() * 2),
             'flatpak_runtime_apps': glyph_icon('layout-grid', colors['text']),
         }
         for button in self.viewport().findChildren(QToolButton):
