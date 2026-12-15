@@ -104,3 +104,9 @@ QListWidget#settings_results { background: $background; border: 0; }
 QListWidget#settings_results::item { background: $surface; padding: 8px; margin: 3px; border-radius: ${radius}px; }
 QListWidget#settings_results::item:hover { background: $hover; }
 QListWidget#settings_results::item:selected { background: $selected; color: $text; }
+
+QFrame#font_popup { background: $surface; border: 1px solid $line; }
+QFrame#font_popup QListView { background: $surface; border: 0; }
+QFrame#font_popup QListView::item { padding: 3px 6px; }
+QFrame#font_popup QListView::item:hover { background: $hover; }
+QFrame#font_popup QListView::item:selected { background: $selected; color: $text; }

@@ -1,6 +1,7 @@
 import glob
 import locale
 import os
+import re
 from typing import Tuple, Set
 
 from dylathleen.view.util import resource
@@ -41,7 +42,8 @@ class I18n(dict):
 
 def get_available_keys() -> Set[str]:
     locale_dir = resource.get_path('locale')
-    return {file.split('/')[-1] for file in glob.glob(locale_dir + '/*') if os.path.isfile(file)}
+    return {entry.name for entry in os.scandir(locale_dir)
+            if re.fullmatch(r"[a-z]{2}", entry.name) and entry.is_file()}
 
 
 def get_locale_keys(key: str = None, locale_dir: str = resource.get_path('locale')) -> Tuple[str, dict]:

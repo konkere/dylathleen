@@ -3,7 +3,7 @@ import logging
 from html import escape
 
 from PyQt5.QtCore import Qt, QThread
-from PyQt5.QtGui import QFontDatabase, QKeySequence
+from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QApplication, QListWidget, QStackedWidget, \
     QLineEdit, QListWidgetItem, QShortcut
 
@@ -17,6 +17,7 @@ from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import dialog
 from dylathleen.view.qt.dialog import ConfirmationDialog
+from dylathleen.view.qt.font_picker import FontPicker
 from dylathleen.view.qt.pages import WorkspacePage
 from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
 from dylathleen.view.qt.root import RootDialog
@@ -243,8 +244,7 @@ class SettingsPage(WorkspacePage):
         prefs = self.appearance
         system = self.i18n['prefs.system']
         theme = combo([(self.i18n['theme.' + k], k, None) for k in WORKSPACE_PALETTES], prefs['theme'])
-        families = [(system, None, None)] + [(f, f, None) for f in QFontDatabase().families()]
-        family = combo(families, prefs['font_family'])
+        family = FontPicker(system, prefs['font_family'], self.i18n['prefs.search'])
         size = number(prefs['font_size'] or 0, ' ' + self.i18n['prefs.pt'], high=512, spin_type=FontSize)
         size.setSpecialValueText(system)
         for key, box in (('theme', theme), ('family', family)):
