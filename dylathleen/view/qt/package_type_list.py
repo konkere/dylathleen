@@ -2,6 +2,8 @@ from PyQt5.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt
 from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import QListWidget, QListWidgetItem, QSizePolicy, QStyledItemDelegate, QStyleOptionViewItem
 
+from dylathleen.stylesheet import LIGHT
+from dylathleen.view.qt.workspace_icons import glyph_icon
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES
 from dylathleen.view.util import resource
 
@@ -15,9 +17,9 @@ BACKEND_GLYPHS = {
 }
 
 
-def package_type_icon(package_type: str, fallback_path: str) -> QIcon:
+def package_type_icon(package_type: str, fallback_path: str, colors) -> QIcon:
     glyph = BACKEND_GLYPHS.get(package_type)
-    return QIcon(resource.get_path(f'img/lucide/{glyph}.svg') if glyph else fallback_path)
+    return glyph_icon(glyph, colors['backends'][package_type]) if glyph else QIcon(fallback_path)
 
 
 class PackageTypeDelegate(QStyledItemDelegate):
@@ -43,6 +45,15 @@ class PackageTypeList(QListWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._all_label = all_label
         self._available_types = None
+        self.colors = LIGHT
+
+    def theme_icons(self, colors):
+        self.colors = colors
+        for row in range(self.count()):
+            item = self.item(row)
+            key = item.data(Qt.UserRole)
+            if key in BACKEND_GLYPHS:
+                item.setIcon(package_type_icon(key, '', colors))
 
     def set_compact(self, compact: bool):
         self.setProperty('compact', compact)
@@ -67,7 +78,7 @@ class PackageTypeList(QListWidget):
                 order = dict.fromkeys(BACKEND_GLYPHS) | available_types
                 for package_type, info in order.items():
                     if info is not None:
-                        self._add_type(package_type, info['label'], package_type_icon(package_type, info['icon']))
+                        self._add_type(package_type, info['label'], package_type_icon(package_type, info['icon'], self.colors))
                 self._available_types = available_types
                 self.updateGeometry()
 

@@ -6,6 +6,7 @@ from PyQt5.QtGui import QFont
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QLabel, QMenu, QPushButton, QToolButton, QWidget
 
+from dylathleen.api.abstract.controller import InventoryState
 from dylathleen.api.abstract.model import CustomSoftwareAction
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.commons.app_launch import LaunchState
@@ -64,6 +65,35 @@ class InspectorTest(PackageWindowTest):
         with patch.object(window.thread_warnings, 'start'):
             window.show()
         return window
+
+    def test_version_glyphs_and_backend_icons_follow_live_theme(self):
+        w = self.window
+        panel = self.full_view()
+        app = FlatpakApplication(id='test', name='Test', installed=True, version='1')
+        self.refresh_installed([app])
+        w.table_apps.selectRow(0)
+        images = []
+        for theme, colors in WORKSPACE_PALETTES.items():
+            apply_workspace_style(w, theme)
+            self.assertEqual(5, len(set(colors['backends'].values())))
+            icon = w.table_apps.indexWidget(w.table_apps.model().index(0, PackageColumn.TYPE))
+            image = icon.pixmap().toImage()
+            self.assertFalse(image.isNull())
+            self.assertNotIn(image, images)
+            images.append(image)
+            for role, state in (('current', InventoryState.CHECKED), ('uncertain', InventoryState.FAILED),
+                                ('outdated', InventoryState.CHECKED)):
+                app.update = role == 'outdated'
+                panel.summary.states['flatpak'] = state
+                panel.render(force=True)
+                glyph = panel.widget().findChild(QLabel, 'version_status')
+                self.assertEqual(role, panel.widget().findChild(QLabel, 'inspector_version').property('detail'))
+                self.assertEqual(glyph.width(), glyph.height())
+                self.assertTrue(glyph.toolTip())
+                pixels = glyph.pixmap().toImage()
+                self.assertEqual(pixels.width(), round(glyph.width() * glyph.devicePixelRatioF()))
+                self.assertTrue(any(0 < pixels.pixelColor(x, 2).alpha() < 255 for x in range(pixels.width())))
+            app.update = False
 
     def test_larger_font_fits_russian_overview_and_navigation(self):
         self.addCleanup(self.qt.setFont, self.qt.font())

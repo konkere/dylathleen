@@ -16,7 +16,7 @@ from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustom
 from dylathleen.view.qt.package_actions import detail_actions, installation_action, menu_actions
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
-from dylathleen.view.qt.package_type_list import package_type_icon
+from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
 from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
 from dylathleen.view.qt.workspace_icons import glyph_icon
@@ -119,7 +119,6 @@ class PackagesTable(QTableView):
 
         self._icon_downloaders: set[URLFileDownloader] = set()
         self.icon_cache = icon_cache
-        self.cache_type_icon = {}
         self.placeholder_icon = QIcon(resource.get_path('img/application-placeholder.svg'))
         self.theme_buttons(LIGHT)
         self._column_hints = None
@@ -202,8 +201,16 @@ class PackagesTable(QTableView):
         names = {'history': 'app_history', 'downgrade': 'app_downgrade',
                  'ignore_updates': 'ignore_updates', 'revert_ignore_updates': 'revert_ignore_updates'}
         for item in menu_actions(pkg, self.i18n):
+            icon = glyph_icon(item.glyph, self.colors['muted'])
+            if item.icon_path:
+                if item.icon_path == pkg.model.get_type_icon_path():
+                    icon = self.cache_type_icon.get(pkg.model.get_type(), icon)
+                else:
+                    custom = QIcon(item.icon_path)
+                    if not custom.isNull():
+                        icon = custom
             menu_row.addAction(QCustomMenuAction(parent=menu_row, label=item.label, tooltip=item.tooltip,
-                                                 icon=QIcon(item.icon_path) if item.icon_path else None,
+                                                 icon=icon,
                                                  button_name=names.get(item.id),
                                                  action=lambda op=item: op.run(self.window, pkg)))
 
@@ -380,6 +387,12 @@ class PackagesTable(QTableView):
         self._table_model.dataChanged.emit(first, last)
 
     def theme_buttons(self, colors):
+        self.colors = colors
+        self.cache_type_icon = {key: package_type_icon(key, '', colors) for key in BACKEND_GLYPHS}
+        for label in self.viewport().findChildren(QLabel, 'backend_glyph'):
+            icon = self.cache_type_icon.get(label.property('backend'))
+            if icon:
+                label.setPixmap(icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE))
         self._button_icons = {
             'app_run': glyph_icon('play', colors['muted']),
             'bt_uninstall': glyph_icon('trash-2', colors['red']),
@@ -424,10 +437,12 @@ class PackagesTable(QTableView):
         package_type = pkg.model.get_type()
         icon = self.cache_type_icon.get(package_type)
         if icon is None:
-            icon = package_type_icon(package_type, pkg.model.get_type_icon_path())
+            icon = package_type_icon(package_type, pkg.model.get_type_icon_path(), self.colors)
             self.cache_type_icon[package_type] = icon
 
         col_type_icon = QLabel()
+        col_type_icon.setObjectName('backend_glyph')
+        col_type_icon.setProperty('backend', package_type)
         col_type_icon.setProperty('icon', 'true')
         col_type_icon.setAlignment(Qt.AlignCenter)
         col_type_icon.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)

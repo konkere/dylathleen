@@ -59,10 +59,6 @@ QLabel[help_icon="true"], QLabel[warning_icon="true"], QLabel[tip_icon="true"], 
 }
 QLabel#confirm_dialog_icon { min-height: 32px; max-height: 32px; min-width: 32px; max-width: 32px; }
 QLabel[warning_icon="true"], QLabel#confirm_dialog_icon[type="warning"] { qproperty-pixmap: url("$icons/warning.svg"); }
-QMenu#app_actions QPushButton#app_history { qproperty-icon: url("$icons/history.svg"); }
-QMenu#app_actions QPushButton#app_downgrade { qproperty-icon: url("$icons/downgrade.svg"); }
-QMenu#app_actions QPushButton#ignore_updates { qproperty-icon: url("$icons/ignore_update.svg"); }
-QMenu#app_actions QPushButton#revert_ignore_updates { qproperty-icon: url("$icons/revert_update_ignored.svg"); }
 FormQt IconButton#clean_field { qproperty-icon: url("$icons/clean.svg"); }
 ConfirmationDialog QPushButton, InfoDialog QPushButton { min-width: 80px; }
 RootDialog QLineEdit#password, RootDialog QLabel { qproperty-alignment: AlignCenter; }

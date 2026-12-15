@@ -2,7 +2,6 @@
 import json
 import os
 from datetime import datetime
-from pathlib import Path
 
 from PyQt5.QtCore import QEvent, QPointF, QRectF, QSize, QSettings, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPen, QPixmap, QTextLayout, QTextOption
@@ -20,6 +19,7 @@ from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.package_actions import inspector_actions
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES, summarize_packages
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
+from dylathleen.view.qt.workspace_icons import glyph_pixmap
 from dylathleen.view.qt.view_model import PackageViewStatus
 from dylathleen.view.util import resource
 
@@ -246,27 +246,17 @@ class LaunchIcon(QToolButton):
         painter.drawPixmap(QPointF(x + 2 + offset, y + 2 + offset), play)
 
 
-def glyph_pixmap(name, color, size):
-    """A Lucide icon of the workspace resources in a semantic color of the current theme."""
-    svg = Path(resource.get_path(f'img/lucide/{name}.svg')).read_text()
-    svg = svg.replace('currentColor', color).replace('#767676', color).replace('="24"', f'="{size * 2}"')
-    pixmap = QPixmap()
-    pixmap.loadFromData(svg.encode(), 'SVG')
-    pixmap.setDevicePixelRatio(2)
-    return pixmap
-
-
-def backend_icon(model, path, fallback):
+def backend_icon(model, path, fallback, colors):
     """A backend operation keeps its own icon. The type icon resolves to the glyph of the navigator."""
     if path == model.get_type_icon_path():
-        return package_type_icon(model.get_type(), path)
+        return package_type_icon(model.get_type(), path, colors)
     icon = QIcon(path) if os.path.isabs(path) else QIcon.fromTheme(path)
     return fallback if icon.isNull() else icon
 
 
 class PackageInspector(QScrollArea):
     WIDTH = 320
-    MARGINS = (15, 18, 15, 16)
+    MARGINS = (15, 14, 15, 14)
     INFORMATIVE, WORKING = 'informative', 'working'
     shortcut = pyqtSignal(str, bool)
 
@@ -289,7 +279,6 @@ class PackageInspector(QScrollArea):
         self._switch.hide()
         self._switch.clicked.connect(self._toggle)
         self._resume_focus = None
-        self._glyphs = {}
         self.hide()
 
     def render(self, force=False):
@@ -342,10 +331,7 @@ class PackageInspector(QScrollArea):
         self.verticalScrollBar().setValue(0)
 
     def _glyph(self, name, color, size):
-        key = name, color, size
-        if key not in self._glyphs:
-            self._glyphs[key] = glyph_pixmap(name, color, size)
-        return self._glyphs[key]
+        return glyph_pixmap(name, color, size, self.devicePixelRatioF())
 
     def glyph_icon(self, name, role='muted'):
         icon = QIcon()
@@ -420,7 +406,7 @@ class PackageInspector(QScrollArea):
         text.addWidget(WrappedLabel(subtitle, 'caption'))
         header.addLayout(text, 1)
         layout.addLayout(header)
-        layout.addSpacing(8)
+        layout.addSpacing(5)
         return text
 
     def _pixmap(self, icon):
@@ -487,7 +473,7 @@ class PackageInspector(QScrollArea):
             line = QHBoxLayout()
             if name in BACKEND_GLYPHS:
                 glyph = QLabel()
-                glyph.setPixmap(package_type_icon(name, '').pixmap(16, 16))
+                glyph.setPixmap(self._glyph(BACKEND_GLYPHS[name], self.colors['backends'][name], 16))
                 line.addWidget(glyph)
             line.setSpacing(4)
             backend = QLabel(title)
@@ -572,7 +558,7 @@ class PackageInspector(QScrollArea):
             removal = item.id == 'uninstall'
             icon = self.glyph_icon(item.glyph, 'red' if removal else 'muted')
             if item.icon_path:
-                icon = backend_icon(row.model, item.icon_path, icon)
+                icon = backend_icon(row.model, item.icon_path, icon, self.colors)
             button = self._track(ActionButton('inspector_' + item.id, item.label, icon, item.tooltip))
             button.setAccessibleName(f'{item.label} — {row.name}')
             button.clicked.connect(lambda checked=False, operation=item: operation.run(self.table.window, row))
@@ -603,7 +589,9 @@ class PackageInspector(QScrollArea):
                               tr['installed' if model.installed else 'not_installed'].capitalize(), launch)
         line = QHBoxLayout()
         glyph = QLabel()
-        glyph.setPixmap(package_type_icon(backend, model.get_type_icon_path()).pixmap(16, 16))
+        line.setSpacing(5)
+        icon = package_type_icon(backend, model.get_type_icon_path(), self.colors)
+        glyph.setPixmap(icon.pixmap(self.window().windowHandle(), QSize(16, 16)))
         line.addWidget(glyph)
         label = NAMES.get(backend, row.get_type_label())
         if model.installed:
@@ -715,12 +703,15 @@ class PackageInspector(QScrollArea):
             version.setAccessibleDescription(tip)
             glyph = QLabel()
             glyph.setToolTip(tip)
-            svg = Path(resource.get_path(f'img/lucide/{icon}.svg')).read_text()
-            svg = svg.replace('currentColor', self.colors[role]).replace('="24"', '="32"')
-            pixmap = QPixmap()
-            pixmap.loadFromData(svg.encode(), 'SVG')
-            pixmap.setDevicePixelRatio(2)
-            glyph.setPixmap(pixmap)
+            glyph.setObjectName('version_status')
+            glyph.setAccessibleName(tip)
+            version.setParent(layout.parentWidget())
+            version.ensurePolished()
+            line_height = version.fontMetrics().height()
+            size = max(18, line_height)
+            glyph.setFixedSize(size, size)
+            glyph.setAlignment(Qt.AlignCenter)
+            glyph.setPixmap(self._glyph(icon, self.colors[role], size))
             line.addWidget(glyph, 0, Qt.AlignTop)
         line.addWidget(version, 1)
         layout.addLayout(line)
