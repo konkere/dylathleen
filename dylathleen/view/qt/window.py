@@ -113,19 +113,26 @@ class ViewButton(QPushButton):
         return self.iconSize().width() + self.GAP + max(metrics.horizontalAdvance(self.text()),
                                                         metrics.boundingRect(self.text()).width())
 
+    def _label_rect(self, option):
+        # With a styled menu indicator, newer Qt 5 versions return native
+        # margins instead of QSS padding for the button contents.
+        label_option = QStyleOptionButton(option)
+        label_option.features &= ~QStyleOptionButton.HasMenu
+        return self.style().subElementRect(QStyle.SE_PushButtonContents, label_option, self)
+
     def sizeHint(self):
         size = super().sizeHint()
         option = QStyleOptionButton()
         self.initStyleOption(option)
         option.rect = QRect(option.rect.topLeft(), size)
-        contents = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
+        contents = self._label_rect(option)
         size.setWidth(max(size.width(), option.rect.width() - contents.width() + self._label_width()))
         return size
 
     def paintEvent(self, event):
         option = QStyleOptionButton()
         self.initStyleOption(option)
-        contents = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
+        contents = self._label_rect(option)
         option.icon, option.text = QIcon(), ''
         painter = QPainter(self)
         self.style().drawControl(QStyle.CE_PushButton, option, painter, self)

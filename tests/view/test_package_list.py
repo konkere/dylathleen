@@ -195,7 +195,8 @@ class PackageListTest(PackageWindowTest):
                 QTest.qWait(20)
                 option = QStyleOptionButton()
                 view.initStyleOption(option)
-                content = view.style().subElementRect(QStyle.SE_PushButtonContents, option, view)
+                content = view._label_rect(option)
+                self.assertTrue(option.features & QStyleOptionButton.HasMenu)
                 self.assertGreaterEqual(content.width(), view.iconSize().width() + 6 +
                                         view.fontMetrics().horizontalAdvance(caption))
                 self.assertGreaterEqual(view.width() - content.right() - 1, 12 + 7)
