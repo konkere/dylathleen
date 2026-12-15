@@ -45,6 +45,8 @@ def main(tray: bool = False):
     if args.offline:
         logger.warning("offline mode activated")
 
+    from dylathleen.view.core.migration import migrate_preview
+    migrate_preview(reset=args.reset)
     app_config = CoreConfigManager().get_config()
 
     if bool(app_config['ui']['auto_scale']):

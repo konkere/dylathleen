@@ -43,24 +43,29 @@ def _write_rows(rows):
         logging.getLogger(__name__).warning('Cannot save installed inventory', exc_info=True)
 
 
-def load_inventory(enabled, *, prune=False):
+def read_inventory(path):
     try:
-        with snapshot_path().open('rb') as stream:
+        with path.open('rb') as stream:
             content = stream.read(MAX_BYTES + 1)
         if len(content) > MAX_BYTES:
-            return []
+            return None
         rows = json.loads(content)
         if not isinstance(rows, list) or not all(
                 isinstance(row, list) and len(row) == 3 and
                 all(isinstance(value, str) and len(value) <= 256 for value in row)
                 and row[2] in NAMES for row in rows):
-            return []
-        selected = [row for row in rows if row[2] in enabled]
-        if prune and len(selected) != len(rows):
-            _write_rows(selected)
-        return [(name, version, NAMES[key]) for name, version, key in selected]
+            return None
+        return rows
     except (OSError, ValueError, RecursionError):
-        return []
+        return None
+
+
+def load_inventory(enabled, *, prune=False):
+    rows = read_inventory(snapshot_path()) or []
+    selected = [row for row in rows if row[2] in enabled]
+    if prune and len(selected) != len(rows):
+        _write_rows(selected)
+    return [(name, version, NAMES[key]) for name, version, key in selected]
 
 
 class SnapshotModel(QAbstractTableModel):
