@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QComboBox, QSpinBox
+from PyQt5.QtWidgets import QComboBox, QSpinBox, QLabel, QStyle, QStyleOptionSpinBox
 
 from dylathleen.view.qt.font_picker import FontPicker
 from dylathleen.view.qt.settings import SettingsPage
@@ -102,3 +102,31 @@ class PreferencesTest(PackageWindowTest):
         picker.results.setCurrentIndex(picker.proxy.index(0, 0))
         QTest.keyClick(picker.query, Qt.Key_Return)
         self.assertIsNone(p.appearance['font_family'])
+
+    def test_numeric_edit_and_switch_states(self):
+        page = self.open()
+        page.nav.setCurrentRow(1)
+        self.qt.processEvents()
+        spin = page.findChild(QSpinBox, 'table_max')
+        self.assertIn('rows', [label.text() for label in spin.parent().findChildren(QLabel)])
+        spin.selectAll()
+        self.assertEqual(str(spin.value()), spin.lineEdit().selectedText())
+        self.qt.clipboard().setText('71')
+        QTest.keyClick(spin, Qt.Key_V, Qt.ControlModifier)
+        QTest.keyClick(spin, Qt.Key_Return)
+        self.assertEqual(71, spin.value())
+        option = QStyleOptionSpinBox()
+        spin.initStyleOption(option)
+        for control, expected in ((QStyle.SC_SpinBoxUp, 72), (QStyle.SC_SpinBoxDown, 71)):
+            rect = spin.style().subControlRect(QStyle.CC_SpinBox, option, control, spin)
+            QTest.mouseClick(spin, Qt.LeftButton, pos=rect.center())
+            self.assertEqual(expected, spin.value())
+        switch = page.findChild(Switch, 'hdpi')
+        switch.setFocus()
+        before = switch.grab().toImage()
+        QTest.keyClick(switch, Qt.Key_Space)
+        self.assertNotEqual(before, switch.grab().toImage())
+        state = switch.isChecked()
+        switch.setDisabled(True)
+        QTest.mouseClick(switch, Qt.LeftButton)
+        self.assertEqual(state, switch.isChecked())

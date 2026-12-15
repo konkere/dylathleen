@@ -1,8 +1,8 @@
 """Editors bound to the existing settings components, including backend-owned forms."""
-from PyQt5.QtCore import Qt, QSize
-from PyQt5.QtGui import QIcon, QPainter
+from PyQt5.QtCore import Qt, QSize, QRectF, QPointF
+from PyQt5.QtGui import QIcon, QPainter, QPen, QPolygonF
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QSpinBox, QLineEdit, QFileDialog, QPushButton, QWidget, \
-    QVBoxLayout, QHBoxLayout, QSizePolicy, QScrollArea, QFrame
+    QVBoxLayout, QHBoxLayout, QSizePolicy, QScrollArea, QFrame, QLabel, QStyle, QStyleOptionSpinBox
 
 from dylathleen.api.abstract.view import SingleSelectComponent, RangeInputComponent, TextInputComponent, \
     FileChooserComponent, FormComponent, PanelComponent, TextComponent
@@ -15,7 +15,7 @@ class Switch(QCheckBox):
     """Retain Qt's checkbox semantics, tab focus and keyboard handling."""
     def sizeHint(self):
         h = max(20, self.fontMetrics().height())
-        return QSize(2 * h + 4, h + 4)
+        return QSize(2 * h + 8, h + 8)
 
     def hitButton(self, pos):
         return self.rect().contains(pos)
@@ -23,17 +23,21 @@ class Switch(QCheckBox):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = self.rect().adjusted(2, 2, -2, -2)
-        h = r.height()
         palette = self.palette()
-        p.setPen(palette.link().color() if self.hasFocus() or self.underMouse() else Qt.NoPen)
-        if self.hasFocus():
-            p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), h / 2, h / 2)
-        p.setBrush(palette.link() if self.isChecked() and self.isEnabled() else palette.placeholderText())
-        p.drawRoundedRect(r, h / 2, h / 2)
         p.setPen(Qt.NoPen)
+        outer = QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75)
+        if self.isEnabled() and (self.hasFocus() or self.underMouse()):
+            p.setPen(QPen(palette.link(), 1.5 if self.hasFocus() else 1))
+            p.drawRoundedRect(outer, outer.height() / 2, outer.height() / 2)
+            p.setPen(Qt.NoPen)
+        track = QRectF(self.rect()).adjusted(4, 4, -4, -4)
+        radius = track.height() / 2
+        p.setBrush(palette.link() if self.isChecked() and self.isEnabled() else palette.placeholderText())
+        p.drawRoundedRect(track, radius, radius)
+        x = track.right() - radius if self.isChecked() else track.left() + radius
         p.setBrush(palette.base())
-        p.drawEllipse(r.right() - h + 4 if self.isChecked() else r.left() + 3, r.top() + 3, h - 6, h - 6)
+        knob = radius - (2 if self.isDown() else 3)
+        p.drawEllipse(QPointF(x, track.center().y()), knob, knob)
 
 
 def combo(options, current):
@@ -49,7 +53,29 @@ def combo(options, current):
     return box
 
 
-class FontSize(QSpinBox):
+class NumberBox(QSpinBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        # Keep Qt's native hit areas and step handling. Centre each chevron in its button.
+        option = QStyleOptionSpinBox()
+        self.initStyleOption(option)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        for control, flag, direction in ((QStyle.SC_SpinBoxUp, self.StepUpEnabled, -1),
+                                         (QStyle.SC_SpinBoxDown, self.StepDownEnabled, 1)):
+            rect = QRectF(self.style().subControlRect(QStyle.CC_SpinBox, option, control, self))
+            center = rect.center()
+            half = min(rect.width() / 4, rect.height() / 3)
+            active = self.isEnabled() and option.stepEnabled & flag
+            color = self.palette().text() if active else self.palette().placeholderText()
+            if active and option.activeSubControls & control:
+                color = self.palette().link()
+            painter.setPen(QPen(color, max(1.5, half * 0.4), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.drawPolyline(QPolygonF([center + QPointF(x * half, y * direction * half * 0.42)
+                                            for x, y in ((-1, -1), (0, 1), (1, -1))]))
+
+
+class FontSize(NumberBox):
     def stepBy(self, steps):
         if self.value() == 0 and steps > 0:
             # Start at a usable size instead of changing the whole application to 1 pt.
@@ -58,12 +84,12 @@ class FontSize(QSpinBox):
             super().stepBy(steps)
 
 
-def number(value, suffix='', low=0, high=2147483647, step=1, spin_type=QSpinBox):
+def number(value, suffix='', low=0, high=2147483647, step=1, spin_type=NumberBox):
     spin = spin_type()
     spin.setKeyboardTracking(False)
     spin.setRange(low, high)
     spin.setSingleStep(step)
-    spin.setSuffix(suffix)
+    spin.unit = suffix.strip()
     if value not in (None, ''):
         spin.setValue(int(value))
     else:
@@ -145,6 +171,13 @@ class FormPage(QScrollArea):
         layout.addLayout(line)
         if isinstance(editor, (Switch, QSpinBox)):
             line.addWidget(editor)
+            if isinstance(editor, NumberBox) and editor.unit:
+                unit = QLabel(editor.unit)
+                unit.setBuddy(editor)
+                line.addWidget(unit)
+                if editor.specialValueText():
+                    unit.setVisible(editor.value() != editor.minimum())
+                    editor.valueChanged.connect(lambda value: unit.setVisible(value != editor.minimum()))
         else:
             controls = QHBoxLayout()
             controls.addWidget(editor, 1)
