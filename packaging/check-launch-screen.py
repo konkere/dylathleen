@@ -1,6 +1,6 @@
 """Check placement under a disposable X11 window manager with three horizontal screens.
 
-Run with QT_QPA_PLATFORM=xcb and PYTHONPATH pointing at the installed Preview.
+Run with QT_QPA_PLATFORM=xcb and PYTHONPATH pointing at the installed package.
 For example, start Openbox inside Xephyr with +xinerama -extension RANDR
 -origin 1280,0 -screen 1600x1000 -origin 0,0 -screen 1280x900
 -origin 2880,0 -screen 1440x900. The check moves the pointer.
@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import QApplication, QWidget
 
 from dylathleen.manage import new_manage_panel
 from dylathleen.view.core.config import CoreConfigManager
-from dylathleen.view.core.profile import activate_preview
+from pathlib import Path
 from dylathleen.view.qt import qt_utils
 
 
@@ -33,12 +33,12 @@ def save_window(screen, maximized):
         stored.showMaximized()
         QTest.qWait(100)
     assert stored.windowHandle().screen() == screen and stored.isMaximized() == maximized
-    qt_utils.save_preview_geometry(stored)
+    qt_utils.save_window_geometry(stored)
     stored.close()
 
 
 def check_launch(app, target, saved, maximized, next_screen):
-    settings = qt_utils.preview_window_settings()
+    settings = qt_utils.window_settings()
     settings.clear()
     if saved is not None:
         save_window(saved, maximized)
@@ -89,9 +89,9 @@ if __name__ == '__main__':
     application = QApplication([])
     screens = sorted(application.screens(), key=lambda screen: screen.geometry().left())
     assert application.platformName() == 'xcb' and len(screens) == 3
-    with TemporaryDirectory() as home:
+    with TemporaryDirectory() as home, patch('dylathleen.view.qt.qt_utils.get_profile') as profile:
         os.environ['XDG_CONFIG_HOME'] = home
-        activate_preview('test')
+        profile.return_value.config_dir = Path(home)
         for index, target in enumerate(screens):
             for saved in [None, *screens]:
                 for maximized in ((False, True) if saved is not None else (False,)):

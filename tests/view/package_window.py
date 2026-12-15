@@ -1,6 +1,8 @@
 import logging
 from argparse import Namespace
 from time import monotonic
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -24,6 +26,13 @@ class PackageWindowTest(TestCase):
         cls.qt = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
 
     def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for module in ("qt_utils", "inventory_snapshot"):
+            profile = patch(f"dylathleen.view.qt.{module}.get_profile")
+            paths = profile.start().return_value
+            paths.config_dir = paths.cache_dir = Path(folder.name)
+            self.addCleanup(profile.stop)
         settings = patch('dylathleen.view.qt.inspector.QSettings')
         settings.start().return_value.value.return_value = ''
         self.addCleanup(settings.stop)

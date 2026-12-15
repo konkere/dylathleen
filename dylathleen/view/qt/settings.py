@@ -21,7 +21,7 @@ from dylathleen.view.qt.font_picker import FontPicker
 from dylathleen.view.qt.inspector import InventorySummary
 from dylathleen.view.qt.inventory_snapshot import load_inventory
 from dylathleen.view.qt.pages import WorkspacePage
-from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
+from dylathleen.view.qt.qt_utils import restore_window_geometry, save_window_geometry
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.settings_form import FontSize, FormLabel, FormPage, combo, number
 from dylathleen.view.qt.thread import AsyncAction
@@ -353,8 +353,7 @@ class SettingsPage(WorkspacePage):
             # Drop disabled entries even when the owner restarts instead of reloading.
             summary = InventorySummary() if self.standalone else self.host.inspector.summary
             summary.configure(self.manager)
-            if get_profile().preview:
-                load_inventory(summary.enabled, prune=True)
+            load_inventory(summary.enabled, prune=True)
         if self.standalone:
             ConfirmationDialog(self.i18n['success'], self.i18n['settings.changed.success.warning'], self.i18n,
                                deny_button=False).ask()
@@ -402,7 +401,7 @@ class SettingsWindow(QWidget):
         self.page = SettingsPage(self)
         QVBoxLayout(self).addWidget(self.page)
         self.resize(820, 620)
-        restore_preview_geometry(self)
+        restore_window_geometry(self)
 
     def leave_page(self):
         self.close()
@@ -411,6 +410,6 @@ class SettingsWindow(QWidget):
         if not self.page.can_leave():
             event.ignore()
             return
-        save_preview_geometry(self)
+        save_window_geometry(self)
         if gc.isenabled():
             gc.collect()

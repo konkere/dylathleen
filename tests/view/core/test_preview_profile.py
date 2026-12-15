@@ -11,7 +11,7 @@ from PyQt5.QtWidgets import QApplication, QWidget
 from dylathleen.commons import update_schedule
 from dylathleen.view.core import profile
 from dylathleen.view.core.config import CoreConfigManager
-from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
+from dylathleen.view.qt.qt_utils import restore_window_geometry, save_window_geometry
 from dylathleen.view.util import util
 
 
@@ -68,13 +68,13 @@ class PreviewProfileTest(TestCase):
         window = QWidget()
         window.setObjectName('manage_window')
         window.resize(515, 300)
-        save_preview_geometry(window)
+        save_window_geometry(window)
 
         reopened = QWidget()
         reopened.setObjectName('settings_window')
-        self.assertFalse(restore_preview_geometry(reopened))
+        self.assertFalse(restore_window_geometry(reopened))
         reopened.setObjectName('manage_window')
-        self.assertTrue(restore_preview_geometry(reopened))
+        self.assertTrue(restore_window_geometry(reopened))
         self.assertEqual(window.size(), reopened.size())
 
     def test_restart_executes_the_installed_preview_wrapper(self):

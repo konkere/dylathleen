@@ -21,7 +21,7 @@ class SettingsWindowTest(TestCase):
 
     def test_close_respects_a_protected_widget_walk(self):
         window = Mock()
-        with patch('dylathleen.view.qt.settings.save_preview_geometry'), no_cyclic_collection():
+        with patch('dylathleen.view.qt.settings.save_window_geometry'), no_cyclic_collection():
             with patch.object(gc, 'collect') as collect:
                 SettingsWindow.closeEvent(window, Mock())
                 collect.assert_not_called()

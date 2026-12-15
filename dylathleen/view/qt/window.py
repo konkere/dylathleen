@@ -187,8 +187,8 @@ class ManageWindow(QWidget):
         self._launch_position = QCursor.pos()
         self._screen = None
         self._work_area: Optional[QRect] = None
-        window_settings = qt_utils.preview_window_settings()
-        saved_mode = window_settings.value(self.VIEW_MODE_KEY) if window_settings is not None else None
+        window_settings = qt_utils.window_settings()
+        saved_mode = window_settings.value(self.VIEW_MODE_KEY)
         self._view_mode = saved_mode if saved_mode in ('compact', 'full') else 'normal'
         self.comp_manager = QtComponentsManager()
         self.i18n = i18n
@@ -407,7 +407,7 @@ class ManageWindow(QWidget):
                                         icon_cache=self.icon_cache,
                                         download_icons=bool(self.config['download']['icons']),
                                         logger=logger)
-        self._normal_sort = PackageSort.load(qt_utils.preview_window_settings())
+        self._normal_sort = PackageSort.load(window_settings)
         self._sort = self._normal_sort
         self._catalogue_query = ''
         self._settings_refresh = False
@@ -621,7 +621,7 @@ class ManageWindow(QWidget):
             return
         self._view_mode = mode
         self._apply_view()
-        settings = qt_utils.preview_window_settings()
+        settings = qt_utils.window_settings()
         if settings is not None:
             settings.setValue(self.VIEW_MODE_KEY, self._view_mode)
             settings.sync()
@@ -883,7 +883,7 @@ class ManageWindow(QWidget):
     def _place_on_launch_screen(self):
         screen = QApplication.screenAt(self._launch_position) or QApplication.primaryScreen()
         self._work_area = screen.availableGeometry()
-        restored = qt_utils.restore_preview_geometry(self)
+        restored = qt_utils.restore_window_geometry(self)
         saved_frame = self.frameGeometry()
         saved_size = self.normalGeometry().size() if restored else self.PREFERRED_SIZE
         state = self.windowState()
@@ -1102,7 +1102,7 @@ class ManageWindow(QWidget):
         starting = not self.installed_loaded and not self.pkgs_available
         if not pkg_types and (starting or self._settings_refresh):
             self._show_pending_types()
-            if starting and get_profile().preview:
+            if starting:
                 self._show_snapshot()
         if self._snapshot is not None:
             self.label_displayed.setText(self.i18n['inspector.saved'])
@@ -1130,7 +1130,7 @@ class ManageWindow(QWidget):
         else:
             self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'],
                              keep_filters=self._settings_refresh)
-            if as_installed and get_profile().preview:
+            if as_installed:
                 save_inventory(res)
         self._settings_refresh = False
         if as_installed:
@@ -1223,7 +1223,7 @@ class ManageWindow(QWidget):
         self._sort = PackageSort(PackageColumn(section), descending)
         if not any(self._queries):
             self._normal_sort = self._sort
-            self._sort.save(qt_utils.preview_window_settings())
+            self._sort.save(qt_utils.window_settings())
         self._show_sort_indicator()
         self._reorder_matches()
 
@@ -1259,7 +1259,7 @@ class ManageWindow(QWidget):
         queries = (self._catalogue_query if self.search_performed else '', name.strip())
         if self._queries != queries:
             if not any(self._queries):
-                save_table_state(qt_utils.preview_window_settings(), self.table_apps)
+                save_table_state(qt_utils.window_settings(), self.table_apps)
             self._queries = queries
             self._sort = None if any(queries) else self._normal_sort
             self._show_sort_indicator()
@@ -2054,8 +2054,8 @@ class ManageWindow(QWidget):
         # needs to be stopped to avoid a Qt exception/crash
         self.table_apps.stop_file_downloader(wait=True)
         if not any(self._queries):
-            save_table_state(qt_utils.preview_window_settings(), self.table_apps)
-        qt_utils.save_preview_geometry(self)
+            save_table_state(qt_utils.window_settings(), self.table_apps)
+        qt_utils.save_window_geometry(self)
 
     @property
     def can_open_urls(self) -> bool:

@@ -1,4 +1,4 @@
-"""Private Preview state for the installed package table."""
+"""Private window state for the installed package table."""
 from hashlib import sha256
 import json
 

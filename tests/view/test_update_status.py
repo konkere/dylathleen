@@ -60,3 +60,14 @@ class UpdateStatusTest(TestCase):
         notify.assert_called_once_with(msg='Manage (Dylath-Leen)\nReview AppImage')
         self.assertEqual({'AppImage:demo:2'}, tray.last_updates)
         tray.show_manage_window.assert_not_called()
+
+    def test_tray_announces_final_release_after_rc_but_not_older_stable(self):
+        from tempfile import TemporaryDirectory
+        from dylathleen.view.core import update
+        client = Mock()
+        with TemporaryDirectory() as cache, patch.object(update, 'CACHE_DIR', cache), \
+                patch.object(update, '__version__', '0.8.0rc1'):
+            for tag, expected in [('v0.7.4', None), ('v0.8.0', 'v0.8.0'), ('v0.8.0', None)]:
+                client.get_json.return_value = [dict(draft=False, tag_name=tag)]
+                self.assertEqual(expected, update.check_for_update(
+                    Mock(), client, {'tray.warning.update_available': '{1}'}, tray=True))

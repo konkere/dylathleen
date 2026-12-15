@@ -319,7 +319,7 @@ class PackageListTest(PackageWindowTest):
 
         with (patch.object(QApplication, 'screenAt', return_value=target) as screen_at,
               patch.object(window, 'windowHandle', return_value=handle),
-              patch('dylathleen.view.qt.window.qt_utils.restore_preview_geometry', side_effect=restore_saved_size)):
+              patch('dylathleen.view.qt.window.qt_utils.restore_window_geometry', side_effect=restore_saved_size)):
             window._place_on_launch_screen()
 
         screen_at.assert_called_once_with(launch_point)
@@ -343,7 +343,7 @@ class PackageListTest(PackageWindowTest):
         handle.screen = Mock(return_value=middle)
         with (patch.object(QApplication, 'screenAt', return_value=middle),
               patch.object(window, 'windowHandle', return_value=handle),
-              patch.object(qt_utils, 'restore_preview_geometry', return_value=False)):
+              patch.object(qt_utils, 'restore_window_geometry', return_value=False)):
             window._place_on_launch_screen()
             frame = window.frameGeometry()
             self.assertTrue(middle.availableGeometry().contains(frame))
@@ -453,7 +453,7 @@ class PackageListTest(PackageWindowTest):
             compact.trigger()
             first.resize(740, 480)
             first.close()
-            saved = qt_utils.preview_window_settings()
+            saved = qt_utils.window_settings()
             self.assertEqual('compact', saved.value(first.VIEW_MODE_KEY))
             self.assertIsNotNone(saved.value(first.objectName()))
             second = type(first)(first.i18n, first.icon_cache, first.manager, first.config, first.context,

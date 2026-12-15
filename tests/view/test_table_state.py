@@ -176,7 +176,7 @@ class TableStateTest(PackageWindowTest):
         table = self.restart(apps, limit=10)
         self.assertEqual(2, self.window.page_index)
         self.assertIs(apps[26], table.active_package().model)
-        settings = qt_utils.preview_window_settings()
+        settings = qt_utils.window_settings()
         self.assertNotIn('private-query', settings.value(SETTINGS_KEY))
         self.assertNotIn('org.test.', settings.value(SETTINGS_KEY))
 
@@ -186,7 +186,7 @@ class TableStateTest(PackageWindowTest):
         table = self.restart([flatpak(1, installation='system')])
         self.assertIsNone(table.active_package())
         self.window.close()
-        settings = qt_utils.preview_window_settings()
+        settings = qt_utils.window_settings()
         settings.setValue(SETTINGS_KEY, '{broken')
         settings.sync()
         table = self.restart([flatpak(1)])
