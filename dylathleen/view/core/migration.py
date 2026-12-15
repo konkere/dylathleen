@@ -48,7 +48,7 @@ def _appearance(source):
     return values
 
 
-def _import_config(source, target, state):
+def _import_config(source, target):
     if not source.is_file() or source.is_symlink() or target.is_symlink():
         return
     try:
@@ -62,9 +62,6 @@ def _import_config(source, target, state):
     config = yaml.safe_load(before) if before else {}
     if not isinstance(config, dict) or not isinstance(config.get('ui', {}), dict):
         raise ValueError('Invalid stable configuration')
-    backup = state / 'config.yml'
-    if before is not None and not backup.exists():
-        _write(backup, before)
     if 'table' in values:
         values['table'] = {**config.get('ui', {}).get('table', {}), **values['table']}
     config['ui'] = {**config.get('ui', {}), **values}
@@ -86,6 +83,11 @@ def migrate_preview(*, reset=False):
         if not reset:
             source = _xdg_dir('XDG_CONFIG_HOME', '.config') / 'dylathleen-preview'
             cache = _xdg_dir('XDG_CACHE_HOME', '.cache') / 'dylathleen-preview'
+            # Startup normalizes even a stable-only configuration. Preserve its exact bytes.
+            config = profile.config_dir / 'config.yml'
+            backup = state / config.name
+            if config.is_file() and not config.is_symlink() and not backup.exists():
+                _write(backup, config.read_bytes())
             windows = source / 'windows.ini'
             target = profile.config_dir / 'windows.ini'
             if windows.is_file() and not windows.is_symlink() and not target.is_symlink():
@@ -98,5 +100,5 @@ def migrate_preview(*, reset=False):
                 rows = read_inventory(snapshot)
                 if rows is not None and not (profile.cache_dir / snapshot.name).exists():
                     _write(profile.cache_dir / snapshot.name, json.dumps(rows).encode())
-            _import_config(source / 'config.yml', profile.config_dir / 'config.yml', state)
+            _import_config(source / config.name, config)
         _write(done, b'1\n')

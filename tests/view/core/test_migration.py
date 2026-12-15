@@ -83,3 +83,15 @@ class MigrationTest(TestCase):
         migration.migrate_preview(reset=True)
         migration.migrate_preview()
         self.assertFalse((self.profile.config_dir / 'windows.ini').exists())
+
+    def test_backup_before_stable_only_startup_normalizes_the_theme(self):
+        target = self.profile.config_dir / 'config.yml'
+        before = b'ui: {theme: knight, qt_style: fusion}\n'
+        target.write_bytes(before)
+        migration.migrate_preview()
+        self.assertEqual(before, target.read_bytes())
+        target.write_text('ui: {theme: workspace-dark}')
+        (self.old / target.name).write_text('ui: {theme: light}')
+        migration.migrate_preview()
+        self.assertEqual(before, (self.state / target.name).read_bytes())
+        self.assertEqual('ui: {theme: workspace-dark}', target.read_text())
