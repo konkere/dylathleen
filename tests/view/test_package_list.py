@@ -806,6 +806,33 @@ class PackageListTest(PackageWindowTest):
         self.assertTrue(all(not icon.isNull() and icon == placeholders[0] for icon in placeholders))
         self.assertTrue(all(icon != placeholders[0] for icon in type_images))
 
+    def test_compact_row_controls_are_centred_and_publisher_owns_verification(self):
+        w = self.window
+        w.resize(1200, 620)
+        table = w.table_apps
+        app = SnapApplication(id='demo', name='Demo', installed=True, version='1', app=True,
+                              publisher='Vendor', verified_publisher=True)
+        app.update = True
+        self.refresh_installed([app])
+        self.wait_for_fitted_columns()
+        publisher = table.indexWidget(table.model().index(0, PackageColumn.PUBLISHER))
+        badge = publisher.findChild(QLabel, 'icon_publisher_verified')
+        name = publisher.findChild(QLabel, 'app_publisher')
+        self.assertLess(badge.geometry().right(), name.x())
+        self.assertLessEqual(name.x() - badge.geometry().right(), 6)
+        uninstall = table.findChild(QToolButton, 'bt_uninstall')
+        self.assertFalse(uninstall.text())
+        self.assertTrue(uninstall.accessibleName() and uninstall.toolTip())
+        self.assertFalse(uninstall.icon().isNull())
+        for height in (38, 51):
+            table.setRowHeight(0, height)
+            self.qt.processEvents()
+            for column in (PackageColumn.INSTALLATION, PackageColumn.ACTIONS, PackageColumn.UPDATES):
+                editor = table.indexWidget(table.model().index(0, column))
+                for button in editor.findChildren(QToolButton):
+                    self.assertLessEqual(abs(2 * button.y() + button.height() - editor.height()), 1)
+                    self.assertLess(button.height(), editor.height())
+
     def test_available_application_icons_keep_a_small_footprint_with_a_fallback(self):
         table = self.window.table_apps
         with TemporaryDirectory() as directory:
@@ -855,6 +882,10 @@ class PackageListTest(PackageWindowTest):
         self.assertIn('…', description.displayed_text())
         self.assertIn(runtime.description, description.toolTip())
         self.assertIn(runtime.ref, usage.toolTip())
+        self.assertEqual(': 1', usage.text())
+        self.assertFalse(usage.icon().isNull())
+        self.assertEqual(window.i18n['flatpak.runtime.apps'].format(1), usage.accessibleName())
+        self.assertIn(usage.accessibleName(), usage.toolTip())
         with patch.object(window, 'begin_execute_custom_action') as execute:
             QTest.mouseClick(pin, Qt.LeftButton)
             row, action = execute.call_args.args

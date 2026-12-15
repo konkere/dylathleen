@@ -56,6 +56,7 @@ def apply_workspace_style(window, theme_key):
     sizes = _sizes()
     window.setStyleSheet(_render('workspace', colors, sizes))
     window.update_navigation_icons(colors)
+    window.table_apps.theme_buttons(colors)
     window.inspector.fit_overview(sizes['small'], sizes['compact'])
     window.inspector.colors = colors
     window.inspector.render(force=True)

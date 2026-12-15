@@ -116,7 +116,7 @@ SnapshotTable, PackagesTable#table_packages {
     border: 1px solid $line; border-radius: ${radius}px;
 }
 SnapshotTable::item, PackagesTable#table_packages::item { border-bottom: 1px solid $line; padding-left: 4px; padding-right: 4px; }
-PackagesTable#table_packages::item:selected:active:focus { border: 1px solid $accent; }
+PackagesTable#table_packages::item:selected { background: $selected; color: $text; }
 SnapshotTable QHeaderView, PackagesTable QHeaderView {
     background: $soft; color: $muted; border: 0; font-size: ${small}px; font-weight: 700;
 }
@@ -202,5 +202,5 @@ PackagesTable QLabel#icon_publisher_verified {
     min-height: 10px; max-height: 10px; min-width: 10px; max-width: 10px;
 }
 QWidget#workspace PackagesTable QToolButton#flatpak_pin { min-width: 24px; min-height: 24px; }
-QWidget#workspace PackagesTable QToolButton#app_run { padding: 2px; }
+QWidget#workspace PackagesTable QToolButton#app_run { padding: 0; }
 QWidget#navigator QPushButton#backend_button { qproperty-icon: url("$icons/backends.svg"); }

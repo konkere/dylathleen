@@ -1,6 +1,6 @@
 from PyQt5.QtCore import QEvent, QModelIndex, QObject, QPersistentModelIndex, QSize, Qt
 from PyQt5.QtGui import QFont, QFontMetrics, QPainter, QPalette
-from PyQt5.QtWidgets import QLabel, QStyledItemDelegate, QStyleOptionViewItem, QToolButton
+from PyQt5.QtWidgets import QStyle, QLabel, QStyledItemDelegate, QStyleOptionViewItem, QToolButton
 
 from dylathleen.view.qt.package_table_model import PackageColumn, can_mark_update
 
@@ -71,6 +71,16 @@ class CellButtonFocus(QObject):
 
 class PackageTableDelegate(QStyledItemDelegate):
     """Paint text cells and host the existing Qt controls in rich cells."""
+
+    def paint(self, painter, option, index):
+        # Keep the row fill continuous across persistent editors and painted cells.
+        cell = QStyleOptionViewItem(option)
+        focused = cell.state & QStyle.State_HasFocus
+        cell.state &= ~QStyle.State_HasFocus
+        super().paint(painter, cell, index)
+        if focused:
+            line = option.rect.adjusted(2, option.rect.height() - 3, -2, -1)
+            painter.fillRect(line, option.palette.link())
 
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)

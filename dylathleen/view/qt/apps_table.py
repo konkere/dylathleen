@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, 
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.model import PackageStatus
 from dylathleen.commons.regex import RE_URL
+from dylathleen.stylesheet import LIGHT
 from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustomToolbar
 from dylathleen.view.qt.package_actions import detail_actions, installation_action, menu_actions
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
@@ -18,6 +19,7 @@ from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableMo
 from dylathleen.view.qt.package_type_list import package_type_icon
 from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
+from dylathleen.view.qt.workspace_icons import glyph_icon
 from dylathleen.view.util import resource
 
 
@@ -119,7 +121,7 @@ class PackagesTable(QTableView):
         self.icon_cache = icon_cache
         self.cache_type_icon = {}
         self.placeholder_icon = QIcon(resource.get_path('img/application-placeholder.svg'))
-        self._launch_icon = QIcon(resource.get_path('img/lucide/play.svg'))
+        self.theme_buttons(LIGHT)
         self._column_hints = None
         self._headings = {}
         self._column_context = None
@@ -377,9 +379,27 @@ class PackagesTable(QTableView):
         last = self._table_model.index(row, PackageColumn.UPDATES)
         self._table_model.dataChanged.emit(first, last)
 
+    def theme_buttons(self, colors):
+        self._button_icons = {
+            'app_run': glyph_icon('play', colors['muted']),
+            'bt_uninstall': glyph_icon('trash-2', colors['red']),
+            'flatpak_runtime_apps': glyph_icon('layout-grid', colors['text']),
+        }
+        for button in self.viewport().findChildren(QToolButton):
+            icon = self._button_icons.get(button.objectName())
+            if icon:
+                button.setIcon(icon)
+
     def _gen_row_button(self, text: str, name: str, callback, tip: Optional[str] = None) -> QToolButton:
         col_bt = QToolButton()
-        col_bt.setProperty('text_only', 'true')
+        col_bt.setAccessibleName(text)
+        if name == 'bt_uninstall':
+            text = ''
+        else:
+            col_bt.setProperty('text_only', 'true')
+        if name in self._button_icons:
+            col_bt.setIcon(self._button_icons[name])
+            col_bt.setIconSize(self.DEFAULT_ICON_SIZE)
         col_bt.setObjectName(name)
         col_bt.setCursor(QCursor(Qt.PointingHandCursor))
         col_bt.setText(text)
@@ -392,14 +412,12 @@ class PackagesTable(QTableView):
         return col_bt
 
     def _installation_widget(self, pkg: PackageView):
-        toolbar = QCustomToolbar()
-        toolbar.add_space()
+        toolbar = QCustomToolbar(alignment=Qt.AlignCenter)
 
         action = installation_action(pkg, self.i18n)
         if action:
             toolbar.add_widget(self._gen_row_button(text=action.label, name='bt_' + action.id,
                                                     callback=lambda: action.run(self.window, pkg), tip=action.tooltip))
-        toolbar.add_space()
         return toolbar
 
     def _type_widget(self, pkg: PackageView, index):
@@ -411,6 +429,7 @@ class PackagesTable(QTableView):
 
         col_type_icon = QLabel()
         col_type_icon.setProperty('icon', 'true')
+        col_type_icon.setAlignment(Qt.AlignCenter)
         col_type_icon.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
         col_type_icon.setPixmap(icon.pixmap(self.window.windowHandle(), self.DEFAULT_ICON_SIZE))
         col_type_icon.setAccessibleName(index.data(Qt.AccessibleTextRole))
@@ -570,11 +589,13 @@ class PackagesTable(QTableView):
             toolbar.add_widget(self._runtime_status('flatpak.runtime.unknown'))
         else:
             label = self.i18n['flatpak.runtime.apps'].format(len(model.runtime_apps))
-            details = [f'{model.ref} ({model.installation})']
+            details = [label, f'{model.ref} ({model.installation})']
             if model.extension_parents:
                 details.extend([self.i18n['flatpak.runtime.parents'], *model.extension_parents])
             button = self._gen_row_button(label, 'flatpak_runtime_apps',
                                           lambda: self._show_runtime_apps(model), '\n'.join(details))
+            button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            button.setText(f': {len(model.runtime_apps)}')
             button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             toolbar.add_widget(button)
         # Keep the runtime controls' height when the editor inherits the table style.
@@ -610,16 +631,16 @@ class PackagesTable(QTableView):
                 lb_verified.setObjectName('icon_publisher_verified')
                 lb_verified.setCursor(QCursor(Qt.WhatsThisCursor))
                 lb_verified.setToolTip(self.i18n['publisher.verified'].capitalize())
-                item.add_widget(lb_verified)
+                item.layout().insertWidget(0, lb_verified, 0, Qt.AlignVCenter)
 
         return item
 
     def _launch_widget(self, pkg: PackageView):
         button = QToolButton()
         button.setObjectName('app_run')
-        button.setIcon(self._launch_icon)
+        button.setIcon(self._button_icons['app_run'])
         button.setIconSize(self.DEFAULT_ICON_SIZE)
-        button.setFixedSize(24, 24)
+        button.setFixedSize(26, 26)
         button.setCursor(Qt.PointingHandCursor)
         button.setFocusPolicy(Qt.StrongFocus)
         button.setToolTip(self.i18n['action.run.tooltip'])
@@ -631,9 +652,8 @@ class PackagesTable(QTableView):
         return toolbar
 
     def _actions_widget(self, pkg: PackageView):
-        toolbar = QCustomToolbar()
+        toolbar = QCustomToolbar(spacing=4, alignment=Qt.AlignCenter)
         toolbar.setObjectName('app_actions')
-        toolbar.add_space()
 
         if pkg.model.installed:
             def handle_custom_actions():
@@ -644,6 +664,7 @@ class PackagesTable(QTableView):
             bt.setAccessibleName(self.i18n['action.settings.tooltip'])
             bt.setFocusPolicy(Qt.StrongFocus)
             bt.setEnabled(self.has_any_settings(pkg))
+            bt.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             toolbar.layout().addWidget(bt)
 
         for item, available in reversed(list(detail_actions(pkg, self.i18n))):
@@ -655,6 +676,7 @@ class PackagesTable(QTableView):
             bt.setEnabled(available)
             if not available and item.id == 'screenshots':
                 bt.setProperty('_enabled', 'false')
+            bt.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             toolbar.layout().addWidget(bt)
 
         return toolbar
