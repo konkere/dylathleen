@@ -2,6 +2,7 @@ from copy import deepcopy
 from unittest.mock import patch
 
 from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QFont
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QPushButton, QComboBox, QSpinBox, QLabel, QStyle, QStyleOptionSpinBox
 
@@ -210,3 +211,24 @@ class PreferencesTest(PackageWindowTest):
         dialog.show()
         QTest.keyClick(dialog, Qt.Key_Escape)
         self.assertEqual(dialog.Rejected, dialog.result())
+
+    def test_exit_button_ink_is_vertically_centred(self):
+        dialog = LeaveSettingsDialog(self.window, get_locale_keys('ru')[1])
+        self.addCleanup(dialog.close)
+        for button in dialog.findChildren(QPushButton):
+            button.setFont(QFont('DejaVu Sans', 14))
+        dialog.show()
+        self.qt.processEvents()
+        for button in dialog.findChildren(QPushButton):
+            # Compare the same button with and without its caption to exclude the focus ring.
+            label = button.text()
+            button.setFixedSize(button.size())
+            painted = button.grab().toImage()
+            button.setText('')
+            blank = button.grab().toImage()
+            button.setText(label)
+            rows = [y for y in range(painted.height())
+                    if any(painted.pixel(x, y) != blank.pixel(x, y) for x in range(painted.width()))]
+            self.assertTrue(rows, label)
+            top, bottom = rows[0], painted.height() - 1 - rows[-1]
+            self.assertLessEqual(abs(top - bottom), painted.devicePixelRatio(), label)

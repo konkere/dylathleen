@@ -3,7 +3,7 @@ from typing import List, Optional
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon, QCursor
 from PyQt5.QtWidgets import QMessageBox, QLabel, QWidget, QHBoxLayout, QDialog, QVBoxLayout, QSizePolicy, QPushButton, \
-    QBoxLayout, QCheckBox, QPlainTextEdit
+    QBoxLayout, QCheckBox, QPlainTextEdit, QStyle, QStyleOptionButton, QStylePainter
 
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.view.qt.components import new_spacer
@@ -27,6 +27,28 @@ def show_message(title: str, body: str, type_: MessageType, icon: Optional[QIcon
         popup.setWindowIcon(icon)
 
     popup.exec_()
+
+
+class DialogButton(QPushButton):
+    """Centre a single-line caption by its visible glyphs, keeping the native button style."""
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        if not option.text or not option.icon.isNull() or '\n' in option.text or '&' in option.text:
+            return super().paintEvent(event)
+
+        painter = QStylePainter(self)
+        label, option.text = option.text, ''
+        painter.drawControl(QStyle.CE_PushButton, option)
+        option.text = label
+        option.rect = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
+        metrics = option.fontMetrics
+        ink = metrics.tightBoundingRect(label)
+        # Qt centres the line box, whose baseline depends on the full font ascent.
+        baseline = option.rect.y() + (option.rect.height() - metrics.height()) // 2 + metrics.ascent()
+        target = (self.height() - ink.height()) / 2 - ink.y()
+        painter.translate(0, target - baseline)
+        painter.drawControl(QStyle.CE_PushButtonLabel, option)
 
 
 class ConfirmationDialog(QDialog):
@@ -98,7 +120,7 @@ class ConfirmationDialog(QDialog):
         container_bottom.layout().addWidget(new_spacer())
 
         if confirmation_button:
-            bt_confirm = QPushButton(confirmation_label.capitalize() if confirmation_label else i18n['popup.button.yes'])
+            bt_confirm = DialogButton(confirmation_label.capitalize() if confirmation_label else i18n['popup.button.yes'])
             bt_confirm.setObjectName('ok')
             bt_confirm.setCursor(QCursor(Qt.PointingHandCursor))
             bt_confirm.setDefault(True)
@@ -120,7 +142,7 @@ class ConfirmationDialog(QDialog):
             container_bottom.layout().addWidget(bt_confirm)
 
         if deny_button:
-            bt_cancel = QPushButton(deny_label.capitalize() if deny_label else i18n['popup.button.no'])
+            bt_cancel = DialogButton(deny_label.capitalize() if deny_label else i18n['popup.button.no'])
             bt_cancel.setObjectName('bt_cancel')
             bt_cancel.setCursor(QCursor(Qt.PointingHandCursor))
             bt_cancel.clicked.connect(self.close)

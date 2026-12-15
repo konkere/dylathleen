@@ -4,7 +4,7 @@ from html import escape
 
 from PyQt5.QtCore import Qt, QThread
 from PyQt5.QtGui import QKeySequence
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QApplication, QListWidget, QStackedWidget, \
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QApplication, QListWidget, QStackedWidget, \
     QLineEdit, QListWidgetItem, QShortcut, QDialog, QLabel, QSpinBox
 
 from dylathleen.api.abstract.controller import SoftwareManager
@@ -16,7 +16,7 @@ from dylathleen.stylesheet import WORKSPACE_PALETTES
 from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import dialog
-from dylathleen.view.qt.dialog import ConfirmationDialog
+from dylathleen.view.qt.dialog import ConfirmationDialog, DialogButton
 from dylathleen.view.qt.font_picker import FontPicker
 from dylathleen.view.qt.pages import WorkspacePage
 from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
@@ -65,7 +65,7 @@ class LeaveSettingsDialog(QDialog):
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
         for key, result in (('discard', self.DISCARD), ('stay', self.Rejected), ('save', self.Accepted)):
-            button = QPushButton(i18n['prefs.' + key])
+            button = DialogButton(i18n['prefs.' + key])
             button.setAutoDefault(False)
             if key == 'stay':
                 button.setDefault(True)
@@ -159,11 +159,11 @@ class SettingsPage(WorkspacePage):
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
         buttons.addStretch()
-        cancel = QPushButton(self.i18n['cancel'].capitalize())
+        cancel = DialogButton(self.i18n['cancel'].capitalize())
         cancel.setObjectName('cancel')
         cancel.clicked.connect(self.cancel)
         buttons.addWidget(cancel)
-        save = QPushButton(self.i18n['prefs.save'])
+        save = DialogButton(self.i18n['prefs.save'])
         save.setObjectName('ok')
         save.clicked.connect(self.save)
         buttons.addWidget(save)
