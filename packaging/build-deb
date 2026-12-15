@@ -6,6 +6,12 @@ umask 022
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1795132800}
+version=$(sed -n "s/^Version: //p" packaging/control)
+upstream=$(printf "%s" "${version%-*}" | sed "s/~rc/rc/")
+if ! grep -Fxq "__version__ = '$upstream'" dylathleen/__init__.py; then
+    echo "DEB $version does not match the application version" >&2
+    exit 1
+fi
 install -Dm644 packaging/control "$stage/DEBIAN/control"
 lib="$stage/usr/lib/dylathleen"
 mkdir -p "$lib" "$stage/usr/bin" "$output_dir"
