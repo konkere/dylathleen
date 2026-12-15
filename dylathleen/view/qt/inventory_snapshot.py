@@ -23,10 +23,13 @@ def save_inventory(result):
     states = set(result.get('states', {}).values()) - {InventoryState.UNAVAILABLE}
     if not states or not states <= {InventoryState.CHECKED, InventoryState.UNCHECKED}:
         return
+    _write_rows([[pkg.get_display_name().strip()[:256], str(pkg.version or '?')[:256], pkg.get_type()]
+                 for pkg in result['installed'] if pkg.installed and pkg.is_application()])
+
+
+def _write_rows(rows):
     path = snapshot_path()
     try:
-        rows = [[pkg.get_display_name().strip()[:256], str(pkg.version or '?')[:256], pkg.get_type()]
-                for pkg in result['installed'] if pkg.installed and pkg.is_application()]
         content = json.dumps(rows, ensure_ascii=False).encode()
         if len(content) > MAX_BYTES:
             return
@@ -40,7 +43,7 @@ def save_inventory(result):
         logging.getLogger(__name__).warning('Cannot save installed inventory', exc_info=True)
 
 
-def load_inventory(enabled):
+def load_inventory(enabled, *, prune=False):
     try:
         with snapshot_path().open('rb') as stream:
             content = stream.read(MAX_BYTES + 1)
@@ -52,7 +55,10 @@ def load_inventory(enabled):
                 all(isinstance(value, str) and len(value) <= 256 for value in row)
                 and row[2] in NAMES for row in rows):
             return []
-        return [(name, version, NAMES[key]) for name, version, key in rows if key in enabled]
+        selected = [row for row in rows if row[2] in enabled]
+        if prune and len(selected) != len(rows):
+            _write_rows(selected)
+        return [(name, version, NAMES[key]) for name, version, key in selected]
     except (OSError, ValueError, RecursionError):
         return []
 

@@ -35,6 +35,7 @@ class InventorySummary:
 
     def __init__(self):
         self.settings = QSettings(str(get_profile().config_dir / 'windows.ini'), QSettings.IniFormat)
+        self.enabled = tuple(BACKEND_GLYPHS)
         self.checking = False
         self.saved = {}
         self.states = {}
@@ -55,6 +56,20 @@ class InventorySummary:
         except (ValueError, KeyError, TypeError, RecursionError):
             pass
 
+    def configure(self, manager):
+        selected = {BACKENDS[cls] for cls in manager.get_enabled_types() if cls in BACKENDS}
+        if selected == set(self.enabled):
+            return
+        self.enabled = tuple(name for name in BACKEND_GLYPHS if name in selected)
+        removed = self.saved.keys() - selected
+        for mapping in (self.states, self.counts, self.saved):
+            for name in mapping.keys() - selected:
+                del mapping[name]
+        self.installed_models = {key: model for key, model in self.installed_models.items()
+                                 if model.get_type() in selected}
+        if removed:
+            self._store()
+
     def using_saved(self, name):
         return name in self.saved and self.states.get(name) in (
             None, InventoryState.FAILED, InventoryState.UNAVAILABLE)
@@ -66,7 +81,14 @@ class InventorySummary:
         self.last_check = datetime.now()
         self.saved = {name: {key: self.counts[name][key] for key in ('apps_count', 'updates')}
                       for name, state in self.states.items() if state == InventoryState.CHECKED}
-        self.settings.setValue(self.KEY, json.dumps({'checked': self.last_check.isoformat(), 'counts': self.saved}))
+        self._store()
+
+    def _store(self):
+        if self.saved:
+            self.settings.setValue(self.KEY, json.dumps({'checked': self.last_check.isoformat(), 'counts': self.saved}))
+        else:
+            self.last_check = None
+            self.settings.remove(self.KEY)
         self.settings.sync()
 
     def record(self, result):
@@ -76,7 +98,7 @@ class InventorySummary:
         if not requested:
             self.states.clear()
         for cls in requested or BACKENDS:
-            if cls in BACKENDS:
+            if BACKENDS.get(cls) in self.enabled:
                 state = states.get(cls)
                 if state is None:
                     if result['installed'] is None:
@@ -88,14 +110,17 @@ class InventorySummary:
                 self.states[BACKENDS[cls]] = state
 
     def recount(self, packages):
-        self.installed_models = {row.key: row.model for row in packages}
-        groups = {name: [] for name in BACKEND_GLYPHS}
+        self.installed_models = {}
+        groups = {name: [] for name in self.enabled}
         for row in packages:
-            groups.setdefault(row.model.get_type(), []).append(row)
+            name = row.model.get_type()
+            if name in groups:
+                groups[name].append(row)
+                self.installed_models[row.key] = row.model
         self.counts = {name: summarize_packages(rows) for name, rows in groups.items()}
 
     def count(self, backend, key):
-        names = BACKEND_GLYPHS if backend == ALL_PACKAGE_TYPES else (backend,)
+        names = self.enabled if backend == ALL_PACKAGE_TYPES else (backend,)
         # The installed shortcut selects applications. Updates also cover runtimes.
         metric = 'apps_count' if key == 'installed' else 'updates'
         total = 0
@@ -466,7 +491,7 @@ class PackageInspector(QScrollArea):
             label.setAlignment(Qt.AlignCenter)
             label.setProperty('detail', 'column')
             grid.addWidget(label, 0, col, Qt.AlignCenter)
-        for index, name in enumerate((ALL_PACKAGE_TYPES, *BACKEND_GLYPHS), 1):
+        for index, name in enumerate((ALL_PACKAGE_TYPES, *self.summary.enabled), 1):
             title = NAMES.get(name, self.i18n['inspector.total'])
             meta = QVBoxLayout()
             meta.setSpacing(1)

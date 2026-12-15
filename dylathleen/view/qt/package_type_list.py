@@ -3,7 +3,7 @@ from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import QListWidget, QListWidgetItem, QSizePolicy, QStyledItemDelegate, QStyleOptionViewItem
 
 from dylathleen.stylesheet import LIGHT
-from dylathleen.view.qt.workspace_icons import glyph_icon
+from dylathleen.view.qt.workspace_icons import glyph_icon, glyph_pixmap
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES
 from dylathleen.view.util import resource
 
@@ -47,13 +47,20 @@ class PackageTypeList(QListWidget):
         self._available_types = None
         self.colors = LIGHT
 
+    def _icon(self, key, path):
+        icon = package_type_icon(key, path, self.colors)
+        if key in BACKEND_GLYPHS:
+            # Keep the backend identifiable even in the passive startup list.
+            icon.addPixmap(glyph_pixmap(BACKEND_GLYPHS[key], self.colors['backends'][key], 16), QIcon.Disabled)
+        return icon
+
     def theme_icons(self, colors):
         self.colors = colors
         for row in range(self.count()):
             item = self.item(row)
             key = item.data(Qt.UserRole)
             if key in BACKEND_GLYPHS:
-                item.setIcon(package_type_icon(key, '', colors))
+                item.setIcon(self._icon(key, ''))
 
     def set_compact(self, compact: bool):
         self.setProperty('compact', compact)
@@ -78,7 +85,7 @@ class PackageTypeList(QListWidget):
                 order = dict.fromkeys(BACKEND_GLYPHS) | available_types
                 for package_type, info in order.items():
                     if info is not None:
-                        self._add_type(package_type, info['label'], package_type_icon(package_type, info['icon'], self.colors))
+                        self._add_type(package_type, info['label'], self._icon(package_type, info['icon']))
                 self._available_types = available_types
                 self.updateGeometry()
 

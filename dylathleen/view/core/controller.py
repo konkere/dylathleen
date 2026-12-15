@@ -368,6 +368,10 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             self.logger.info(f'{man.__class__.__name__} took {mtf - mti:.2f} seconds')
             return history
 
+    def get_enabled_types(self) -> Set[Type[SoftwarePackage]]:
+        """Registered types selected in preferences, before any dependency probes."""
+        return {cls for cls, manager in self.map.items() if manager.is_enabled()}
+
     def get_managed_types(self) -> Set[Type[SoftwarePackage]]:
         available_types = set()
 

@@ -4,8 +4,9 @@ from unittest.mock import patch
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QLineEdit, QPushButton
 
-from dylathleen.api.abstract.controller import SearchResult
+from dylathleen.api.abstract.controller import InventoryState, SearchResult
 from dylathleen.gems.debget.controller import DebGetManager
+from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.qt.settings_form import Switch
 from tests.view.package_window import PackageWindowTest
@@ -61,11 +62,23 @@ class BackendPreferencesTest(PackageWindowTest):
     def test_disable_and_reenable_debget_updates_actions_and_keeps_filter(self):
         w = self.window
         app = FlatpakApplication(id='org.app', name='Editor', installed=True, version='1')
-        self.refresh_installed([app])
+        old = DebGetApplication('Editor-old', None, ('1', 'installed'), 'github', '2', {})
+        new = DebGetApplication('Editor-new', None, ('3', 'installed'), 'github', None, {})
+        self.refresh_installed([app, old])
         self.filter_name('Edit')
+        summary = w.inspector.summary
+        initial = dict(installed=[app, old], states={FlatpakApplication: InventoryState.CHECKED,
+                                                    DebGetApplication: InventoryState.CHECKED})
+        summary.record(initial)
+        summary.save_checked(initial)
+        self.assertEqual('1', summary.count('any', 'updates'))
         for enabled in (False, True):
+            packages = [app, new] if enabled else [app]
+            result = SearchResult(packages, [], len(packages))
+            result.inventory_states = {FlatpakApplication: InventoryState.CHECKED,
+                                       DebGetApplication: InventoryState.CHECKED if enabled else InventoryState.UNAVAILABLE}
             with patch.object(self.manager, 'prepare'), patch.object(w, 'verify_warnings'), \
-                    patch.object(self.manager, 'read_installed', return_value=SearchResult([app], [], 1)), \
+                    patch.object(self.manager, 'read_installed', return_value=result), \
                     patch('dylathleen.api.abstract.controller.SettingsView.save', autospec=True,
                           side_effect=lambda view, watcher: view.save_callback(view.component, watcher)
                           if view.controller is self.manager else (True, None)):
@@ -85,6 +98,12 @@ class BackendPreferencesTest(PackageWindowTest):
                 self.assertEqual(enabled, self.deb.is_enabled())
                 self.assertEqual(enabled, any(a.manager is self.deb for a in w.custom_actions))
                 self.assertEqual('Edit', w.input_name.text())
+                self.assertEqual(enabled, 'debget' in summary.enabled)
+                self.assertEqual(enabled, 'debget' in summary.saved)
+                self.assertEqual(str(len(packages)), summary.count('any', 'installed'))
+                self.assertEqual('0', summary.count('any', 'updates'))
+                self.assertEqual(enabled, w.type_navigator.isVisible())
+                self.assertTrue(w.type_navigator.isEnabled())
 
     def test_action_groups_follow_availability_and_confirm_reset(self):
         w = self.window

@@ -4,9 +4,13 @@ from unittest.mock import patch
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
+from PyQt5.QtGui import QIcon
+from PyQt5.QtWidgets import QPushButton
 
 from dylathleen.api.abstract.controller import InventoryState
+from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.view.qt.inspector import BACKENDS
 from dylathleen.view.qt.inventory_snapshot import load_inventory, save_inventory
 from tests.view.package_window import PackageWindowTest
 
@@ -22,6 +26,75 @@ class SnapshotTest(PackageWindowTest):
         self.addCleanup(location.stop)
         self.result = dict(installed=[FlatpakApplication(id='a', name='Editor', version='1', installed=True)],
                            types=None, states={FlatpakApplication: InventoryState.CHECKED})
+
+    def types(self):
+        nav = self.window.type_navigator
+        return [nav.item(i).data(Qt.UserRole) for i in range(1, nav.count())]
+
+    def test_startup_has_coloured_disabled_types_until_first_success(self):
+        w = self.window
+        nav = w.type_navigator
+        with patch.object(w.thread_refresh, 'start'), patch.object(w.manager, 'get_managed_types',
+                                                                  side_effect=AssertionError('dependency probe')):
+            w.begin_refresh_packages()
+            for mode in ('normal', 'compact', 'full'):
+                w._change_view(mode)
+                self.qt.processEvents()
+                self.assertTrue(nav.isVisible())
+                self.assertFalse(nav.isEnabled())
+                self.assertEqual(list(BACKENDS.values()), self.types())
+                for i in range(1, nav.count()):
+                    icon = nav.item(i).icon()
+                    self.assertFalse(icon.isNull())
+                    self.assertEqual(icon.pixmap(16, 16).toImage(), icon.pixmap(16, 16, QIcon.Disabled).toImage())
+                QTest.mouseClick(nav.viewport(), Qt.LeftButton, pos=nav.visualItemRect(nav.item(2)).center())
+                self.assertEqual(0, nav.currentRow())
+            w._finish_refresh_packages(dict(installed=None, types=None))
+            self.assertTrue(nav.isVisible())
+            self.assertFalse(nav.isEnabled())
+            w.begin_refresh_packages()
+            deb = DebGetApplication('demo', None, ('1', 'installed'), 'github', None, {})
+            w._finish_refresh_packages(dict(self.result, installed=[*self.result['installed'], deb]))
+            self.assertTrue(nav.isEnabled())
+            self.assertEqual(['flatpak', 'debget'], self.types())
+            self.select_type('debget')
+            self.assertEqual([deb], [row.model for row in w.pkgs])
+
+    def test_disabled_backend_is_pruned_from_both_startup_views(self):
+        w = self.window
+        panel = self.full_view()
+        deb = DebGetApplication('old', None, ('1', 'installed'), 'github', '2', {})
+        save_inventory(dict(self.result, installed=[*self.result['installed'], deb]))
+        w.manager.map[DebGetApplication].set_enabled(False)
+        with patch('dylathleen.view.qt.window.get_profile') as profile, patch.object(w.thread_refresh, 'start'):
+            profile.return_value.preview = True
+            w.begin_refresh_packages()
+            self.assertNotIn('debget', self.types())
+            self.assertTrue(w.type_navigator.isVisible())
+            self.assertFalse(w.type_navigator.isEnabled())
+            self.assertEqual(1, w._snapshot.model().rowCount())
+            self.assertIsNone(panel.widget().findChild(QPushButton, 'debget_installed'))
+            self.assertEqual([], load_inventory({'debget'}))
+            w._finish_refresh_packages(dict(self.result, states={FlatpakApplication: InventoryState.CHECKED,
+                                                                 DebGetApplication: InventoryState.UNAVAILABLE}))
+            self.assertNotIn('debget', panel.summary.states)
+            self.assertEqual('1', panel.summary.count('any', 'installed'))
+            self.assertEqual('0', panel.summary.count('any', 'updates'))
+            w.manager.map[DebGetApplication].set_enabled(True)
+            w.begin_refresh_packages()
+            w._finish_refresh_packages(self.result)
+            self.assertIsNotNone(panel.widget().findChild(QPushButton, 'debget_installed'))
+            self.assertEqual(InventoryState.UNAVAILABLE, panel.summary.states['debget'])
+            self.assertEqual('—', panel.summary.count('debget', 'updates'))
+
+    def test_single_registered_type_and_no_startup_read(self):
+        w = self.window
+        with patch.dict(w.manager.map, {FlatpakApplication: w.manager.map[FlatpakApplication]}, clear=True):
+            w.inspector.summary.configure(w.manager)
+            w.load_without_packages()
+            self.assertTrue(w.type_navigator.isVisible())
+            self.assertFalse(w.type_navigator.isEnabled())
+            self.assertEqual(['flatpak'], self.types())
 
     def test_only_complete_installed_lists_replace_snapshot(self):
         self.assertEqual([], load_inventory({'flatpak'}))

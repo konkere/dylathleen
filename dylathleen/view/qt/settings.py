@@ -18,6 +18,8 @@ from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import dialog
 from dylathleen.view.qt.dialog import ConfirmationDialog, DialogButton
 from dylathleen.view.qt.font_picker import FontPicker
+from dylathleen.view.qt.inspector import InventorySummary
+from dylathleen.view.qt.inventory_snapshot import load_inventory
 from dylathleen.view.qt.pages import WorkspacePage
 from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
 from dylathleen.view.qt.root import RootDialog
@@ -347,6 +349,12 @@ class SettingsPage(WorkspacePage):
             return
         self.accepted = True
         self.original = self.appearance.copy()
+        if 'backend.common' in self.forms and self.forms['backend.common'].changed():
+            # Drop disabled entries even when the owner restarts instead of reloading.
+            summary = InventorySummary() if self.standalone else self.host.inspector.summary
+            summary.configure(self.manager)
+            if get_profile().preview:
+                load_inventory(summary.enabled, prune=True)
         if self.standalone:
             ConfirmationDialog(self.i18n['success'], self.i18n['settings.changed.success.warning'], self.i18n,
                                deny_button=False).ask()

@@ -33,7 +33,7 @@ from dylathleen.view.qt.upgrade_preview import UpgradeConfirmation, UpgradePrevi
 from dylathleen.view.qt.flow_layout import FlowLayout
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
-from dylathleen.view.qt.inspector import BACKENDS, PackageInspector, NAMES
+from dylathleen.view.qt.inspector import PackageInspector, NAMES
 from dylathleen.view.qt.inventory_snapshot import SnapshotTable, load_inventory, save_inventory
 from dylathleen.view.qt.package_actions import package_cancel_label
 from dylathleen.view.qt.package_list import (ALL_PACKAGE_TYPES, PackageFilters, PackageSelection, apply_installed_changes,
@@ -427,6 +427,7 @@ class ManageWindow(QWidget):
 
         content_layout.addWidget(self.table_container, 1)
         self.inspector = PackageInspector(self.table_apps, i18n)
+        self.inspector.summary.configure(self.manager)
         panes.addWidget(self.inspector)
         self.inspector.shortcut.connect(self._open_inventory)
         self.table_apps.activePackageChanged.connect(self.inspector.render)
@@ -1053,11 +1054,14 @@ class ManageWindow(QWidget):
             self.check_details.setChecked(False)
         self._handle_console(self.check_details.isChecked())
 
+    def _show_pending_types(self):
+        types = {name: {'label': NAMES[name], 'icon': ''} for name in self.inspector.summary.enabled}
+        self.type_navigator.set_types(types, ALL_PACKAGE_TYPES)
+        self.type_navigator.setEnabled(False)
+        self.comp_manager.set_component_visible(TYPE_NAVIGATOR, bool(types))
+
     def _show_snapshot(self):
-        enabled = {BACKENDS[cls] for cls in self.manager.get_managed_types() if cls in BACKENDS}
-        summary = self.inspector.summary
-        summary.saved = {key: counts for key, counts in summary.saved.items() if key in enabled}
-        rows = load_inventory(enabled)
+        rows = load_inventory(self.inspector.summary.enabled, prune=True)
         if rows:
             self._snapshot = SnapshotTable(rows, self.i18n)
             stack = self.table_container.layout()
@@ -1094,8 +1098,12 @@ class ManageWindow(QWidget):
         if self._snapshot is not None:
             self._hide_snapshot()
             self.pager.hide()
-        if get_profile().preview and not pkg_types and not self.installed_loaded and not self.pkgs_available:
-            self._show_snapshot()
+        self.inspector.summary.configure(self.manager)
+        starting = not self.installed_loaded and not self.pkgs_available
+        if not pkg_types and (starting or self._settings_refresh):
+            self._show_pending_types()
+            if starting and get_profile().preview:
+                self._show_snapshot()
         if self._snapshot is not None:
             self.label_displayed.setText(self.i18n['inspector.saved'])
         self.inspector.summary.checking = True
@@ -1113,9 +1121,11 @@ class ManageWindow(QWidget):
             self.inspector.summary.record(res)
         failed = res['installed'] is None or (not res['installed'] and any(
             state in (InventoryState.FAILED, InventoryState.INCOMPLETE) for state in res.get('states', {}).values()))
-        if self._snapshot is not None and failed:
+        unavailable = res.get('states') and all(state == InventoryState.UNAVAILABLE
+                                                 for state in res['states'].values())
+        pending = not self.installed_loaded and (failed or unavailable or not as_installed)
+        if self._snapshot is not None and (failed or unavailable):
             self.label_displayed.setText(self.i18n['inventory.stale'])
-            self.inspector.summary.states.clear()
             self.comp_manager.set_component_visible(BT_UPGRADE, False)
         else:
             self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'],
@@ -1127,6 +1137,9 @@ class ManageWindow(QWidget):
             self.inspector.summary.save_checked(res)
             self.inspector.render(force=True)
         self._hide_filters_no_packages()
+        if pending:
+            self.installed_loaded = False
+            self._show_pending_types()
         self._update_installed_button()
 
         if self._post_transaction_failed is not None:
@@ -1440,6 +1453,7 @@ class ManageWindow(QWidget):
         if not keep_selected or self.type_filter not in available_types:
             self.type_filter = ALL_PACKAGE_TYPES
         self.type_navigator.set_types(available_types, self.type_filter)
+        self.type_navigator.setEnabled(True)
         self.comp_manager.set_component_visible(TYPE_NAVIGATOR, len(available_types) > 1)
 
     def upgrade_selected(self):
@@ -2014,6 +2028,7 @@ class ManageWindow(QWidget):
         self.update_custom_actions()
         self.verify_warnings()
         # A partial refresh retains failed inventories. Never retain rows of disabled managers.
+        self.inspector.summary.configure(self.manager)
         available = self.manager.get_managed_types()
         self.pkgs_installed = [row for row in self.pkgs_installed if type(row.model) in available]
         self._settings_refresh = True
