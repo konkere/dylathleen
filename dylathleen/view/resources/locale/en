@@ -520,4 +520,5 @@ actions.common=Common actions
 actions.individual=Individual backends
 actions.applications=Back to applications
 prefs.search=Find settings
+prefs.font_search=Search fonts
 prefs.not_found=No settings found

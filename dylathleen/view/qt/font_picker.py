@@ -57,6 +57,15 @@ class FontPicker(QComboBox):
             return True
         return super().eventFilter(obj, event)
 
+    def keyPressEvent(self, event):
+        # QComboBox normally selects the first prefix match immediately.
+        if event.text().isprintable() and event.text().strip() and not event.modifiers() & (
+                Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            self.showPopup()
+            self.query.setText(event.text())
+        else:
+            super().keyPressEvent(event)
+
     def showPopup(self):
         self.query.clear()
         self._filter('')

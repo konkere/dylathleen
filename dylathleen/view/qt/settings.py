@@ -267,7 +267,7 @@ class SettingsPage(WorkspacePage):
         prefs = self.appearance
         system = self.i18n['prefs.system']
         theme = combo([(self.i18n['theme.' + k], k, None) for k in WORKSPACE_PALETTES], prefs['theme'])
-        family = FontPicker(system, prefs['font_family'], self.i18n['prefs.search'])
+        family = FontPicker(system, prefs['font_family'], self.i18n['prefs.font_search'])
         size = number(prefs['font_size'] or 0, ' ' + self.i18n['prefs.pt'], high=512, spin_type=FontSize)
         size.setSpecialValueText(system)
         for key, box in (('theme', theme), ('family', family)):
