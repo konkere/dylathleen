@@ -21,12 +21,11 @@ from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
 from dylathleen.commons.html import bold, description_text
-from dylathleen.context import set_theme
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.tray_client import notify_tray
 from dylathleen.view.qt import dialog, qt_utils
-from dylathleen.view.qt.about import AboutDialog
+from dylathleen.view.qt.about import AboutPage
 from dylathleen.view.qt.apps_table import PackagesTable
 from dylathleen.view.qt.components import QtComponentsManager, to_widget, QSearchBar, QCustomToolbar
 from dylathleen.view.qt.dialog import ConfirmationDialog
@@ -54,11 +53,11 @@ from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPac
     ListWarnings, \
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
-    IgnorePackageUpdates, SaveTheme
+    IgnorePackageUpdates
 from dylathleen.view.qt.table_state import load_table_state, restored_position, save_table_state
 from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus
 from dylathleen.view.qt.workspace_icons import glyph_icon
-from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style, workspace_theme_key
+from dylathleen.view.qt.workspace_style import apply_workspace_style
 from dylathleen.view.util import util, resource
 from dylathleen.view.util.translation import I18n
 
@@ -95,7 +94,6 @@ CHECK_DETAILS = 13
 BT_SETTINGS = 14
 BT_CUSTOM_ACTIONS = 15
 BT_ABOUT = 16
-BT_THEMES = 17
 
 # component groups ids
 GROUP_FILTERS = 1
@@ -544,21 +542,14 @@ class ManageWindow(QWidget):
         navigation.addWidget(settings)
         self.comp_manager.register_component(BT_SETTINGS, settings)
 
-        self.themes_button = QPushButton(i18n['manage_window.themes_menu'])
         self.about_button = QPushButton(i18n['manage_window.settings.about'])
-        for component, button, name in ((BT_THEMES, self.themes_button, 'themes'),
-                                        (BT_ABOUT, self.about_button, 'about')):
-            button.setObjectName(name)
-            button.setAccessibleName(button.text())
-            button.setToolTip(button.text())
-            button.setCursor(Qt.PointingHandCursor)
-            navigation.addWidget(button)
-            self.comp_manager.register_component(component, button)
-        themes_menu = QMenu(self.themes_button)
-        self.themes_button.setMenu(themes_menu)
-        themes_menu.setToolTipsVisible(True)
-        themes_menu.aboutToShow.connect(lambda: self._populate_themes_menu(themes_menu))
-        self.about_button.clicked.connect(self._show_about)
+        self.about_button.setObjectName('about')
+        self.about_button.setAccessibleName(self.about_button.text())
+        self.about_button.setToolTip(self.about_button.text())
+        self.about_button.setCursor(Qt.PointingHandCursor)
+        navigation.addWidget(self.about_button)
+        self.comp_manager.register_component(BT_ABOUT, self.about_button)
+        self.about_button.clicked.connect(lambda: self.open_page(AboutPage))
 
         self.operation_progress = OperationProgressPanel(self.i18n, self)
         self.bt_cancel_action = self.operation_progress.cancel
@@ -583,7 +574,6 @@ class ManageWindow(QWidget):
         self._post_transaction_failed = None
         self.recent_uninstall = False
 
-        self.dialog_about = None
         self.first_refresh = True
         self._snapshot = None
 
@@ -592,15 +582,13 @@ class ManageWindow(QWidget):
         self.current_page = None
         self.search_performed = False
 
-        self.thread_save_theme = SaveTheme(theme_key='')
-
         self.thread_load_installed = NotifyInstalledLoaded()
         self.thread_load_installed.signal_loaded.connect(self._finish_loading_installed)
         self._register_groups()
-        self._navigator_buttons = (self.installed_button, backend, settings, self.themes_button, self.about_button)
+        self._navigator_buttons = (self.installed_button, backend, settings, self.about_button)
         self._navigator_headings = (overview, formats_heading)
         focus_order = (
-            self.installed_button, self.type_navigator, backend, settings, self.themes_button, self.about_button,
+            self.installed_button, self.type_navigator, backend, settings, self.about_button,
             self.search_bar.inp_search, self.search_bar.search_button, self.view_button, self.input_name.inp_search,
             self.input_name.search_button, self.check_updates, self.check_installed, self.check_apps,
             self.check_verified, bt_ref, self.bt_upgrade, self.table_apps,
@@ -616,7 +604,6 @@ class ManageWindow(QWidget):
             action.setIcon(glyph_icon('view-' + mode, colors['text'], 20))
         self.view_button.setIconSize(QSize(20, 20))
         self.view_button.setIcon(self.view_actions[self._view_mode].icon())
-        self.themes_button.setIcon(glyph_icon('palette', colors['muted']))
         self.about_button.setIcon(glyph_icon('info', colors['muted']))
 
     def fit_workspace_font(self):
@@ -696,7 +683,7 @@ class ManageWindow(QWidget):
                                          CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, CHECK_INSTALLED,
                                          TYPE_NAVIGATOR, INP_NAME, BT_INSTALLED, BT_REFRESH, BT_UPGRADE)
 
-        self.comp_manager.register_group(GROUP_LOWER_BTS, False, BT_THEMES, BT_CUSTOM_ACTIONS,
+        self.comp_manager.register_group(GROUP_LOWER_BTS, False, BT_CUSTOM_ACTIONS,
                                          BT_SETTINGS, BT_ABOUT)
 
     def update_custom_actions(self):
@@ -965,12 +952,6 @@ class ManageWindow(QWidget):
     def _hide_filters_no_packages(self):
         if not self.pkgs:
             self.comp_manager.set_group_visible(GROUP_FILTERS, False)
-
-    def _show_about(self):
-        if self.dialog_about is None:
-            self.dialog_about = AboutDialog(self.config)
-
-        self.dialog_about.show()
 
     def _handle_updates_filter(self, status: int):
         self.filter_updates = status == 2
@@ -1953,14 +1934,12 @@ class ManageWindow(QWidget):
             return
         if isinstance(self.current_page, page_type) or not self.leave_page(lambda: self.open_page(page_type)):
             return
-        self.thread_save_theme.wait()
         page = page_type(self)
         table = self.table_apps
         self._page_scroll = [(bar, bar.value()) for bar in
                              (table.verticalScrollBar(), table.horizontalScrollBar())]
         self._page_controls = [(control, control.isEnabled()) for control in
-                               (self.type_navigator, self.themes_button, self.about_button,
-                                self.operation_area, self.installed_button)]
+                               (self.type_navigator, self.operation_area, self.installed_button)]
         self.current_page = page
         for control, _ in self._page_controls:
             control.setEnabled(control is self.installed_button)
@@ -2025,24 +2004,6 @@ class ManageWindow(QWidget):
         else:
             self._show_console_errors()
 
-    def _change_theme(self, key):
-        set_theme(key, QApplication.instance(), self.context.logger)
-        apply_workspace_style(self, key)
-        self.config['ui']['theme'] = key
-        # A second start on a running QThread is ignored by Qt.
-        self.thread_save_theme.wait()
-        self.thread_save_theme.theme_key = key
-        self.thread_save_theme.start()
-
-    def _populate_themes_menu(self, menu: QMenu):
-        menu.clear()
-        current = workspace_theme_key(self.config['ui']['theme'])
-        for key in WORKSPACE_PALETTES:
-            action = menu.addAction(self.i18n['theme.' + key])
-            action.setCheckable(True)
-            action.setChecked(key == current)
-            action.triggered.connect(lambda checked, selected=key: self._change_theme(selected))
-
     def _resume_navigation(self):
         callback, self._after_refresh = self._after_refresh, None
         if callback:
@@ -2075,7 +2036,6 @@ class ManageWindow(QWidget):
             self._cancel_package_action()
             event.ignore()
             return
-        self.thread_save_theme.wait()
         # needs to be stopped to avoid a Qt exception/crash
         self.table_apps.stop_file_downloader(wait=True)
         if not any(self._queries):

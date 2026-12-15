@@ -939,24 +939,6 @@ class IgnorePackageUpdates(AsyncAction):
                 self.notify_finished(res)
 
 
-class SaveTheme(QThread):
-
-    def __init__(self, theme_key: Optional[str], parent: Optional[QWidget] = None):
-        super(SaveTheme, self).__init__(parent=parent)
-        self.theme_key = theme_key
-
-    def run(self):
-        if self.theme_key:
-            configman = CoreConfigManager()
-            core_config = configman.get_config()
-            core_config['ui']['theme'] = self.theme_key
-
-            try:
-                configman.save_config(core_config)
-            except Exception:
-                traceback.print_exc()
-
-
 class URLFileDownloader(QThread):
 
     signal_downloaded = pyqtSignal(str, bytes, object)

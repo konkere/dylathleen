@@ -2,8 +2,12 @@ from unittest.mock import patch
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QComboBox, QLabel, QPushButton
 
 from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.view.core.profile import get_profile
+from dylathleen.view.qt.about import AboutPage, PROJECT_URL, LICENSE_URL
+from dylathleen.view.qt.settings import LeaveSettingsDialog
 from dylathleen.view.qt.pages import WorkspacePage
 from tests.view.package_window import PackageWindowTest
 
@@ -24,7 +28,15 @@ class WorkspacePagesTest(PackageWindowTest):
             bar = w.table_apps.verticalScrollBar()
             bar.setValue(bar.maximum() // 2)
             before = w.size(), w.pkgs[12], bar.value()
-            w.open_page(WorkspacePage)
+            w.about_button.click()
+            self.assertIsInstance(w.current_page, AboutPage)
+            self.assertIs(w.current_page.window(), w)
+            self.assertIn(get_profile().version, w.current_page.findChild(QLabel, 'app_version').text())
+            for key, url in (('project_link', PROJECT_URL), ('app_license', LICENSE_URL)):
+                link = w.current_page.findChild(QLabel, key)
+                self.assertTrue(link.openExternalLinks())
+                self.assertIn(url, link.text())
+                self.assertTrue(link.textInteractionFlags() & Qt.LinksAccessibleByKeyboard)
             self.assertFalse(w.inspector.isVisible())
             self.assertFalse(w.table_apps.isVisible())
             self.assertTrue(w.navigator.isVisible())
@@ -34,6 +46,22 @@ class WorkspacePagesTest(PackageWindowTest):
             self.assertTrue(w.table_apps.isVisible())
             self.assertEqual(before, (w.size(), w.pkgs[12], bar.value()))
             self.assertEqual((1, 12, False), (w.page_index, w.table_apps.currentIndex().row(), w.pkgs[12].update_checked))
+
+    def test_about_obeys_settings_guard_and_returns_to_applications(self):
+        w = self.window
+        self.refresh_installed([])
+        w.show_settings()
+        settings = w.current_page
+        themes = settings.forms['appearance'].findChild(QComboBox, 'theme')
+        themes.setCurrentIndex((themes.currentIndex() + 1) % themes.count())
+        with patch.object(LeaveSettingsDialog, 'exec_', side_effect=[0, LeaveSettingsDialog.DISCARD]):
+            w.about_button.click()
+            self.assertIs(w.current_page, settings)
+            w.about_button.click()
+        self.assertIsInstance(w.current_page, AboutPage)
+        w.current_page.findChild(QPushButton).click()
+        self.assertIsNone(w.current_page)
+        self.assertTrue(w.table_apps.isVisible())
 
     def test_guard_applies_to_back_switch_and_close(self):
         w = self.window

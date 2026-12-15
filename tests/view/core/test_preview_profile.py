@@ -12,7 +12,6 @@ from dylathleen.commons import update_schedule
 from dylathleen.view.core import profile
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.qt_utils import restore_preview_geometry, save_preview_geometry
-from dylathleen.view.qt.thread import SaveTheme
 from dylathleen.view.util import util
 
 
@@ -43,8 +42,8 @@ class PreviewProfileTest(TestCase):
         preview = CoreConfigManager()
         config = preview.get_config()
         config['updates']['periodic_interval'] = 10
+        config['ui']['theme'] = 'knight'
         preview.save_config(config)
-        SaveTheme('knight').run()
         self.assertEqual('workspace-dark', CoreConfigManager().get_config()['ui']['theme'])
         self.assertEqual(str(self.preview.config_dir / 'config.yml'), preview.file_path)
         with patch.object(update_schedule, 'system_minutes', return_value=None):

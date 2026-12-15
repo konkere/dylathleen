@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QHelpEvent, QIcon, QPixmap
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
+from PyQt5.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
     QStyleOptionViewItem, QToolButton, QToolTip, QWidget
 
 from dylathleen.api.abstract.controller import InventoryState, SearchResult, TransactionResult
@@ -359,17 +359,19 @@ class PackageListTest(PackageWindowTest):
         index = table.model().index(0, PackageColumn.NAME)
         table.setCurrentIndex(index)
         geometry = window.geometry()
-        themes_menu = window.themes_button.menu()
-
-        with patch.object(CoreConfigManager, 'get_config', return_value=window.config):
-            window._populate_themes_menu(themes_menu)
+        window.show_settings()
+        page = window.current_page
+        themes = page.forms['appearance'].findChild(QComboBox, 'theme')
         for label, color in (('Dark', '#242a32'), ('Dracula', '#21222c'), ('Light', '#f4f6f8')):
-            with self.subTest(theme=label), patch.object(window.thread_save_theme, 'start'):
-                next(action for action in themes_menu.actions() if action.text() == label).trigger()
+            with self.subTest(theme=label):
+                themes.setCurrentIndex(themes.findData('workspace-' + label.lower()))
                 self.assertEqual(color, window.workspace.grab().toImage().pixelColor(1, 1).name())
-                self.wait_for_fitted_columns()
                 self.assertEqual(geometry, window.geometry())
                 self.assertEqual(index, table.currentIndex())
+        page.cancel()
+        self.wait_for_fitted_columns()
+        self.assertEqual(geometry, window.geometry())
+        self.assertEqual(index, table.currentIndex())
 
     def test_view_mode_preserves_filter_page_focus_and_package_actions(self):
         window = self.window
@@ -538,8 +540,10 @@ class PackageListTest(PackageWindowTest):
         window.custom_actions = [action]
         self.refresh_installed([])
         self.assertIsNone(window.navigator.findChild(QPushButton, 'application_menu'))
-        themes, about = window.themes_button, window.about_button
-        self.assertIsNotNone(themes.menu())
+        about = window.about_button
+        self.assertIsNone(window.navigator.findChild(QPushButton, 'themes'))
+        self.assertEqual(['backend_button', 'settings', 'about'],
+                         [b.objectName() for b in window._navigator_buttons[1:]])
         self.assertIsNone(about.menu())
         self.assertEqual('Extended', window.view_actions['full'].text())
         self.full_view()
@@ -550,7 +554,6 @@ class PackageListTest(PackageWindowTest):
         window.view_actions['normal'].trigger()
         backend = window.navigator.findChild(QPushButton, 'backend_button')
         self.assertTrue(backend.isVisible())
-        self.assertTrue(themes.isVisible())
         self.assertTrue(about.isVisible())
 
         with patch.object(window.manager, 'gen_custom_actions', return_value=iter([action])), \
@@ -566,10 +569,10 @@ class PackageListTest(PackageWindowTest):
             page.back()
         self.assertIsNone(window.current_page)
         window._set_lower_buttons_visible(False)
-        self.assertFalse(themes.isVisible() or about.isVisible())
+        self.assertFalse(about.isVisible())
         window.custom_actions = []
         window._set_lower_buttons_visible(True)
-        self.assertTrue(themes.isVisible() and about.isVisible())
+        self.assertTrue(about.isVisible())
         self.assertFalse(backend.isVisible())
 
     def test_package_keys_distinguish_backend_installations_and_variants(self):
