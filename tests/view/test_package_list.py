@@ -507,6 +507,7 @@ class PackageListTest(PackageWindowTest):
         themes, about = window.themes_button, window.about_button
         self.assertIsNotNone(themes.menu())
         self.assertIsNone(about.menu())
+        self.assertEqual('Extended', window.view_actions['full'].text())
         self.full_view()
         for mode, view in window.view_actions.items():
             view.trigger()
@@ -818,8 +819,12 @@ class PackageListTest(PackageWindowTest):
         publisher = table.indexWidget(table.model().index(0, PackageColumn.PUBLISHER))
         badge = publisher.findChild(QLabel, 'icon_publisher_verified')
         name = publisher.findChild(QLabel, 'app_publisher')
-        self.assertLess(badge.geometry().right(), name.x())
-        self.assertLessEqual(name.x() - badge.geometry().right(), 6)
+        for width in (92, 250):
+            publisher.resize(width, publisher.height())
+            publisher.layout().activate()
+            self.assertLess(name.geometry().right(), badge.x())
+            self.assertLessEqual(badge.x() - name.geometry().right(), 6)
+            self.assertLessEqual(name.width(), name.sizeHint().width())
         uninstall = table.findChild(QToolButton, 'bt_uninstall')
         self.assertFalse(uninstall.text())
         self.assertTrue(uninstall.accessibleName() and uninstall.toolTip())

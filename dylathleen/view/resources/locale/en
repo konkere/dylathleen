@@ -456,7 +456,7 @@ operation.stop_observing=Stop observing
 operation.stop_after_current=Stop after current operation
 operation.stop_requested=Stop requested…
 
-manage_window.view.full=Expanded
+manage_window.view.full=Extended
 inspector.total=Total
 inspector.checked=Checked
 inspector.unchecked=Unverified

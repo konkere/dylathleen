@@ -622,7 +622,8 @@ class PackagesTable(QTableView):
         lb_name.setTextFormat(Qt.PlainText)
         if not publisher and not pkg.model.installed:
             lb_name.setProperty('publisher_known', 'false')
-        item.layout().addWidget(lb_name, 1)
+        lb_name.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        item.layout().addWidget(lb_name)
 
         if publisher:
             lb_name.setToolTip(f"{self.i18n['publisher'].capitalize()}: {escape(publisher)}")
@@ -631,7 +632,8 @@ class PackagesTable(QTableView):
                 lb_verified.setObjectName('icon_publisher_verified')
                 lb_verified.setCursor(QCursor(Qt.WhatsThisCursor))
                 lb_verified.setToolTip(self.i18n['publisher.verified'].capitalize())
-                item.layout().insertWidget(0, lb_verified, 0, Qt.AlignVCenter)
+                item.layout().addWidget(lb_verified, 0, Qt.AlignVCenter)
+        item.layout().addStretch()
 
         return item
 
