@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import List, Type, Set, Tuple, Optional
 
 from PyQt5.QtCore import Qt, pyqtSignal, QEvent, QRect, QSize, QTimer
-from PyQt5.QtGui import QIcon, QCursor, QCloseEvent, QShowEvent
+from PyQt5.QtGui import QIcon, QPainter, QCursor, QCloseEvent, QShowEvent
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QAction, QActionGroup, \
     QLabel, QGridLayout, QPushButton, QApplication, QSizePolicy, \
-    QMenu, QHBoxLayout, QSpacerItem, QToolButton, QStackedLayout
+    QMenu, QHBoxLayout, QSpacerItem, QToolButton, QStackedLayout, QStyle, QStyleOptionButton
 
 from dylathleen.api import user
 from dylathleen.api.abstract.cache import MemoryCache
@@ -103,6 +103,40 @@ GROUP_VIEW_INSTALLED = 2
 GROUP_VIEW_SEARCH = 3
 GROUP_UPPER_BAR = 4
 GROUP_LOWER_BTS = 5
+
+
+class ViewButton(QPushButton):
+    # The stylesheet reserves the chevron in the right padding. Qt 5 also
+    # subtracts a menu indicator from the icon + text label when painting it.
+    GAP = 6
+
+    def _label_width(self):
+        metrics = self.fontMetrics()
+        return self.iconSize().width() + self.GAP + max(metrics.horizontalAdvance(self.text()),
+                                                        metrics.boundingRect(self.text()).width())
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.rect = QRect(option.rect.topLeft(), size)
+        contents = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
+        size.setWidth(max(size.width(), option.rect.width() - contents.width() + self._label_width()))
+        return size
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        contents = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
+        option.icon, option.text = QIcon(), ''
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.CE_PushButton, option, painter, self)
+        x = contents.x() + (contents.width() - self._label_width()) // 2
+        icon = QRect(x, contents.y(), self.iconSize().width(), contents.height())
+        self.icon().paint(painter, icon, Qt.AlignCenter, QIcon.Normal if self.isEnabled() else QIcon.Disabled)
+        contents.setLeft(x + self.iconSize().width() + self.GAP)
+        painter.setPen(self.palette().buttonText().color())
+        painter.drawText(contents, Qt.AlignLeft | Qt.AlignVCenter, self.text())
 
 
 class WorkspaceGrid(QGridLayout):
@@ -251,7 +285,7 @@ class ManageWindow(QWidget):
         heading_row.addWidget(self.search_bar, 2, Qt.AlignVCenter)
         self.comp_manager.register_component(SEARCH_BAR, self.search_bar)
 
-        self.view_button = QPushButton(i18n['manage_window.view'])
+        self.view_button = ViewButton(i18n['manage_window.view'])
         self.view_button.setObjectName('view_mode')
         self.view_button.setCursor(Qt.PointingHandCursor)
         view_menu = QMenu(self.view_button)

@@ -182,6 +182,40 @@ class PackageListTest(PackageWindowTest):
         window.table_apps.selectRow(0)
         self.assertEqual('body', panel.widget().findChild(QLabel, 'inspector_version').property('detail'))
 
+    def test_view_caption_and_visible_trash_bounds(self):
+        w = self.window
+        self.refresh_installed([FlatpakApplication(id='editor', name='Editor', installed=True, version='1')])
+        w.resize(980, 530)
+        button = w.table_apps.findChild(QToolButton, 'bt_uninstall')
+        view = w.view_button
+        for theme in WORKSPACE_PALETTES:
+            apply_workspace_style(w, theme)
+            for caption in ('Вид', 'View', 'Wide view WWW'):
+                view.setText(caption)
+                QTest.qWait(20)
+                option = QStyleOptionButton()
+                view.initStyleOption(option)
+                content = view.style().subElementRect(QStyle.SE_PushButtonContents, option, view)
+                self.assertGreaterEqual(content.width(), view.iconSize().width() + 6 +
+                                        view.fontMetrics().horizontalAdvance(caption))
+                self.assertGreaterEqual(view.width() - content.right() - 1, 12 + 7)
+                # The last stroke must be present before the separate chevron area.
+                image = view.grab().toImage()
+                bg = image.pixelColor(content.left(), content.center().y()).lightness()
+                right = max(x for x in range(content.center().x(), content.right() + 1)
+                            for y in range(content.top(), content.bottom() + 1)
+                            if abs(image.pixelColor(x, y).lightness() - bg) > 40)
+                metrics = view.fontMetrics()
+                end = content.center().x() + (view.iconSize().width() + 6 +
+                                              metrics.horizontalAdvance(caption)) // 2
+                self.assertLessEqual(abs(right - (end - metrics.rightBearing(caption[-1]))), 2)
+            image = button.grab().toImage()
+            pixels = [(x, y) for x in range(image.width()) for y in range(image.height())
+                      if image.pixelColor(x, y).red() - image.pixelColor(x, y).green() > 35]
+            self.assertTrue(pixels)
+            for axis, extent in zip(zip(*pixels), (image.width(), image.height())):
+                self.assertLessEqual(abs(max(axis) + min(axis) + 1 - extent), 1)
+
     def test_workspace_wraps_commands_and_keeps_window_geometry_during_refresh(self):
         window = self.window
         self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())

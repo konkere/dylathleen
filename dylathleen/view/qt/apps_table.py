@@ -3,10 +3,10 @@ from html import escape
 from logging import Logger
 from typing import Iterable, List, Optional
 
-from PyQt5.QtCore import QEvent, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QRectF, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer, pyqtSignal
 from PyQt5.QtGui import QFont, QFontMetrics, QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, QToolButton, QWidget, \
-    QHeaderView, QMessageBox, QLabel, QHBoxLayout, QSizePolicy
+    QStyle, QStyleOptionToolButton, QHeaderView, QMessageBox, QLabel, QHBoxLayout, QSizePolicy
 
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.model import PackageStatus
@@ -21,6 +21,22 @@ from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
 from dylathleen.view.qt.workspace_icons import glyph_icon
 from dylathleen.view.util import resource
+
+
+class UninstallButton(QToolButton):
+    def paintEvent(self, event):
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        option.icon = QIcon()
+        painter = QPainter(self)
+        self.style().drawComplexControl(QStyle.CC_ToolButton, option, painter, self)
+        # Keep the half-pixel origin when the button and glyph have different parity.
+        target = QRectF(0, 0, self.iconSize().width(), self.iconSize().height())
+        target.moveCenter(QRectF(self.rect()).center())
+        mode = QIcon.Normal if self.isEnabled() else QIcon.Disabled
+        pixmap = self.icon().pixmap(self.window().windowHandle(), self.iconSize(), mode)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
 
 
 class RuntimePinButton(QToolButton):
@@ -404,7 +420,7 @@ class PackagesTable(QTableView):
                 button.setIcon(icon)
 
     def _gen_row_button(self, text: str, name: str, callback, tip: Optional[str] = None) -> QToolButton:
-        col_bt = QToolButton()
+        col_bt = UninstallButton() if name == 'bt_uninstall' else QToolButton()
         col_bt.setAccessibleName(text)
         if name == 'bt_uninstall':
             text = ''
