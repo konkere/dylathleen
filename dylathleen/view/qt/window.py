@@ -34,7 +34,8 @@ from dylathleen.view.qt.upgrade_preview import UpgradeConfirmation, UpgradePrevi
 from dylathleen.view.qt.flow_layout import FlowLayout
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
-from dylathleen.view.qt.inspector import PackageInspector, NAMES
+from dylathleen.view.qt.inspector import BACKENDS, PackageInspector, NAMES
+from dylathleen.view.qt.inventory_snapshot import SnapshotTable, load_inventory, save_inventory
 from dylathleen.view.qt.package_actions import package_cancel_label
 from dylathleen.view.qt.package_list import (ALL_PACKAGE_TYPES, PackageFilters, PackageSelection, apply_installed_changes,
                                              apply_search_changes, merge_installed_packages, paginate_packages,
@@ -559,6 +560,7 @@ class ManageWindow(QWidget):
 
         self.dialog_about = None
         self.first_refresh = True
+        self._snapshot = None
 
         self.thread_warnings = ListWarnings(man=manager, i18n=i18n)
         self.thread_warnings.signal_warnings.connect(self._show_warnings)
@@ -1037,6 +1039,28 @@ class ManageWindow(QWidget):
             self.check_details.setChecked(False)
         self._handle_console(self.check_details.isChecked())
 
+    def _show_snapshot(self):
+        enabled = {BACKENDS[cls] for cls in self.manager.get_managed_types() if cls in BACKENDS}
+        summary = self.inspector.summary
+        summary.saved = {key: counts for key, counts in summary.saved.items() if key in enabled}
+        rows = load_inventory(enabled)
+        if rows:
+            self._snapshot = SnapshotTable(rows, self.i18n)
+            stack = self.table_container.layout()
+            stack.addWidget(self._snapshot)
+            stack.setCurrentWidget(self._snapshot)
+            self.previous_page.hide()
+            self.next_page.hide()
+            self.pager.show()
+
+    def _hide_snapshot(self):
+        if self._snapshot is not None:
+            stack = self.table_container.layout()
+            stack.setCurrentWidget(self.table_apps)
+            stack.removeWidget(self._snapshot)
+            self._snapshot.deleteLater()
+            self._snapshot = None
+
     def begin_refresh_packages(self, pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
                                after_transaction: bool = False):
         self.table_apps.stop_file_downloader()
@@ -1053,6 +1077,13 @@ class ManageWindow(QWidget):
 
         self.search_performed = False
 
+        if self._snapshot is not None:
+            self._hide_snapshot()
+            self.pager.hide()
+        if get_profile().preview and not pkg_types and not self.installed_loaded and not self.pkgs_available:
+            self._show_snapshot()
+        if self._snapshot is not None:
+            self.label_displayed.setText(self.i18n['inspector.saved'])
         self.inspector.summary.checking = True
         self.inspector.render(force=True)
         self.thread_refresh.pkg_types = pkg_types
@@ -1066,8 +1097,17 @@ class ManageWindow(QWidget):
         self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
         if as_installed:
             self.inspector.summary.record(res)
-        self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'],
-                         keep_filters=self._settings_refresh)
+        failed = res['installed'] is None or (not res['installed'] and any(
+            state in (InventoryState.FAILED, InventoryState.INCOMPLETE) for state in res.get('states', {}).values()))
+        if self._snapshot is not None and failed:
+            self.label_displayed.setText(self.i18n['inventory.stale'])
+            self.inspector.summary.states.clear()
+            self.comp_manager.set_component_visible(BT_UPGRADE, False)
+        else:
+            self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'],
+                             keep_filters=self._settings_refresh)
+            if as_installed and get_profile().preview:
+                save_inventory(res)
         self._settings_refresh = False
         if as_installed:
             self.inspector.summary.save_checked(res)
@@ -1280,7 +1320,7 @@ class ManageWindow(QWidget):
                               type=self.type_filter)
 
     def _open_inventory(self, backend: str, updates: bool):
-        if not self.inspector.isEnabled():
+        if self._snapshot is not None or not self.inspector.isEnabled():
             return
         self.stop_notifying_package_states()
         self.search_bar.clear()
@@ -1292,6 +1332,7 @@ class ManageWindow(QWidget):
     def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool,
                     types: Optional[Set[type]] = None, ignore_updates: bool = False,
                     keep_filters: bool = False, shortcut: Optional[Tuple[str, bool]] = None):
+        self._hide_snapshot()
         if not self._settings_refresh:
             self.input_name.set_text('')
         if new_pkgs is None:

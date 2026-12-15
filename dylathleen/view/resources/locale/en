@@ -477,6 +477,7 @@ inspector.outdated=Update available
 inspector.unverified=Version status unconfirmed
 inspector.apps=Installed applications
 inspector.saved=Saved data
+inventory.stale=Saved data · check failed
 inspector.checking=Checking…
 inspector.check_scope=Last complete check across available sources. Includes valid cached results.
 launch.image_missing=Could not find the installed AppImage for {}.

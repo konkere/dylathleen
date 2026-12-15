@@ -111,17 +111,17 @@ QWidget#workspace QPushButton#bt_upgrade:hover { border-color: $primary_text; }
 QWidget#workspace QPushButton#bt_upgrade:focus { border-color: $primary_text; }
 QWidget#workspace QPushButton#bt_upgrade:disabled { background: $soft; color: $disabled; border-color: $line; }
 
-PackagesTable#table_packages {
+SnapshotTable, PackagesTable#table_packages {
     background: $surface; alternate-background-color: $stripe; color: $text;
     selection-background-color: $selected; selection-color: $text;
     border: 1px solid $line; border-radius: ${radius}px;
 }
-PackagesTable#table_packages::item { border-bottom: 1px solid $line; padding-left: 4px; padding-right: 4px; }
+SnapshotTable::item, PackagesTable#table_packages::item { border-bottom: 1px solid $line; padding-left: 4px; padding-right: 4px; }
 PackagesTable#table_packages::item:selected:active:focus { border: 1px solid $accent; }
-PackagesTable QHeaderView {
+SnapshotTable QHeaderView, PackagesTable QHeaderView {
     background: $soft; color: $muted; border: 0; font-size: ${small}px; font-weight: 700;
 }
-PackagesTable QHeaderView::section {
+SnapshotTable QHeaderView::section, PackagesTable QHeaderView::section {
     background: $soft; color: $muted; border: 0; border-bottom: 1px solid $line;
     min-height: ${control}px; padding: 0 4px; font-size: ${small}px; font-weight: 700;
 }

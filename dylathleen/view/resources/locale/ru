@@ -477,6 +477,7 @@ inspector.outdated=Доступно обновление
 inspector.unverified=Актуальность версии не подтверждена
 inspector.apps=Установленные приложения
 inspector.saved=Сохранённые данные
+inventory.stale=Устаревший список
 inspector.checking=Выполняется проверка…
 inspector.check_scope=Последняя полная проверка по всем доступным источникам. Учитываются действительные данные кеша.
 launch.image_missing=Установленный файл AppImage для {} не найден.
