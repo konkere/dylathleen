@@ -15,7 +15,9 @@ fi
 install -Dm644 packaging/control "$stage/DEBIAN/control"
 lib="$stage/usr/lib/dylathleen"
 mkdir -p "$lib" "$stage/usr/bin" "$output_dir"
-tar --exclude='__pycache__' --exclude='*.pyc' -cf "$stage/code.tar" dylathleen
+find dylathleen -name __pycache__ -prune -o -type f ! -name '*.pyc' -print0 > "$stage/files"
+tar -cf "$stage/code.tar" --null -T "$stage/files"
+rm "$stage/files"
 tar -xf "$stage/code.tar" -C "$lib"
 rm "$stage/code.tar"
 for command in dylathleen dylathleen-tray dylathleen-cli dylathleend; do
