@@ -1,14 +1,17 @@
 from collections import Counter
 
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QShortcut, QVBoxLayout, QWidget
+from PyQt5.QtGui import QIcon, QPalette
+from PyQt5.QtWidgets import (QApplication, QCheckBox, QFrame, QGroupBox, QHBoxLayout, QLabel,
+                             QPushButton, QShortcut, QVBoxLayout, QWidget)
 
 from dylathleen.commons.html import description_text
 from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.view.qt.dialog import add_dialog_buttons
 from dylathleen.view.qt.inspector import NAMES, WrappedLabel
+from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS
 from dylathleen.view.qt.qt_utils import dialog_body
+from dylathleen.view.qt.workspace_icons import glyph_pixmap
 
 
 def _backend(pkg):
@@ -21,59 +24,144 @@ def _target(req, tr):
     recipe = getattr(pkg, 'deb_name', None)
     if recipe and recipe != name:
         name = f'{name} ({recipe})'
-    fields = [name, _backend(pkg)]
     scope = getattr(pkg, 'installation', None) or getattr(pkg, 'scope', None)
     if not scope:
         scope = {'AppImage': 'user', 'snap': 'system', 'debget': 'system'}.get(pkg.get_type())
-    if scope:
-        fields.append(tr['launcher.' + scope] if scope in ('user', 'system') else scope)
+    scope = tr['launcher.' + scope] if scope in ('user', 'system') else scope
     versions = pkg.update_version_label(tr)
-    if versions or pkg.version or pkg.latest_version:
-        fields.append(versions or f'{pkg.version or "—"} → {pkg.latest_version or "—"}')
+    if not versions and (pkg.version or pkg.latest_version):
+        versions = f'{pkg.version or "—"} → {pkg.latest_version or "—"}'
+    size = ''
     if req.required_size is not None:
         size = get_human_size_str(req.required_size, round_up=req.download_is_upper_bound)
-        fields.append(f'≤ {size}' if req.download_is_upper_bound else size)
-    return fields
+        if req.download_is_upper_bound:
+            size = f'≤ {size}'
+    return name, scope, versions, size
+
+
+def _target_fields(layout, req, tr):
+    pkg = req.pkg
+    name, scope, versions, size = _target(req, tr)
+    details = QVBoxLayout()
+    details.setSpacing(2)
+    layout.addLayout(details, 1)
+    details.addWidget(WrappedLabel(name, 'name'))
+
+    backend = QHBoxLayout()
+    backend.setSpacing(5)
+    glyph = BACKEND_GLYPHS.get(pkg.get_type())
+    if glyph:
+        icon = QLabel()
+        color = QApplication.palette().color(QPalette.WindowText).name()
+        icon.setPixmap(glyph_pixmap(glyph, color, 16))
+        backend.addWidget(icon, 0, Qt.AlignTop)
+    backend.addWidget(WrappedLabel(' · '.join(filter(None, (_backend(pkg), scope))), 'muted'), 1)
+    details.addLayout(backend)
+    identifier = getattr(pkg, 'ref', None) or pkg.id
+    if identifier and identifier != name:
+        details.addWidget(WrappedLabel(identifier, 'muted'))
+
+    if versions or size:
+        measures = QVBoxLayout()
+        measures.setSpacing(2)
+        layout.addLayout(measures, 1)
+        if versions:
+            current, arrow, target = versions.partition(' → ')
+            line = QHBoxLayout()
+            line.setSpacing(5)
+            line.addWidget(WrappedLabel(current, 'muted'), 1)
+            if arrow:
+                line.addWidget(QLabel(arrow.strip()), 0, Qt.AlignTop)
+                role = 'target' if pkg.latest_version or getattr(pkg, 'target_revision', None) else 'muted'
+                line.addWidget(WrappedLabel(target, role), 1)
+            measures.addLayout(line)
+        if size:
+            measures.addWidget(WrappedLabel(f"{tr['action.update.download_size']}: {size}", 'download'))
+        measures.addStretch()
 
 
 class UpgradePreviewQt(QWidget):
-    def __init__(self, requirements, tr):
+    def __init__(self, preview, tr):
         super().__init__()
+        self.setObjectName('upgrade_preview')
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        if len(requirements) == 1:
-            req, = requirements
-            pkg = req.pkg
-            icon = QIcon(pkg.get_disk_icon_path() or '')
-            if icon.pixmap(48, 48).isNull():
-                icon = QIcon(pkg.get_type_icon_path() or '')
-            if not icon.isNull():
-                image = QLabel()
-                image.setPixmap(icon.pixmap(48, 48))
-                layout.addWidget(image)
-            layout.addWidget(WrappedLabel(' · '.join(_target(req, tr))))
-            if pkg.description:
-                layout.addWidget(WrappedLabel(description_text(pkg.description)))
-        elif requirements:
+        requirements = preview.requirements
+        if len(requirements) > 1:
             counts = Counter(_backend(req.pkg) for req in requirements)
             summary = ' · '.join(f'{name}: {count}' for name, count in counts.items())
             layout.addWidget(WrappedLabel(f"{tr['action.update.label_to_upgrade'].capitalize()} "
-                                          f"({len(requirements)}) · {summary}"))
+                                          f"({len(requirements)}) · {summary}", 'name'))
+        if preview.download is not None:
+            layout.addWidget(WrappedLabel(f"{tr['action.update.download_size']}: {preview.download}", 'download'))
+        if preview.storage is not None:
+            layout.addWidget(WrappedLabel(f"{tr['action.update.total_storage_size']}: {preview.storage}", 'muted'))
+
+        self.consequences = QVBoxLayout()
+        self.consequences.setSpacing(4)
+        layout.addLayout(self.consequences)
+        if len(requirements) == 1:
+            req, = requirements
+            pkg = req.pkg
+            card = self._row(layout, False)
+            header = QHBoxLayout()
+            card.addLayout(header)
+            icon = QIcon(pkg.get_disk_icon_path() or '')
+            if icon.pixmap(40, 40).isNull():
+                icon = QIcon(pkg.get_type_icon_path() or '')
+            if not icon.isNull():
+                image = QLabel()
+                image.setPixmap(icon.pixmap(40, 40))
+                header.addWidget(image, 0, Qt.AlignTop)
+            _target_fields(header, req, tr)
+            if pkg.description:
+                card.addWidget(WrappedLabel(description_text(pkg.description)))
+        elif requirements:
             toggle = QCheckBox(tr['manage_window.checkbox.show_details'])
+            toggle.setObjectName('upgrade_details_toggle')
             layout.addWidget(toggle)
             self.details = QWidget()
-            rows = QGridLayout(self.details)
+            rows = QVBoxLayout(self.details)
             rows.setContentsMargins(0, 0, 0, 0)
-            rows.setColumnStretch(0, 2)
-            rows.setColumnStretch(1, 1)
-            rows.setColumnStretch(2, 2)
-            for row, req in enumerate(requirements):
-                name, backend, *info = _target(req, tr)
-                for column, value in enumerate((name, backend, ' · '.join(info))):
-                    rows.addWidget(WrappedLabel(value), row, column, Qt.AlignTop)
+            rows.setSpacing(0)
+            for index, req in enumerate(requirements):
+                row = QHBoxLayout()
+                self._row(rows, bool(index % 2)).addLayout(row)
+                _target_fields(row, req, tr)
             self.details.hide()
             layout.addWidget(self.details)
             toggle.toggled.connect(self.details.setVisible)
+
+    @staticmethod
+    def _row(parent, alternate):
+        row = QFrame()
+        row.setObjectName('upgrade_target')
+        row.setProperty('alternate', alternate)
+        layout = QVBoxLayout(row)
+        layout.setContentsMargins(8, 3, 8, 3)
+        layout.setSpacing(3)
+        parent.addWidget(row)
+        return layout
+
+    def add_consequence(self, widget):
+        role = widget.objectName()
+        if isinstance(widget, QGroupBox):
+            severity = {'upgrade_warning_group': 'warning', 'upgrade_danger_group': 'danger'}.get(role, 'section')
+            self.consequences.addWidget(WrappedLabel(widget.title(), severity))
+            widget.setTitle('')
+            widget.setObjectName('upgrade_group')
+        if role not in ('upgrade_warning', 'upgrade_danger'):
+            self.consequences.addWidget(widget)
+            return
+        frame = QFrame()
+        frame.setObjectName('upgrade_notice')
+        row = QHBoxLayout(frame)
+        row.setContentsMargins(8, 4, 8, 4)
+        glyph = QLabel('⚠')
+        glyph.setObjectName(role)
+        row.addWidget(glyph, 0, Qt.AlignTop)
+        row.addWidget(widget, 1)
+        self.consequences.addWidget(frame)
 
 
 class UpgradeConfirmation(QWidget):
@@ -84,21 +172,21 @@ class UpgradeConfirmation(QWidget):
         super().__init__()
         self.setCursor(Qt.ArrowCursor)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(10, 4, 10, 6)
         content = QWidget()
+        content.setObjectName('upgrade_confirmation')
         form = QVBoxLayout(content)
-        form.addWidget(WrappedLabel(request['title']))
+        form.setContentsMargins(6, 6, 6, 6)
+        form.addWidget(WrappedLabel(request['title'], 'title'))
         if body:
             message = QLabel(body)
             message.setWordWrap(True)
             form.addWidget(message)
-        # Keep consequences above the expandable list, even for long queues.
-        previews = [w for w in widgets if isinstance(w, UpgradePreviewQt)]
+        preview = next(widget for widget in widgets if isinstance(widget, UpgradePreviewQt))
+        form.addWidget(preview)
         for widget in widgets:
-            if widget not in previews:
-                form.addWidget(widget)
-        for preview in previews:
-            form.addWidget(preview)
+            if widget is not preview:
+                preview.add_consequence(widget)
         form.addStretch()
         dialog_body(self, content)
 

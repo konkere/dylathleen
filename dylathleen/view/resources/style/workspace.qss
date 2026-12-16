@@ -155,13 +155,23 @@ QWidget#pager QLabel { background: transparent; color: $muted; font-size: ${smal
 QWidget#workspace QWidget#pager QToolButton { min-width: 24px; min-height: 22px; padding: 0; }
 QWidget#log_divider { background: $line; border-radius: 3px; }
 QWidget#log_divider:hover { background: $accent; }
-QWidget#operation_area { background: $background; border-top: 1px solid $line; }
+QWidget#operation_area { background: $surface; border-top: 1px solid $line; }
 QWidget#operation_area QLabel { background: transparent; color: $muted; font-size: ${small}px; }
 QWidget#operation_area QLabel#label_status { font-weight: 400; letter-spacing: 0px; }
-QWidget#operation_area QLabel#label_status[ready="true"] { color: $green; }
-QWidget#operation_area QPlainTextEdit { background: $surface; color: $text; border: 1px solid $line; border-radius: ${radius}px; }
+QWidget#operation_area QLabel#label_status[tone="success"] { color: $green; }
+QWidget#operation_area QLabel#label_status[tone="warning"] { color: $warning; font-weight: 600; }
+QWidget#operation_area QLabel#label_status[tone="error"] { color: $red; font-weight: 600; }
+QWidget#operation_area QLabel#label_status[tone="active"], QWidget#operation_area QLabel#operation_phase {
+    color: $text; font-weight: 600;
+}
+QWidget#operation_area QLabel#operation_speed { color: $info; }
+QWidget#operation_area QPlainTextEdit {
+    background: $soft; color: $text; border: 1px solid $line; border-radius: ${radius}px;
+}
+QWidget#operation_area QPlainTextEdit:focus { border-color: $accent; }
 QWidget#operation_area QProgressBar { background: $soft; border: 0; border-radius: 3px; }
 QWidget#operation_area QProgressBar::chunk { background: $primary; border-radius: 3px; }
+QWidget#operation_area QProgressBar#progress_operation_current::chunk { background: $info; }
 QWidget#operation_area OperationProgressPanel { background: transparent; }
 
 QScrollArea#inspector { background: $surface; border: 0; border-left: 1px solid $line; }

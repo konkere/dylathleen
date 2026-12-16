@@ -22,6 +22,7 @@ def show_message(title: str, body: str, type_: MessageType, icon: Optional[QIcon
     popup.setWindowTitle(title)
     popup.setText(body)
     popup.setIcon(MSG_TYPE_MAP[type_])
+    popup.setProperty('messageTone', type_.name.lower())
 
     if icon:
         popup.setWindowIcon(icon)
@@ -74,6 +75,7 @@ class ConfirmationDialog(QDialog):
 
         self.setLayout(QVBoxLayout())
         self.setWindowTitle(title)
+        self.setProperty('labelTone', confirmation_icon_type.name.lower())
         self.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
         self.setMinimumWidth(min_width if min_width and min_width > 0 else 250)
 

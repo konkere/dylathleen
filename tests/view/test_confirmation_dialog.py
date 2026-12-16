@@ -122,14 +122,16 @@ class ConfirmationDialogTest(TestCase):
                 self.qt.processEvents()
                 self.qt.processEvents()
                 self.assertTrue(preview.details.isVisible())
-                grid = preview.details.layout()
-                self.assertEqual(grid.rowCount(), len(rows))
-                for row, pkg in enumerate(rows):
-                    self.assertEqual(grid.itemAtPosition(row, 0).widget().text(), pkg.name)
-                    self.assertEqual(grid.itemAtPosition(row, 1).widget().text(), 'Flatpak')
-                    for column in range(3):
-                        cell = grid.itemAtPosition(row, column).widget()
-                        self.assertGreaterEqual(cell.height(), cell.heightForWidth(cell.width()))
+                rendered_rows = preview.details.findChildren(QWidget, 'upgrade_target')
+                self.assertEqual(len(rendered_rows), len(rows))
+                for index, (row, pkg) in enumerate(zip(rendered_rows, rows)):
+                    self.assertEqual(row.property('alternate'), bool(index % 2))
+                    cells = row.findChildren(QLabel)
+                    self.assertIn(pkg.name, [cell.text() for cell in cells])
+                    self.assertTrue(any(cell.text().startswith('Flatpak') for cell in cells))
+                    for cell in cells:
+                        if cell.hasHeightForWidth():
+                            self.assertGreaterEqual(cell.height(), cell.heightForWidth(cell.width()))
                 self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
                 self.assertEqual(scroll.verticalScrollBar().maximum() > 0, needs_scroll)
                 self.assertTrue(note.wordWrap())
@@ -141,6 +143,19 @@ class ConfirmationDialogTest(TestCase):
                 self.assertLessEqual(extent, scroll.viewport().height())
                 self.assertLessEqual(dialog.height(), work_area.height())
                 dialog.close()
+
+    def test_preview_uses_semantic_roles_for_versions_and_estimates(self):
+        tr = I18n(*get_locale_keys('en'), *get_locale_keys('en'))
+        pkg = FlatpakApplication(id='org.app', name='Application', installation='user', version='1',
+                                 latest_version='2', installed=True, update=True)
+        req = UpgradeRequirement(pkg, required_size=1024, download_is_upper_bound=True)
+        preview = to_widget(UpgradePreview([req], download='≤ 1 kB', storage='unknown'), tr)
+        roles = {label.text(): label.property('detail') for label in preview.findChildren(QLabel)}
+        self.assertEqual('muted', roles['org.app'])
+        self.assertEqual('muted', roles['1'])
+        self.assertEqual('target', roles['2'])
+        self.assertEqual('download', roles['Download: ≤ 1 kB'])
+        self.assertEqual('muted', roles['Total disk space change: unknown'])
 
     def test_declined_rollback_is_distinct_from_a_failed_retry(self):
         manager = Mock()

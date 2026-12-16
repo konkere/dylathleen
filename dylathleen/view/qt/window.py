@@ -471,6 +471,7 @@ class ManageWindow(QWidget):
 
         self.operation_area = QWidget(self)
         self.operation_area.setObjectName('operation_area')
+        self.operation_area.setAttribute(Qt.WA_StyledBackground)
         operation_layout = QVBoxLayout(self.operation_area)
         operation_layout.setContentsMargins(15, 4, 15, 4)
         operation_layout.setSpacing(3)
@@ -732,9 +733,14 @@ class ManageWindow(QWidget):
 
     def _change_status(self, status: str = None):
         result = self._operation_result if not status else None
-        ready = not status and (not result or result[1])
-        if self.label_status.property('ready') != ready:
-            self.label_status.setProperty('ready', ready)
+        if status:
+            tone = 'active'
+        elif not result or result[1] == 'success':
+            tone = 'success'
+        else:
+            tone = {'failed': 'error', 'cancelled': 'neutral'}.get(result[1], 'warning')
+        if self.label_status.property('tone') != tone:
+            self.label_status.setProperty('tone', tone)
             self.label_status.style().unpolish(self.label_status)
             self.label_status.style().polish(self.label_status)
         if status:
@@ -743,6 +749,7 @@ class ManageWindow(QWidget):
         else:
             self.label_status.setText(result[0] if result else '● ' + self.i18n['manage_window.status.ready'])
             self.label_status.unsetCursor()
+        self.label_status.setToolTip(f'<qt>{escape(result[0])}</qt>' if result else '')
 
     def _set_table_enabled(self, enabled: bool):
         self.inspector.setEnabled(enabled)
@@ -813,9 +820,11 @@ class ManageWindow(QWidget):
     def _ask_confirmation(self, msg: dict):
         extra_widgets = [to_widget(comp=c, i18n=self.i18n) for c in msg['components']] if msg.get('components') else None
         body = msg['body']
+        tone = MessageType.INFO
         if self._operation_notice:
             # Keep validation feedback visible when a worker reopens its form.
-            notice = escape(self._operation_notice).replace('\n', '<br>')
+            notice, tone = self._operation_notice
+            notice = escape(notice).replace('\n', '<br>')
             body = f'<p>{notice}</p>' + (body or '')
             self._operation_notice = None
         if any(isinstance(widget, UpgradePreviewQt) for widget in extra_widgets or ()):
@@ -843,6 +852,7 @@ class ManageWindow(QWidget):
                                   deny_button=msg['deny_button'],
                                   window_cancel=msg['window_cancel'],
                                   confirmation_button=msg.get('confirmation_button', True),
+                                  confirmation_icon_type=tone,
                                   min_width=msg.get('min_width'),
                                   min_height=msg.get('min_height'),
                                   max_width=msg.get('max_width'),
@@ -872,7 +882,7 @@ class ManageWindow(QWidget):
 
     def _operation_message(self, msg):
         text = description_text(msg['body'] or '') or msg['title']
-        self._operation_notice = text if msg['type'] != MessageType.INFO else None
+        self._operation_notice = (text, msg['type']) if msg['type'] != MessageType.INFO else None
         self._log_diagnostic(text)
 
     def _log_diagnostic(self, text):
@@ -1550,7 +1560,7 @@ class ManageWindow(QWidget):
             text += f' · {queue.succeeded}/{queue.total}'
         elif self._action_label:
             text += ' · ' + self._action_label
-        self._operation_result = text, outcome == 'success'
+        self._operation_result = text, outcome
         self._update_action_output(text)
         self.comp_manager.set_component_visible(CHECK_DETAILS, True)
         if queue is not None:

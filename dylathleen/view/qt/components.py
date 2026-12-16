@@ -1100,7 +1100,7 @@ def to_widget(comp: ViewComponent, i18n: I18n, parent: QWidget = None) -> QWidge
 
     if isinstance(comp, UpgradePreview):
         from dylathleen.view.qt.upgrade_preview import UpgradePreviewQt
-        return UpgradePreviewQt(comp.requirements, i18n)
+        return UpgradePreviewQt(comp, i18n)
     if isinstance(comp, RecipeEditorComponent):
         from dylathleen.gems.debget.editor import RecipeEditor
         return RecipeEditor(comp)
@@ -1122,6 +1122,8 @@ def to_widget(comp: ViewComponent, i18n: I18n, parent: QWidget = None) -> QWidge
         return TwoStateButtonQt(comp)
     elif isinstance(comp, TextComponent):
         label = QLabel(comp.value)
+        if comp.id:
+            label.setObjectName(comp.id)
 
         if comp.min_width is not None and comp.min_width > 0:
             label.setMinimumWidth(comp.min_width)

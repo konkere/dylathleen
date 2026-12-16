@@ -252,7 +252,7 @@ class UpgradeSelected(AsyncAction):
 
         return FormComponent(label='{} ({}: {})'.format(self.i18n['action.update.cannot_update_label'],
                                                         self.i18n['amount'].capitalize(), len(opts)),
-                             components=comps)
+                             components=comps, id_='upgrade_warning_group', spaces=False)
 
     def _download_form(self, reqs: List[UpgradeRequirement], title: str, tooltip: bool = False) -> FormComponent:
         opts = [self._req_as_option(req, tooltip=tooltip, custom_tooltip=req.reason, positive_size_symbol=True)
@@ -261,7 +261,7 @@ class UpgradeSelected(AsyncAction):
         label = (f"{self.i18n[title].capitalize()} ({self.i18n['amount'].capitalize()}: {len(opts)} | "
                  f"{self.i18n['action.update.storage_size']}: {self._storage_label(reqs)} | "
                  f"{self.i18n['action.update.download_size']}: {self._download_label(reqs)})")
-        return FormComponent(label=label, components=comps)
+        return FormComponent(label=label, components=comps, spaces=False)
 
     def _gen_to_remove_form(self, reqs: List[UpgradeRequirement]) -> FormComponent:
         opts = [self._req_as_option(r, False, r.reason, required_size=False) for r in reqs]
@@ -272,7 +272,7 @@ class UpgradeSelected(AsyncAction):
                                            len(opts),
                                            self.i18n['action.update.storage_size'],
                                            self._storage_label(reqs, removing=True))
-        return FormComponent(label=lb, components=comps)
+        return FormComponent(label=lb, components=comps, id_='upgrade_danger_group', spaces=False)
 
     def _request_password(self) -> Tuple[bool, Optional[str]]:
         if not user.is_root():
@@ -414,22 +414,20 @@ class UpgradeSelected(AsyncAction):
         targets = tuple(req.pkg for req in requirements.to_upgrade or ())
         blocked = tuple(req.pkg for req in requirements.cannot_upgrade or ())
         can_upgrade = bool(targets)
-        comps.append(UpgradePreview(requirements.to_upgrade or ()))
-
         if requirements.related_downloads:
             comps.append(self._download_form(requirements.related_downloads, 'action.update.related_downloads'))
 
         downloads = (requirements.to_install or []) + (requirements.to_upgrade or []) + requirements.related_downloads
-        disc_size_text = f"{self.i18n['action.update.total_storage_size']}: {self._storage_label(downloads)}"
-        download_size_text = f"{self.i18n['action.update.download_size']}: {self._download_label(downloads)}"
-
-        comps.insert(0, TextComponent(f'{disc_size_text} ({download_size_text})', size=14, word_wrap=True))
-        for req in downloads + (requirements.cannot_upgrade or []) + (requirements.to_remove or []):
-            if req.reason:
-                comps.append(TextComponent(escape(f'{req.pkg.name}: {req.reason}'), word_wrap=True))
+        comps.insert(0, UpgradePreview(requirements.to_upgrade or (), download=self._download_label(downloads),
+                                       storage=self._storage_label(downloads)))
+        for reqs, role in ((downloads + (requirements.cannot_upgrade or []), 'upgrade_warning'),
+                           (requirements.to_remove or [], 'upgrade_danger')):
+            for req in reqs:
+                if req.reason:
+                    comps.append(TextComponent(escape(f'{req.pkg.name}: {req.reason}'), id_=role, word_wrap=True))
 
         if self.manager.system_upgrade_targets(requirements).get('deb-get'):
-            comps.append(TextComponent(self.i18n['action.update.debget_scope'], word_wrap=True))
+            comps.append(TextComponent(self.i18n['action.update.debget_scope'], id_='upgrade_warning', word_wrap=True))
 
         app_config = CoreConfigManager().get_config()
         trim_setting = app_config['disk']['trim']['after_upgrade']

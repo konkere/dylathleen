@@ -232,6 +232,7 @@ class OperationAreaTest(PackageWindowTest):
             self.assertTrue(w.textarea_details.isVisible())
             w._finish_refresh_packages(dict(installed=[], types=None))
             self.assertIn('Completed', w.label_status.text())
+            self.assertEqual('success', w.label_status.property('tone'))
             self.assertTrue(w.operation_progress.isHidden())
             self.assertTrue(w.check_details.isChecked())
             self.assertIn('first run', w.textarea_details.toPlainText())
@@ -240,6 +241,7 @@ class OperationAreaTest(PackageWindowTest):
             self.assertTrue(w.textarea_details.isVisible())
             w._finish_upgrade_selected(dict(types=set(), success=False, queue=QueueProgress(3, succeeded=1, failed=2)))
             self.assertIn('Partially completed', w.label_status.text())
+            self.assertEqual('warning', w.label_status.property('tone'))
             self.assertIn('Failed 2', w.textarea_details.toPlainText())
             self.assertTrue(w.check_details.isVisible())
 
@@ -254,6 +256,7 @@ class OperationAreaTest(PackageWindowTest):
             self.assertFalse(worker.request_confirmation('Edit', 'Original help'))
             self.assertIn('Invalid &lt;value&gt;', ask.call_args.kwargs['body'])
             self.assertIn('Original help', ask.call_args.kwargs['body'])
+            self.assertIs(MessageType.ERROR, ask.call_args.kwargs['confirmation_icon_type'])
             worker.request_confirmation('Edit', 'Original help')
             self.assertEqual('Original help', ask.call_args.kwargs['body'])
         self.assertEqual(1, w.textarea_details.toPlainText().count('Invalid <value>'))
@@ -282,6 +285,7 @@ class OperationAreaTest(PackageWindowTest):
                 self.assertIn('App', w.textarea_details.toPlainText())
                 outcome = 'success' if success else 'failed'
                 self.assertIn(w.i18n['operation.result.' + outcome], w.label_status.text())
+                self.assertEqual('success' if success else 'error', w.label_status.property('tone'))
         popup.assert_not_called()
 
     def test_stop_control_tracks_phases_until_the_request_is_sent(self):

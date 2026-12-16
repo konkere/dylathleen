@@ -62,12 +62,12 @@ class UpgradeConfirmationTest(PackageWindowTest):
                 upgrade.assert_not_called()
                 preview = page.findChild(UpgradePreviewQt)
                 if single:
-                    self.assertIsNone(preview.findChild(QCheckBox))
+                    self.assertIsNone(preview.findChild(QCheckBox, 'upgrade_details_toggle'))
                     page.findChild(QPushButton, 'ok').click()
                 else:
-                    preview.findChild(QCheckBox).click()
+                    preview.findChild(QCheckBox, 'upgrade_details_toggle').click()
                     QTest.qWait(20)
-                    self.assertEqual(len(targets), preview.details.layout().rowCount())
+                    self.assertEqual(len(targets), preview.details.layout().count())
                     if decision == 'close':
                         w.close()
                     else:

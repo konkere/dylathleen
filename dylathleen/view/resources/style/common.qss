@@ -59,6 +59,11 @@ QLabel[help_icon="true"], QLabel[warning_icon="true"], QLabel[tip_icon="true"], 
 }
 QLabel#confirm_dialog_icon { min-height: 32px; max-height: 32px; min-width: 32px; max-width: 32px; }
 QLabel[warning_icon="true"], QLabel#confirm_dialog_icon[type="warning"] { qproperty-pixmap: url("$icons/warning.svg"); }
+QLabel#confirm_dialog_icon[type="error"] { qproperty-pixmap: url("$icons/warning.svg"); }
+ConfirmationDialog QLabel#confirm_msg { color: $text; }
+ConfirmationDialog QWidget#confirm_container_bottom, RootDialog QToolBar#password_actions { border-top: 1px solid $line; }
+ConfirmationDialog[labelTone="warning"] QLabel#confirm_msg, QMessageBox[messageTone="warning"] QLabel#qt_msgbox_label { color: $warning; }
+ConfirmationDialog[labelTone="error"] QLabel#confirm_msg, QMessageBox[messageTone="error"] QLabel#qt_msgbox_label { color: $red; }
 FormQt IconButton#clean_field { qproperty-icon: url("$icons/clean.svg"); }
 /* Qt's file chooser normally stacks Open above Cancel. Use the horizontal GNOME button order. */
 QFileDialog QDialogButtonBox { qproperty-orientation: Horizontal; button-layout: 3; }
@@ -108,3 +113,18 @@ QFrame#font_popup QListView { background: $surface; border: 0; }
 QFrame#font_popup QListView::item { padding: 3px 6px; }
 QFrame#font_popup QListView::item:hover { background: $hover; }
 QFrame#font_popup QListView::item:selected { background: $selected; color: $text; }
+
+QWidget#upgrade_confirmation { background: $background; }
+QWidget#upgrade_confirmation QLabel[detail="title"] { color: $accent; font-size: ${title}px; font-weight: 700; }
+QWidget#upgrade_preview QLabel[detail="name"] { font-weight: 600; }
+QWidget#upgrade_preview QLabel[detail="muted"] { color: $muted; }
+QWidget#upgrade_preview QLabel[detail="target"] { color: $green; font-weight: 600; }
+QWidget#upgrade_preview QLabel[detail="download"] { color: $info; font-weight: 600; }
+QWidget#upgrade_preview QLabel[detail="section"], QCheckBox#upgrade_details_toggle { color: $accent; font-weight: 600; }
+QWidget#upgrade_preview QLabel[detail="warning"], QLabel#upgrade_warning { color: $warning; font-weight: 600; }
+QWidget#upgrade_preview QLabel[detail="danger"], QLabel#upgrade_danger { color: $red; font-weight: 600; }
+QFrame#upgrade_target, QFrame#upgrade_notice { background: $surface; }
+QFrame#upgrade_target[alternate="true"] { background: $stripe; }
+QFrame#upgrade_notice { border-left: 2px solid $line; }
+QGroupBox#upgrade_group { margin-top: 0; padding-top: 0; }
+QCheckBox#upgrade_details_toggle { border-top-color: $line; padding-top: 4px; }

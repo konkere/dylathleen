@@ -72,6 +72,7 @@ class RootDialog(QDialog):
         self.label_error.hide()
 
         self.lower_bar = QToolBar()
+        self.lower_bar.setObjectName('password_actions')
         self.layout().addWidget(self.lower_bar)
 
         self.lower_bar.addWidget(new_spacer())
