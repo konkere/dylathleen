@@ -187,10 +187,13 @@ class UpgradeConfirmation(QWidget):
             message = QLabel(body)
             message.setWordWrap(True)
             form.addWidget(message)
-        preview = next(widget for widget in widgets if isinstance(widget, UpgradePreviewQt))
-        form.addWidget(preview)
+        preview = next((widget for widget in widgets if isinstance(widget, UpgradePreviewQt)), None)
+        if preview is not None:
+            form.addWidget(preview)
         for widget in widgets:
-            if widget is not preview:
+            if preview is None:
+                form.addWidget(widget)
+            elif widget is not preview:
                 preview.add_consequence(widget)
         form.addStretch()
         dialog_body(self, content)
