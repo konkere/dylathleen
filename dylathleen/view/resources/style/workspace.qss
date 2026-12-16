@@ -106,6 +106,14 @@ QWidget#workspace QPushButton#bt_upgrade {
 }
 QWidget#workspace QPushButton#bt_upgrade:hover { border-color: $primary_text; }
 QWidget#workspace QPushButton#bt_upgrade:focus { border-color: $primary_text; }
+QWidget#workspace UpgradeConfirmation QPushButton#ok:enabled {
+    background: $primary; color: $primary_text; border-color: $primary; font-weight: 600;
+}
+QWidget#workspace UpgradeConfirmation QPushButton#ok:hover:enabled,
+QWidget#workspace UpgradeConfirmation QPushButton#ok:focus:enabled { border-color: $primary_text; }
+QWidget#workspace QCheckBox#upgrade_details_toggle {
+    color: $accent; font-weight: 600; border-top-color: $line;
+}
 QWidget#workspace QPushButton#bt_upgrade:disabled { background: $soft; color: $disabled; border-color: $line; }
 
 SnapshotTable, PackagesTable#table_packages {

@@ -3,7 +3,7 @@ from collections import Counter
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QIcon, QPalette
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QFrame, QGroupBox, QHBoxLayout, QLabel,
-                             QPushButton, QShortcut, QVBoxLayout, QWidget)
+                             QPushButton, QShortcut, QSizePolicy, QVBoxLayout, QWidget)
 
 from dylathleen.commons.html import description_text
 from dylathleen.commons.view_utils import get_human_size_str
@@ -69,11 +69,16 @@ def _target_fields(layout, req, tr):
             current, arrow, target = versions.partition(' → ')
             line = QHBoxLayout()
             line.setSpacing(5)
-            line.addWidget(WrappedLabel(current, 'muted'), 1)
+            installed = WrappedLabel(current, 'muted')
+            installed.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+            line.addWidget(installed)
             if arrow:
                 line.addWidget(QLabel(arrow.strip()), 0, Qt.AlignTop)
                 role = 'target' if pkg.latest_version or getattr(pkg, 'target_revision', None) else 'muted'
-                line.addWidget(WrappedLabel(target, role), 1)
+                available = WrappedLabel(target, role)
+                available.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+                line.addWidget(available)
+            line.addStretch()
             measures.addLayout(line)
         if size:
             measures.addWidget(WrappedLabel(f"{tr['action.update.download_size']}: {size}", 'download'))
