@@ -243,6 +243,7 @@ class SettingsPage(WorkspacePage):
                 button.setEnabled(False)
                 reason = option.tooltip if option.read_only else self.i18n['prefs.none']
                 index.rows.addWidget(FormLabel(reason or self.i18n['prefs.unavailable'], 'hint'))
+                index.install_guide(option)
 
     def _backend_page(self, key, label, icon=None):
         form = self.new_form(key, label)

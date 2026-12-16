@@ -1,8 +1,9 @@
 from copy import deepcopy
 from unittest.mock import patch
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QLineEdit, QPushButton
+from PyQt5.QtWidgets import QComboBox, QLineEdit, QPushButton
 
 from dylathleen.api.abstract.controller import InventoryState, SearchResult
 from dylathleen.gems.debget.controller import DebGetManager
@@ -58,6 +59,29 @@ class BackendPreferencesTest(PackageWindowTest):
         self.assertTrue(switch.isChecked())
         self.assertIn('missing native client', switch.toolTip())
         self.assertNotIn('backend.debget', p.forms)
+        with patch('dylathleen.view.qt.settings_form.QDesktopServices.openUrl') as browser:
+            for key in ('backends', 'backend.common'):
+                p.forms[key].findChild(QPushButton, 'guide_debget').click()
+                self.assertEqual('https://github.com/wimpysworld/deb-get#install',
+                                 browser.call_args.args[0].toString())
+                browser.reset_mock()
+        self.assertFalse(switch.isEnabled())
+        self.assertTrue(switch.isChecked())
+
+    def test_downloader_choices_explain_missing_tools(self):
+        for clients in ((), ('axel',), ('aria2', 'axel')):
+            with patch.object(self.manager.context.file_downloader, 'list_available_multithreaded_clients',
+                              return_value=clients):
+                self.window.show_settings()
+                p = self.window.current_page
+                combo = p.forms['download'].findChild(QComboBox, 'mthread_client')
+                self.assertEqual(bool(clients), combo.isEnabled())
+                self.assertEqual(len(clients) + 1, combo.count())
+                self.assertIn('aria2c', combo.toolTip())
+                self.assertIn('axel', combo.toolTip())
+                if not clients:
+                    self.assertEqual('No download tools found', combo.currentText())
+                p.cancel()
 
     def test_disable_and_reenable_debget_updates_actions_and_keeps_filter(self):
         w = self.window
@@ -102,7 +126,8 @@ class BackendPreferencesTest(PackageWindowTest):
                 self.assertEqual(enabled, 'debget' in summary.saved)
                 self.assertEqual(str(len(packages)), summary.count('any', 'installed'))
                 self.assertEqual('0', summary.count('any', 'updates'))
-                self.assertEqual(enabled, w.type_navigator.isVisible())
+                self.assertTrue(w.type_navigator.isVisible())
+                self.assertEqual(enabled, bool(w.type_navigator.findItems('deb-get', Qt.MatchExactly)))
                 self.assertTrue(w.type_navigator.isEnabled())
 
     def test_action_groups_follow_availability_and_confirm_reset(self):

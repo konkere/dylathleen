@@ -1,6 +1,6 @@
 """Editors bound to the existing settings components, including backend-owned forms."""
-from PyQt5.QtCore import Qt, QSize, QRectF, QPointF
-from PyQt5.QtGui import QIcon, QPainter, QPen, QPolygonF
+from PyQt5.QtCore import Qt, QSize, QRectF, QPointF, QUrl
+from PyQt5.QtGui import QDesktopServices, QIcon, QPainter, QPen, QPolygonF
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QSpinBox, QLineEdit, QFileDialog, QPushButton, QWidget, \
     QVBoxLayout, QHBoxLayout, QSizePolicy, QScrollArea, QFrame, QLabel, QStyle, QStyleOptionSpinBox
 
@@ -9,6 +9,14 @@ from dylathleen.api.abstract.view import SingleSelectComponent, RangeInputCompon
 from dylathleen.commons.html import description_text
 from dylathleen.view.qt.components import to_widget
 from dylathleen.view.qt.inspector import ActionButton, WrappedLabel
+
+
+INSTALL_GUIDES = {
+    'debget': 'https://github.com/wimpysworld/deb-get#install',
+    'bin': 'https://github.com/marcosnils/bin#installation',
+    'flatpak': 'https://flatpak.org/setup/',
+    'snap': 'https://snapcraft.io/docs/tutorials/install-the-daemon/',
+}
 
 
 class Switch(QCheckBox):
@@ -152,6 +160,16 @@ class FormPage(QScrollArea):
             tip = self.i18n['prefs.unavailable'] + ' — ' + (tip or opt.label)
         self.field('enable_' + opt.value, opt.label, tip, switch, switch.isChecked)
 
+        self.install_guide(opt)
+
+    def install_guide(self, option):
+        url = INSTALL_GUIDES.get(option.value)
+        if option.read_only and url:
+            button = self.link(self.i18n['prefs.install_guide'].format(option.label),
+                               lambda: QDesktopServices.openUrl(QUrl(url)))
+            button.setObjectName('guide_' + option.value)
+            button.setToolTip(url)
+
     def group(self, text):
         self.rows.addWidget(FormLabel(text, 'group'))
 
@@ -209,6 +227,8 @@ class FormPage(QScrollArea):
                 edit.toggled.connect(lambda on: setattr(c, 'value', next(o for o in c.options if o.value == on)))
             else:
                 edit = combo([(o.label, o.value, o.tooltip) for o in c.options], c.get_selected())
+                if c.id == 'mthread_client' and len(c.options) == 1:
+                    edit.setEnabled(False)
                 edit.currentIndexChanged.connect(lambda index: setattr(c, 'value', c.options[index]))
             self.field(c.id, c.label, c.tooltip, edit, c.get_selected)
         elif isinstance(c, RangeInputComponent):
