@@ -11,14 +11,15 @@ from dylathleen.view.qt.view_model import PackageView
 class PackageColumn(IntEnum):
     ICON = 0
     LAUNCH = 1
-    NAME = 2
-    VERSION = 3
-    DESCRIPTION = 4
-    PUBLISHER = 5
-    TYPE = 6
-    INSTALLATION = 7
-    ACTIONS = 8
-    UPDATES = 9
+    INSTALLED = 2
+    NAME = 3
+    VERSION = 4
+    DESCRIPTION = 5
+    PUBLISHER = 6
+    TYPE = 7
+    INSTALLATION = 8
+    ACTIONS = 9
+    UPDATES = 10
 
 
 def is_installed_runtime(pkg: PackageView) -> bool:
@@ -42,7 +43,7 @@ class PackageTableModel(QAbstractTableModel):
         self._show_update_checks = False
         headers = ('name', 'version', 'description', 'publisher', 'type',
                    'table.packages.installation', 'table.packages.actions', 'updates')
-        self._headers = ('', '', *(i18n[key].capitalize() for key in headers))
+        self._headers = ('', '', '', *(i18n[key].capitalize() for key in headers))
 
     def set_packages(self, packages, show_update_checks):
         self.beginResetModel()
@@ -72,6 +73,8 @@ class PackageTableModel(QAbstractTableModel):
             if role in (Qt.ToolTipRole, Qt.AccessibleTextRole):
                 if section == PackageColumn.ICON:
                     return self.i18n['table.packages.icon']
+                if section == PackageColumn.INSTALLED:
+                    return self.i18n['installed'].capitalize()
                 if section == PackageColumn.LAUNCH:
                     return self.i18n['table.packages.launch']
                 if 0 <= section < len(self._headers):
@@ -89,6 +92,11 @@ class PackageTableModel(QAbstractTableModel):
 
         model = pkg.model
         column = index.column()
+        if column == PackageColumn.INSTALLED:
+            if role in (Qt.ToolTipRole, Qt.AccessibleTextRole):
+                return self.i18n['installed' if model.installed else 'not_installed'].capitalize()
+            if role == Qt.UserRole:
+                return bool(model.installed)
         if role == Qt.DisplayRole:
             if column == PackageColumn.NAME:
                 return model.get_display_name().strip() or '...'

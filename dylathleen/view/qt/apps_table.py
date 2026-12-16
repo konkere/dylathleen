@@ -84,32 +84,21 @@ class RuntimePinButton(QToolButton):
             painter.drawLine(-9, -9, 9, 9)
 
 
-class PackagesTable(QTableView):
-    activePackageChanged = pyqtSignal()
-    activePackageUpdated = pyqtSignal()
+class PackageTableLayout(QTableView):
     MIN_FULL_WIDTH = 620
     DEFAULT_ICON_SIZE = QSize(16, 16)
     ICON_COLUMN_WIDTH = 24
     LAUNCH_COLUMN_WIDTH = 28
-    FIXED_COLUMNS = {PackageColumn.ICON: ICON_COLUMN_WIDTH, PackageColumn.LAUNCH: LAUNCH_COLUMN_WIDTH}
+    FIXED_COLUMNS = {PackageColumn.ICON: ICON_COLUMN_WIDTH, PackageColumn.LAUNCH: LAUNCH_COLUMN_WIDTH,
+                     PackageColumn.INSTALLED: 24}
     ROW_ACTION_COLUMNS = (PackageColumn.INSTALLATION, PackageColumn.ACTIONS)
     CONTROL_COLUMNS = (PackageColumn.INSTALLATION, PackageColumn.ACTIONS, PackageColumn.UPDATES)
     TEXT_COLUMNS = (PackageColumn.DESCRIPTION, PackageColumn.PUBLISHER, PackageColumn.VERSION, PackageColumn.NAME)
     TEXT_WIDTH_LIMITS = {PackageColumn.PUBLISHER: 0.12, PackageColumn.VERSION: 0.22, PackageColumn.NAME: 0.18}
 
-    def __init__(self, parent: QWidget, icon_cache: MemoryCache, download_icons: bool, logger: Logger):
-        super().__init__(parent)
+    def configure_grid(self):
         self.setObjectName('table_packages')
-        self.window = parent
-        self.i18n = self.window.i18n
-        self.download_icons = download_icons
-        self.logger = logger
-        self._table_model = PackageTableModel(self.i18n, self)
-        self.setModel(self._table_model)
-        self.setItemDelegate(PackageTableDelegate(self))
-        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setTabKeyNavigation(False)
+        self._headings = {}
         self.setShowGrid(False)
         self.setAlternatingRowColors(True)
         self.verticalHeader().setVisible(False)
@@ -123,6 +112,65 @@ class PackagesTable(QTableView):
         header.setSectionResizeMode(QHeaderView.Fixed)
         for column, width in self.FIXED_COLUMNS.items():
             header.resizeSection(column, width)
+
+    def fit_grid(self):
+        minimums, preferred = self._column_hints
+        header = self.horizontalHeader()
+        columns = tuple(column for column in PackageColumn if not self.isColumnHidden(column))
+        # Hidden sections report a zero hint. Measure after the page sets
+        # visibility, reserving arrow space even in relevance order.
+        if self._headings.keys() != set(columns):
+            shown = header.isSortIndicatorShown()
+            header.setSortIndicatorShown(True)
+            self._headings = {col: header.sectionSizeHint(col) for col in columns}
+            header.setSortIndicatorShown(shown)
+        available = self.viewport().width()
+        if available <= 0:
+            return
+        # Keep the same gutter on a short last page without adding a disabled scrollbar.
+        if (self._page_capacity * self.verticalHeader().defaultSectionSize() > self.viewport().height()
+                and not self.verticalScrollBar().isVisible()):
+            available -= self.verticalScrollBar().sizeHint().width()
+        widths = {}
+        for column in columns:
+            cap = int(available * self.TEXT_WIDTH_LIMITS.get(column, 1))
+            widths[column] = max(minimums[column], min(preferred[column], cap))
+            if column not in self.FIXED_COLUMNS:
+                widths[column] = max(widths[column], self._headings[column])
+
+        overflow = sum(widths.values()) - available
+        for column in self.TEXT_COLUMNS:
+            if overflow <= 0:
+                break
+            if column in widths:
+                reduction = min(overflow, widths[column] - minimums[column])
+                widths[column] -= reduction
+                overflow -= reduction
+        if overflow < 0 and PackageColumn.DESCRIPTION in widths:
+            widths[PackageColumn.DESCRIPTION] -= overflow
+
+        for column, width in widths.items():
+            if header.sectionSize(column) != width:
+                header.resizeSection(column, width)
+
+
+class PackagesTable(PackageTableLayout):
+    activePackageChanged = pyqtSignal()
+    activePackageUpdated = pyqtSignal()
+
+    def __init__(self, parent: QWidget, icon_cache: MemoryCache, download_icons: bool, logger: Logger):
+        super().__init__(parent)
+        self.window = parent
+        self.i18n = self.window.i18n
+        self.download_icons = download_icons
+        self.logger = logger
+        self._table_model = PackageTableModel(self.i18n, self)
+        self.setModel(self._table_model)
+        self.setItemDelegate(PackageTableDelegate(self))
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setTabKeyNavigation(False)
+        self.configure_grid()
         self.setSelectionBehavior(QTableView.SelectRows)
         self._active_key: Optional[PackageKey] = None
         self._active_column = PackageColumn.NAME
@@ -345,7 +393,7 @@ class PackagesTable(QTableView):
 
     def uses_cell_widget(self, index):
         column = index.column()
-        if column == PackageColumn.NAME:
+        if column in (PackageColumn.NAME, PackageColumn.INSTALLED):
             return False
         if column == PackageColumn.LAUNCH:
             pkg = index.data(PackageTableModel.PackageRole)
@@ -769,6 +817,9 @@ class PackagesTable(QTableView):
         if self._column_context is not None and self._column_hints is not None:
             preferred = self._column_hints[1]
             return {'context': self._width_context(),
+                    'updates': not self.isColumnHidden(PackageColumn.UPDATES),
+                    'height': self.rowHeight(0),
+                    'minimums': {col.name: self._column_hints[0][col] for col in PackageColumn},
                     'preferred': {col.name: preferred[col] for col in self.TEXT_WIDTH_LIMITS}}
 
     def restore_column_preferences(self, saved):
@@ -852,45 +903,7 @@ class PackagesTable(QTableView):
             self._fit_row_heights()
         if self._column_hints is None:
             self._column_hints = self._measure_columns()
-        minimums, preferred = self._column_hints
-        header = self.horizontalHeader()
-        columns = tuple(column for column in PackageColumn if not self.isColumnHidden(column))
-        # Hidden sections report a zero hint. Measure after the page sets
-        # visibility, reserving arrow space even in relevance order.
-        if self._headings.keys() != set(columns):
-            shown = header.isSortIndicatorShown()
-            header.setSortIndicatorShown(True)
-            self._headings = {col: header.sectionSizeHint(col) for col in columns}
-            header.setSortIndicatorShown(shown)
-        available = self.viewport().width()
-        if available <= 0:
-            return
-        # Keep the same gutter on a short last page without adding a disabled scrollbar.
-        if (self._page_capacity * self.verticalHeader().defaultSectionSize() > self.viewport().height()
-                and not self.verticalScrollBar().isVisible()):
-            available -= self.verticalScrollBar().sizeHint().width()
-        widths = {}
-        for column in columns:
-            cap = int(available * self.TEXT_WIDTH_LIMITS.get(column, 1))
-            widths[column] = max(minimums[column], min(preferred[column], cap))
-            if column not in self.FIXED_COLUMNS:
-                widths[column] = max(widths[column], self._headings[column])
-
-        overflow = sum(widths.values()) - available
-        for column in self.TEXT_COLUMNS:
-            if overflow <= 0:
-                break
-            if column in widths:
-                reduction = min(overflow, widths[column] - minimums[column])
-                widths[column] -= reduction
-                overflow -= reduction
-        if overflow < 0 and PackageColumn.DESCRIPTION in widths:
-            widths[PackageColumn.DESCRIPTION] -= overflow
-
-        for column, width in widths.items():
-            if header.sectionSize(column) != width:
-                header.resizeSection(column, width)
-
+        self.fit_grid()
         # After the model reset Qt has to lay out the rows and scrollbar first.
         if self._scroll_anchor is not None:
             row = self._table_model.row_for(self._scroll_anchor)

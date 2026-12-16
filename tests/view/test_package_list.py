@@ -826,7 +826,7 @@ class PackageListTest(PackageWindowTest):
         views = [PackageView(model, self.window.i18n) for model in models]
         table.update_packages(views)
         header = table.horizontalHeader()
-        self.assertEqual(header.visualIndex(PackageColumn.NAME) - 1, header.visualIndex(PackageColumn.LAUNCH))
+        self.assertEqual(header.visualIndex(PackageColumn.NAME) - 1, header.visualIndex(PackageColumn.INSTALLED))
         for width in (960, 1250):
             self.window.resize(width, 600)
             self.qt.processEvents()
@@ -1321,9 +1321,9 @@ class PackageListTest(PackageWindowTest):
 
         self.assertEqual([image], [row.model for row in window.matched_packages])
         types = window.type_navigator
-        self.assertEqual(['any', image.get_type()], [types.item(row).data(Qt.UserRole) for row in range(types.count())])
+        self.assertIn('flatpak', [types.item(row).data(Qt.UserRole) for row in range(types.count())])
         self.assertEqual('any', types.currentItem().data(Qt.UserRole))
-        self.assertFalse(types.isVisible())
+        self.assertTrue(types.isVisible())
         self.refresh_installed([])
         self.assertEqual([], window.pkgs_installed)
         self.assertEqual(0, window.table_apps.model().rowCount())
@@ -1447,6 +1447,27 @@ class PackageListTest(PackageWindowTest):
             self.assertTrue(self.window.installed_button.isChecked())
             read.assert_called_once()
 
+    def test_search_status_and_formats_are_independent_of_matches(self):
+        w = self.window
+        nav = w.type_navigator
+        for mode in ('normal', 'compact', 'full'):
+            w._change_view(mode)
+            for installed in (True, False, None):
+                rows = [] if installed is None else [FlatpakApplication(id='a', name='A', installed=installed)]
+                self.search_catalogue('example', installed=rows if installed else [], new=[] if installed else rows)
+                self.assertTrue(nav.isVisible())
+                self.assertEqual(['any', 'flatpak', 'snap', 'AppImage'],
+                                 [nav.item(i).data(Qt.UserRole) for i in range(nav.count())])
+                if rows:
+                    index = w.table_apps.model().index(0, PackageColumn.INSTALLED)
+                    self.assertIs(installed, index.data(Qt.UserRole))
+                    self.assertEqual(w.i18n['installed' if installed else 'not_installed'].capitalize(),
+                                     index.data(Qt.ToolTipRole))
+                    self.select_type('snap')
+                    self.assertFalse(w.pkgs)
+                    self.select_type('any')
+                    self.assertTrue(w.pkgs)
+
     def test_manager_filter_and_runtime_filter(self):
         window = self.window
         packages = [
@@ -1510,7 +1531,7 @@ class PackageListTest(PackageWindowTest):
 
         self.search_catalogue('paint', installed=[first], new=[second, snap])
         types = window.type_navigator
-        self.assertEqual(['any', 'flatpak', 'snap'], [types.item(row).data(Qt.UserRole) for row in range(types.count())])
+        self.assertEqual(['any', 'flatpak', 'snap', 'AppImage'], [types.item(row).data(Qt.UserRole) for row in range(types.count())])
         self.assertEqual('any', types.currentItem().data(Qt.UserRole))
         self.select_type('flatpak')
         self.assertEqual([second], [row.model for row in window.pkgs])

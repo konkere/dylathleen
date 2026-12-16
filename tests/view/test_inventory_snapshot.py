@@ -12,6 +12,7 @@ from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.qt.inspector import BACKENDS
 from dylathleen.view.qt.inventory_snapshot import load_inventory, save_inventory
+from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel
 from tests.view.package_window import PackageWindowTest
 
 
@@ -54,7 +55,9 @@ class SnapshotTest(PackageWindowTest):
             self.assertFalse(nav.isEnabled())
             w.begin_refresh_packages()
             deb = DebGetApplication('demo', None, ('1', 'installed'), 'github', None, {})
-            w._finish_refresh_packages(dict(self.result, installed=[*self.result['installed'], deb]))
+            w._finish_refresh_packages(dict(self.result, installed=[*self.result['installed'], deb],
+                                                states={FlatpakApplication: InventoryState.CHECKED,
+                                                        DebGetApplication: InventoryState.CHECKED}))
             self.assertTrue(nav.isEnabled())
             self.assertEqual(['flatpak', 'debget'], self.types())
             self.select_type('debget')
@@ -124,7 +127,12 @@ class SnapshotTest(PackageWindowTest):
                 self.qt.processEvents()
                 table = w._snapshot
                 self.assertTrue(table.isVisible())
-                self.assertEqual('Editor', table.model().index(0, 0).data())
+                self.assertEqual('Editor', table.model().index(0, PackageColumn.NAME).data())
+                self.assertEqual(len(PackageColumn), table.model().columnCount())
+                for col in PackageColumn:
+                    self.assertEqual(w.table_apps.isColumnHidden(col), table.isColumnHidden(col))
+                    self.assertIsNone(table.model().index(0, col).data(PackageTableModel.PackageRole))
+                self.assertEqual('Flatpak', table.model().index(0, PackageColumn.TYPE).data(Qt.UserRole))
                 self.assertFalse(table.isEnabled())
                 self.assertFalse(table.model().flags(table.model().index(0, 0)))
                 QTest.mouseDClick(table.viewport(), Qt.LeftButton)

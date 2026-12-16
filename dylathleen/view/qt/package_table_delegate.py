@@ -2,6 +2,7 @@ from PyQt5.QtCore import QEvent, QModelIndex, QObject, QPersistentModelIndex, QS
 from PyQt5.QtGui import QFont, QFontMetrics, QPainter, QPalette
 from PyQt5.QtWidgets import QStyle, QLabel, QStyledItemDelegate, QStyleOptionViewItem, QToolButton
 
+from dylathleen.view.qt.workspace_icons import glyph_pixmap
 from dylathleen.view.qt.package_table_model import PackageColumn, can_mark_update
 
 
@@ -78,6 +79,12 @@ class PackageTableDelegate(QStyledItemDelegate):
         focused = cell.state & QStyle.State_HasFocus
         cell.state &= ~QStyle.State_HasFocus
         super().paint(painter, cell, index)
+        if index.column() == PackageColumn.INSTALLED:
+            installed = index.data(Qt.UserRole)
+            colors = self.parent().colors
+            pixmap = glyph_pixmap('circle-check' if installed else 'circle',
+                                  colors['current' if installed else 'muted'], 16)
+            painter.drawPixmap(option.rect.center().x() - 7, option.rect.center().y() - 7, pixmap)
         if focused:
             line = option.rect.adjusted(2, option.rect.height() - 3, -2, -1)
             painter.fillRect(line, option.palette.link())

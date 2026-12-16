@@ -113,7 +113,7 @@ class PackageWindowTest(TestCase):
     def search_catalogue(self, word, installed=(), new=()):
         result = SearchResult(installed=list(installed), new=list(new), total=len(installed) + len(new))
         with patch.object(self.window.manager, 'search', return_value=result) as search, \
-                patch.object(self.window.manager, 'get_managed_types', return_value={AppImage, SnapApplication}):
+                patch.object(self.window.manager, 'get_managed_types', return_value={AppImage, SnapApplication, FlatpakApplication}):
             self.window.search_bar.set_text(word)
             self.window.search_bar.search_button.click()
             self.wait_for_action()

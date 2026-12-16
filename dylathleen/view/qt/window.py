@@ -33,7 +33,7 @@ from dylathleen.view.qt.upgrade_preview import UpgradeConfirmation, UpgradePrevi
 from dylathleen.view.qt.flow_layout import FlowLayout
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
-from dylathleen.view.qt.inspector import PackageInspector, NAMES
+from dylathleen.view.qt.inspector import BACKENDS, PackageInspector, NAMES
 from dylathleen.view.qt.inventory_snapshot import SnapshotTable, load_inventory, save_inventory
 from dylathleen.view.qt.package_actions import package_cancel_label
 from dylathleen.view.qt.package_list import (ALL_PACKAGE_TYPES, PackageFilters, PackageSelection, apply_installed_changes,
@@ -202,6 +202,7 @@ class ManageWindow(QWidget):
         self.logger = logger
         self.manager = manager
         self.working = False  # restrict the number of threaded actions
+        self._search_types = None
         self.installed_loaded = False  # used to control the state when the interface is set to not load the apps on startup
         self.pkgs = []  # packages current loaded in the table
         self.pkgs_available = []  # all packages loaded in memory
@@ -641,6 +642,8 @@ class ManageWindow(QWidget):
         self.table_container.setMinimumWidth(self.table_apps.MIN_FULL_WIDTH if full else 0)
         # The inspector offers the row operations in the full view. Launch and update marks stay in the table.
         self.table_apps.set_row_actions_visible(not full)
+        if getattr(self, '_snapshot', None) is not None:
+            self._snapshot.set_mode(not full)
         self.inspector.setVisible(full)
         if full:
             self.inspector.render(force=True)
@@ -952,7 +955,7 @@ class ManageWindow(QWidget):
         self._set_lower_buttons_visible(True)
 
     def _update_installed_button(self):
-        can_return = self.search_performed and bool(self.manager.get_managed_types())
+        can_return = self.search_performed and bool(self._search_types)
         self.installed_button.setChecked(not self.search_performed)
         self.comp_manager.set_component_visible(BT_INSTALLED, True)
         self.comp_manager.set_component_enabled(BT_INSTALLED, can_return)
@@ -960,6 +963,7 @@ class ManageWindow(QWidget):
     def _hide_filters_no_packages(self):
         if not self.pkgs:
             self.comp_manager.set_group_visible(GROUP_FILTERS, False)
+            self.comp_manager.set_component_visible(TYPE_NAVIGATOR, True)
 
     def _handle_updates_filter(self, status: int):
         self.filter_updates = status == 2
@@ -1070,7 +1074,7 @@ class ManageWindow(QWidget):
     def _show_snapshot(self):
         rows = load_inventory(self.inspector.summary.enabled, prune=True)
         if rows:
-            self._snapshot = SnapshotTable(rows, self.i18n)
+            self._snapshot = SnapshotTable(rows, self.table_apps, self._saved_table.get('widths'), self.display_limit)
             stack = self.table_container.layout()
             stack.addWidget(self._snapshot)
             stack.setCurrentWidget(self._snapshot)
@@ -1399,11 +1403,7 @@ class ManageWindow(QWidget):
             self._set_filter_checkbox(self.check_updates, updates, 'filter_updates')
             if updates:
                 self.comp_manager.set_component_visible(CHECK_UPDATES, True)
-            if self.type_filter != ALL_PACKAGE_TYPES:
-                pkgs_info['available_types'].setdefault(self.type_filter, {'label': NAMES[self.type_filter], 'icon': ''})
-        self._update_type_filters(pkgs_info['available_types'], keep_selected=keep_selected or bool(shortcut))
-        if shortcut and self.type_filter != ALL_PACKAGE_TYPES:
-            self.comp_manager.set_component_visible(TYPE_NAVIGATOR, True)
+        self._update_type_filters(keep_selected=keep_selected or bool(shortcut))
         self._update_installed_filter(installed_available=pkgs_info['installed'] > 0,
                                       keep_state=keep_filters,
                                       hide=as_installed)
@@ -1456,12 +1456,18 @@ class ManageWindow(QWidget):
 
         self.comp_manager.set_component_visible(CHECK_VERIFIED, has_verified)
 
-    def _update_type_filters(self, available_types: dict, keep_selected: bool = False):
+    def _update_type_filters(self, keep_selected: bool = False):
+        summary = self.inspector.summary
+        if self.search_performed and self._search_types is not None:
+            available = self._search_types.intersection(summary.enabled)
+        else:
+            available = (name for name in summary.enabled if summary.states.get(name) != InventoryState.UNAVAILABLE)
+        available_types = {name: {'label': NAMES[name], 'icon': ''} for name in available}
         if not keep_selected or self.type_filter not in available_types:
             self.type_filter = ALL_PACKAGE_TYPES
         self.type_navigator.set_types(available_types, self.type_filter)
         self.type_navigator.setEnabled(True)
-        self.comp_manager.set_component_visible(TYPE_NAVIGATOR, len(available_types) > 1)
+        self.comp_manager.set_component_visible(TYPE_NAVIGATOR, True)
 
     def upgrade_selected(self):
         self._start_upgrade(self.matched_packages)
@@ -1741,6 +1747,7 @@ class ManageWindow(QWidget):
         if not res['error']:
             self.search_performed = True
             self._catalogue_query = res['query']
+            self._search_types = {BACKENDS[cls] for cls in self.manager.get_managed_types() if cls in BACKENDS}
             self.comp_manager.set_group_visible(GROUP_VIEW_SEARCH, True)
             self.update_pkgs(res['pkgs_found'], as_installed=False, ignore_updates=True,
                              keep_filters=self._settings_refresh)
