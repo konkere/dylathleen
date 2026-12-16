@@ -192,6 +192,12 @@ class WrappedLabel(QLabel):
         self._lines(self.width())[0].draw(painter, QPointF())
 
 
+class CardTitle(WrappedLabel):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setMinimumHeight(self.heightForWidth(self.width()))
+
+
 class ActionButton(QPushButton):
     """A grid cell with a glyph and a label. The label yields before the panel would scroll sideways."""
 
@@ -299,10 +305,8 @@ class PackageInspector(QScrollArea):
         self.state = self.INFORMATIVE
         self._active_key = None
         self._focusable = []
-        self._switch = ActionButton('inspector_actions', '')
-        self._switch.setParent(self)
-        self._switch.hide()
-        self._switch.clicked.connect(self._toggle)
+        self._switch = None
+        self._batch = False
         self._resume_focus = None
         self.hide()
 
@@ -312,7 +316,10 @@ class PackageInspector(QScrollArea):
             if row is None or row.key != self._active_key:
                 self.state = self.INFORMATIVE
             return
-        if not force and self.widget() and row is self.active:
+        batch, marks = self.table.batch()
+        if batch:
+            row = None
+        if not force and self.widget() and row is self.active and not batch and not self._batch:
             return
         # Another package, or none, brings back the informative view. The same package keeps its state
         # through a refreshed list or a changed installation identity.
@@ -321,9 +328,12 @@ class PackageInspector(QScrollArea):
         focus = self._focused_name()
         if changed:
             self.state = self.INFORMATIVE
+        self._batch = bool(batch)
         self.active = row
         self._active_key = row.key if row is not None else None
         old = self.takeWidget()
+        details = old.findChild(QScrollArea, 'inspector_details') if old and row is not None else None
+        offset = details.verticalScrollBar().value() if details and not changed else 0
         if old:
             old.hide()
             old.deleteLater()
@@ -333,17 +343,27 @@ class PackageInspector(QScrollArea):
         layout.setContentsMargins(*self.MARGINS)
         layout.setSpacing(7)
         self._focusable = []
-        self._update_switch(row is not None)
-        if row is None:
+        self._switch = None
+        if batch:
+            layout.addWidget(WrappedLabel(self.i18n['batch.selected'].format(len(batch)), 'title'))
+            actions = list(self.table.batch_actions(batch, marks))
+            if not any(name == 'upgrade' for name, *_ in actions):
+                layout.addWidget(WrappedLabel(self.i18n['batch.unavailable'], 'caption'))
+            for name, label, glyph, callback in actions:
+                button = self._track(ActionButton('batch_' + name, label, self.glyph_icon(glyph)))
+                button.clicked.connect(callback)
+                layout.addWidget(button)
+        elif row is None:
             self._overview(layout)
         else:
             self._card(layout, row)
-        layout.addStretch(1)
+        if row is None:
+            layout.addStretch(1)
         self.setWidget(body)
         body.show()
-        if row is not None:
-            self._track(self._switch)
         self.verticalScrollBar().setValue(scroll)
+        if offset:
+            body.findChild(QScrollArea, 'inspector_details').verticalScrollBar().setValue(offset)
         self._link_focus()
         if focus is not None:
             self._refocus(focus, None if changed else self._switch)
@@ -354,6 +374,8 @@ class PackageInspector(QScrollArea):
         self.state = state
         self.render(force=True)
         self.verticalScrollBar().setValue(0)
+        if self.active is not None:
+            self.widget().findChild(QScrollArea, 'inspector_details').verticalScrollBar().setValue(0)
 
     def _glyph(self, name, color, size):
         return glyph_pixmap(name, color, size, self.devicePixelRatioF())
@@ -427,7 +449,7 @@ class PackageInspector(QScrollArea):
         text = QVBoxLayout()
         text.setSpacing(4)
         text.addStretch()
-        text.addWidget(WrappedLabel(title, 'title'))
+        text.addWidget(CardTitle(title, 'title'))
         text.addWidget(WrappedLabel(subtitle, 'caption'))
         header.addLayout(text, 1)
         layout.addLayout(header)
@@ -544,33 +566,7 @@ class PackageInspector(QScrollArea):
     def _toggle(self):
         self.show_state(self.INFORMATIVE if self.state == self.WORKING else self.WORKING)
 
-    def _update_switch(self, visible):
-        # Keep the same focusable button below the viewport, even for long, scrolled descriptions.
-        button = self._switch
-        if visible:
-            working = self.state == self.WORKING
-            button.setObjectName('inspector_back' if working else 'inspector_actions')
-            button.setText(self.i18n['inspector.back' if working else 'inspector.actions'])
-            button.setAccessibleName(button.text())
-            button.setIcon(self.glyph_icon('arrow-left' if working else 'list'))
-            button.ensurePolished()
-        button.setVisible(visible)
-        self.setViewportMargins(0, 0, 0, button.sizeHint().height() + 7 + self.MARGINS[3] if visible else 0)
-        self._position_switch()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._position_switch()
-
-    def _position_switch(self):
-        if not self._switch.isHidden():
-            area = self.contentsRect()
-            height = self._switch.sizeHint().height()
-            self._switch.setGeometry(area.x() + self.MARGINS[0], area.bottom() + 1 - self.MARGINS[3] - height,
-                                     area.width() - self.MARGINS[0] - self.MARGINS[2], height)
-
-    def _operations(self, layout, row):
-        """Every applicable operation of the package, under the applicability rules of the table."""
+    def _operations(self, layout, row, actions):
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(8)
@@ -579,18 +575,21 @@ class PackageInspector(QScrollArea):
         room = self.contentsRect().width() - self.MARGINS[0] - self.MARGINS[2] - self.verticalScrollBar().sizeHint().width()
         half = (room - grid.horizontalSpacing()) // 2
         line, column = 0, 0
-        for item in inspector_actions(row, self.i18n):
+        for item in actions:
             removal = item.id == 'uninstall'
             icon = self.glyph_icon(item.glyph, 'red' if removal else 'muted')
             if item.icon_path:
                 icon = backend_icon(row.model, item.icon_path, icon, self.colors)
-            button = self._track(ActionButton('inspector_' + item.id, item.label, icon, item.tooltip))
-            button.setAccessibleName(f'{item.label} — {row.name}')
+            label = item.label
+            if item.id in ('install', 'uninstall'):
+                label = self.i18n['manage_window.apps_table.row.actions.' + item.id]
+            button = self._track(ActionButton('inspector_' + item.id, label, icon, item.tooltip))
+            button.setAccessibleName(f'{label} — {row.name}')
             button.clicked.connect(lambda checked=False, operation=item: operation.run(self.table.window, row))
             button.setParent(layout.parentWidget())
             button.ensurePolished()
             natural_width = button.sizeHint().width()
-            span = 2 if removal or natural_width > half else 1
+            span = 2 if len(actions) == 1 or natural_width > half else 1
             if natural_width > room:
                 button.wrap_label(room)
             if column and span == 2:
@@ -626,10 +625,40 @@ class PackageInspector(QScrollArea):
         line.addWidget(WrappedLabel(label, 'caption'), 1)
         header.addLayout(line)
         header.addStretch()
-        if self.state == self.WORKING:
-            self._operations(layout, row)
-        else:
-            self._details(layout, row)
+        actions = inspector_actions(row, tr)
+        primary = [op for op in actions if op.id in ('upgrade', 'install', 'uninstall')]
+        if not model.installed and actions and actions[0].id not in ('info', 'screenshots'):
+            primary = actions[:1]  # Backend-specific alternative installation.
+        if primary:
+            self._operations(layout, row, primary)
+        extra = [op for op in actions if op not in primary]
+        if extra:
+            working = self.state == self.WORKING
+            self._switch = self._track(ActionButton('inspector_back' if working else 'inspector_actions',
+                                                    tr['inspector.back' if working else 'inspector.actions'],
+                                                    self.glyph_icon('arrow-left' if working else 'list')))
+            self._switch.setAccessibleName(f'{self._switch.text()} — {row.name}')
+            self._switch.clicked.connect(self._toggle)
+            layout.addWidget(self._switch)
+
+        # Only the information and expanded operations scroll on a short card.
+        area = QScrollArea()
+        area.setObjectName('inspector_details')
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setFocusPolicy(Qt.NoFocus)
+        area.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        area.setMinimumHeight(64)
+        body = QWidget()
+        details = QVBoxLayout(body)
+        details.setContentsMargins(0, 0, 0, 0)
+        details.setSpacing(7)
+        if extra and self.state == self.WORKING:
+            self._operations(details, row, extra)
+        self._details(details, row)
+        details.addStretch(1)
+        area.setWidget(body)
+        layout.addWidget(area, 1)
 
     def _details(self, layout, row):
         model = row.model

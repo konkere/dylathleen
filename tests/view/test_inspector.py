@@ -4,7 +4,7 @@ from unittest.mock import patch
 from PyQt5.QtCore import QRect, QSize, Qt, QTimer
 from PyQt5.QtGui import QFont
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QLabel, QMenu, QPushButton, QToolButton, QWidget
+from PyQt5.QtWidgets import QScrollArea, QLabel, QMenu, QPushButton, QToolButton, QWidget
 
 from dylathleen.api.abstract.controller import InventoryState
 from dylathleen.api.abstract.model import CustomSoftwareAction
@@ -223,8 +223,13 @@ class InspectorTest(PackageWindowTest):
         before = geometry()
         self.assertTrue(any(label.text().startswith('Long description. ')
                             for label in panel.widget().findChildren(WrappedLabel)))
-        panel.verticalScrollBar().setValue(panel.verticalScrollBar().maximum())
-        self.assertGreater(panel.verticalScrollBar().value(), 0)
+        area = panel.widget().findChild(QScrollArea, 'inspector_details')
+        update = self.inspector_control('inspector_upgrade')
+        position = update.mapToGlobal(update.rect().center())
+        area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
+        self.assertGreater(area.verticalScrollBar().value(), 0)
+        self.assertEqual(position, update.mapToGlobal(update.rect().center()))
+        self.assertFalse(update.visibleRegion().isEmpty())
         operations = ('upgrade_package', 'begin_show_history', 'begin_downgrade', 'begin_show_info',
                       'begin_show_screenshots', 'begin_ignore_updates', 'begin_uninstall', 'install',
                       'begin_launch_package', 'begin_execute_custom_action')
@@ -253,8 +258,8 @@ class InspectorTest(PackageWindowTest):
             self.assertIn(pkg.name, labels)
             self.assertIn(window.i18n['installed'].capitalize(), labels)
             self.assertIn(f"Flatpak · {window.i18n['launcher.system']}", labels)
-            self.assertEqual([], panel.widget().findChildren(WrappedLabel, 'inspector_version'))
-            self.assertFalse(any(text.startswith('Long description. ') for text in labels))
+            self.assertEqual(2, len(panel.widget().findChildren(WrappedLabel, 'inspector_version')))
+            self.assertTrue(any(text.startswith('Long description. ') for text in labels))
             self.assertIsNotNone(self.inspector_control('inspector_launch'))
             QTest.keyClick(back, Qt.Key_Return)
             self.qt.processEvents()
@@ -401,9 +406,11 @@ class InspectorTest(PackageWindowTest):
         names = ['upgrade', 'info', 'history', 'downgrade', 'ignore_updates', 'configure_launch', 'uninstall']
         buttons = [self.inspector_control('inspector_' + name) for name in names]
         self.assertTrue(all(button.isVisible() and not button.icon().isNull() for button in buttons))
-        self.assertEqual(buttons, sorted(buttons, key=lambda button: (button.y(), button.x())))
-        self.assertGreater(buttons[-1].y(), buttons[-2].y())
-        self.assertGreater(buttons[-1].width(), buttons[0].width())
+        switch = self.inspector_control('inspector_back')
+        for primary in (buttons[0], buttons[-1]):
+            self.assertLess(primary.geometry().bottom(), switch.y())
+        for extra in buttons[1:-1]:
+            self.assertGreater(extra.mapTo(switch.parentWidget(), extra.rect().topLeft()).y(), switch.geometry().bottom())
         labels = []
         with patch.object(QMenu, 'exec_', lambda menu, pos: labels.extend(a.button.text() for a in menu.actions())):
             table.show_pkg_actions(window.pkgs[0])
@@ -512,6 +519,65 @@ class InspectorTest(PackageWindowTest):
                 QToolButton, 'bt_install'), Qt.LeftButton)
             install.assert_called_once_with(window.pkgs[1])
             self.assertEqual(MessageType.INFO, confirmation.call_args.kwargs['confirmation_icon_type'])
+
+    def test_selection_and_update_marks_limit_batch_actions(self):
+        w = self.window
+        table = w.table_apps
+        apps = [FlatpakApplication(id=name, name=name, installed=True, update=True, version='1',
+                                   latest_version='2', ref=f'app/{name}/x86_64/stable') for name in 'ABC']
+        self.refresh_installed(apps)
+        self.update_toggle(1).click()
+        self.full_view()
+        self.assertEqual('Update (2)', self.inspector_control('batch_upgrade').text())
+        with patch.object(w, '_start_upgrade') as upgrade:
+            self.inspector_control('batch_upgrade').click()
+            self.assertEqual([apps[0], apps[2]], [row.model for row in upgrade.call_args.args[0]])
+        self.inspector_control('batch_clear').click()
+        self.assertFalse(any(row.update_checked for row in w.pkgs))
+        self.assertTrue(all(self.update_toggle(i).isChecked() for i in range(3)))
+        self.update_toggle(0).click()
+        table.selectRow(0)
+        index = table.model().index(1, PackageColumn.NAME)
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.ControlModifier, table.visualRect(index).center())
+        self.assertEqual('Update (1)', self.inspector_control('batch_upgrade').text())
+        self.assertEqual('Clear selection (2)', self.inspector_control('batch_clear').text())
+        for mode in ('full', 'normal', 'compact'):
+            w._change_view(mode)
+            self.qt.processEvents()
+            with patch.object(w, '_start_upgrade') as upgrade:
+                def choose(menu, pos):
+                    self.assertEqual(['Update (1)', 'Clear selection (2)'], [a.button.text() for a in menu.actions()])
+                    menu.actions()[0].trigger()
+
+                with patch.object(QMenu, 'exec_', choose):
+                    table._show_context_menu(index)
+                self.assertEqual([apps[0]], [row.model for row in upgrade.call_args.args[0] if row.update_checked])
+            other = table.model().index(2, PackageColumn.NAME)
+            QTest.mouseClick(table.viewport(), Qt.RightButton, pos=table.visualRect(other).center())
+            labels = []
+            with patch.object(QMenu, 'exec_', lambda menu, pos: labels.extend(a.button.text() for a in menu.actions())):
+                table._show_context_menu(other)
+            self.assertIn('Uninstall', labels)
+            self.assertEqual(2, len(table.selected_packages()))
+
+    def test_batch_rechecks_targets_and_never_queues_individual_operations(self):
+        w = self.window
+        self.full_view()
+        apps = [FlatpakApplication(id=name, name=name, installed=True, update=True, version='1',
+                                   latest_version='2', ref=f'app/{name}/x86_64/stable') for name in 'AB']
+        self.refresh_installed(apps)
+        table = w.table_apps
+        table.selectAll()
+        with patch.object(w, '_start_upgrade') as upgrade:
+            apps[0].update = False
+            self.inspector_control('batch_upgrade').click()
+            upgrade.assert_not_called()
+        apps[1].update = False
+        w.inspector.render(force=True)
+        self.assertIsNone(self.inspector_control('batch_upgrade'))
+        self.assertIsNone(self.inspector_control('inspector_uninstall'))
+        self.inspector_control('batch_clear').click()
+        self.assertFalse(table.selectionModel().hasSelection())
 
     def test_row_menu_and_uninstall_still_require_confirmation(self):
         window = self.window
@@ -709,10 +775,10 @@ class InspectorTest(PackageWindowTest):
         table = window.table_apps
         table.setFocus()
         table.selectRow(0)
-        informative = ['inspector_launch', 'inspector_actions']
-        working = ['inspector_launch', 'inspector_upgrade', 'inspector_info', 'inspector_history',
-                   'inspector_downgrade', 'inspector_ignore_updates', 'inspector_configure_launch',
-                   'inspector_uninstall', 'inspector_back']
+        primary = ['inspector_launch', 'inspector_upgrade', 'inspector_uninstall']
+        informative = primary + ['inspector_actions']
+        working = primary + ['inspector_back', 'inspector_info', 'inspector_history',
+                             'inspector_downgrade', 'inspector_ignore_updates', 'inspector_configure_launch']
 
         def row_launch():
             return table.indexWidget(table.model().index(0, PackageColumn.LAUNCH)).findChild(QToolButton, 'app_run')
@@ -838,11 +904,11 @@ class InspectorTest(PackageWindowTest):
             self.assertEqual(QSize(80, 80), launch.size())
         rows = {}
         for button in body.findChildren(QPushButton):
-            self.assertTrue(body.rect().contains(button.geometry()), button.objectName())
+            self.assertTrue(button.parentWidget().rect().contains(button.geometry()), button.objectName())
             self.assertFalse(button.icon().isNull())
             self.assertGreaterEqual(button.width(), button.sizeHint().width(), button.text())
             self.assertGreaterEqual(button.height(), button.fontMetrics().lineSpacing() * len(button.text().splitlines()))
-            rows.setdefault(button.y(), []).append(button)
+            rows.setdefault((button.parentWidget(), button.y()), []).append(button)
             self.assertTrue(button.accessibleName().endswith(' — ' + pkg.name))
         for cells in rows.values():
             self.assertLessEqual(len(cells), 2)
@@ -877,11 +943,11 @@ class InspectorTest(PackageWindowTest):
             table.selectRow(row)
             QTest.qWait(20)
             self.assertEqual(panel.INFORMATIVE, panel.state)
-            scrolled = panel.verticalScrollBar().maximum() > 0
+            scrolled = panel.widget().findChild(QScrollArea).verticalScrollBar().maximum() > 0
             QTest.mouseClick(panel.findChild(QPushButton, 'inspector_actions'), Qt.LeftButton)
             QTest.qWait(20)
             self.assertEqual(panel.WORKING, panel.state)
-            info = panel.widget().findChild(QPushButton, 'inspector_info')
+            info = panel.widget().findChild(QPushButton, 'inspector_uninstall')
             upgrade = panel.widget().findChild(QPushButton, 'inspector_upgrade')
             self.assertEqual(upgrade.y(), info.y())
             self.assertLess(upgrade.x(), info.x())

@@ -63,6 +63,9 @@ class PackageTypeList(QListWidget):
                 item.setIcon(self._icon(key, ''))
 
     def set_compact(self, compact: bool):
+        # The compact navigator shares its column with the operation log.
+        # Let the list scroll instead of forcing the entire window to grow.
+        self.setMinimumHeight(32 if compact else 0)
         self.setProperty('compact', compact)
         self.style().unpolish(self)
         self.style().polish(self)

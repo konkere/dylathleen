@@ -64,7 +64,7 @@ class PackageListTest(PackageWindowTest):
             self.assertEqual(['outdated', 'current'], [label.property('detail') for label in versions])
             for label in labels:
                 self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()) - 1, label.text()[:24])
-                self.assertTrue(panel.widget().rect().contains(label.geometry()))
+                self.assertTrue(label.parentWidget().rect().contains(label.geometry()))
             for label in versions:
                 self.assertEqual(WORKSPACE_PALETTES[theme][label.property('detail')],
                                  label.palette().windowText().color().name())
@@ -771,17 +771,15 @@ class PackageListTest(PackageWindowTest):
         for mode in ('full', 'normal', 'compact'):
             with self.subTest(mode=mode), patch.object(window, 'begin_launch_package') as launch:
                 window.view_actions[mode].trigger()
-                if mode == 'full':
-                    panel.show_state(panel.WORKING)
                 self.qt.processEvents()
                 self.wait_for_fitted_columns()
                 self.assertGreater(bar.maximum(), 0)
                 table.setFocus()
                 table.scrollToBottom()
                 if mode == 'full':
-                    back = panel.findChild(QPushButton, 'inspector_back')
-                    back.setFocus()
-                    self.assertIs(back, self.qt.focusWidget())
+                    clear = panel.findChild(QPushButton, 'batch_clear')
+                    clear.setFocus()
+                    self.assertIs(clear, self.qt.focusWidget())
                 walk(runs, Qt.NoModifier)
                 self.assertEqual(bar.maximum(), bar.value())
                 launch.assert_not_called()

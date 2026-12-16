@@ -13,7 +13,8 @@ from dylathleen.api.abstract.model import PackageStatus
 from dylathleen.commons.regex import RE_URL
 from dylathleen.stylesheet import LIGHT
 from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustomToolbar
-from dylathleen.view.qt.package_actions import detail_actions, installation_action, menu_actions
+from dylathleen.view.qt.package_actions import detail_actions, inspector_actions, installation_action, menu_actions, \
+    select_upgrade_targets
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
@@ -172,6 +173,8 @@ class PackagesTable(PackageTableLayout):
         self.setTabKeyNavigation(False)
         self.configure_grid()
         self.setSelectionBehavior(QTableView.SelectRows)
+        self.setSelectionMode(QTableView.ExtendedSelection)
+        self._show_marks = False
         self._active_key: Optional[PackageKey] = None
         self._active_column = PackageColumn.NAME
         self.selectionModel().currentChanged.connect(self._remember_active_package)
@@ -207,7 +210,65 @@ class PackagesTable(PackageTableLayout):
         self._active_key = row.key
         self._active_column = PackageColumn.__members__.get(str(column), PackageColumn.NAME)
 
+    def selected_packages(self):
+        return tuple(self._table_model.package_at(index.row()) for index in
+                     sorted(self.selectionModel().selectedRows(), key=lambda i: i.row()))
+
+    def marked_updates(self):
+        if not self.isColumnHidden(PackageColumn.UPDATES) and not getattr(self.window, 'search_performed', False):
+            return tuple(row for row in self._measurement_rows if row.update_checked)
+        return ()
+
+    def batch(self, context=None):
+        rows = self.selected_packages()
+        if len(rows) > 1:
+            if context is None or any(row is context for row in rows):
+                return rows, False
+        elif self._show_marks or context is not None:
+            rows = self.marked_updates()
+            if len(rows) > 1 and (context is None or any(row is context for row in rows)):
+                return rows, True
+        return (), False
+
+    def batch_actions(self, rows, marks):
+        # Freeze the scope of the menu. Recheck both the selection and eligibility on activation.
+        targets = select_upgrade_targets(rows)
+
+        def still_selected():
+            current = self.marked_updates() if marks else self.selected_packages()
+            return self.isEnabled() and tuple(map(id, current)) == tuple(map(id, rows))
+
+        def run():
+            if still_selected() and tuple(map(id, select_upgrade_targets(rows))) == tuple(map(id, targets)):
+                self.window._start_upgrade(rows)
+
+        def clear():
+            if not still_selected():
+                return
+            if marks:
+                for row in rows:
+                    row.update_checked = False
+                model = self._table_model
+                model.dataChanged.emit(model.index(0, PackageColumn.UPDATES),
+                                       model.index(model.rowCount() - 1, PackageColumn.UPDATES), [Qt.CheckStateRole])
+                self.window.update_bt_upgrade()
+            self._show_marks = False
+            self.clearSelection()
+            self.activePackageUpdated.emit()
+
+        if targets:
+            yield 'upgrade', self.i18n['batch.upgrade'].format(len(targets)), 'circle-arrow-up', run
+        yield 'clear', self.i18n['batch.clear'].format(len(rows)), 'list', clear
+
+    def mousePressEvent(self, event):
+        # A context click on another row must not replace the user's multi-selection.
+        if event.button() == Qt.RightButton and len(self.selectionModel().selectedRows()) > 1:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def _remember_active_package(self):
+        self._show_marks = False
         pkg = self.active_package()
         self._active_key = pkg.key if pkg is not None else None
         if pkg is not None:
@@ -249,15 +310,15 @@ class PackagesTable(PackageTableLayout):
 
     def _show_context_menu(self, index, position=None):
         pkg = index.data(PackageTableModel.PackageRole)
-        if pkg is None or not self.has_any_settings(pkg):
+        if pkg is None or not self.isEnabled():
             return False
+        rows, marks = self.batch(pkg)
         if position is None:
             self.scrollTo(index)
             position = self.viewport().mapToGlobal(self.visualRect(index).bottomLeft())
-        self.show_pkg_actions(pkg, position)
-        return True
+        return self.show_pkg_actions(pkg, position, batch=(rows, marks), context=True)
 
-    def show_pkg_actions(self, pkg: PackageView, position=None):
+    def show_pkg_actions(self, pkg: PackageView, position=None, *, batch=((), False), context=False):
         menu_row = QMenu()
         menu_row.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
         menu_row.setObjectName('app_actions')
@@ -265,7 +326,15 @@ class PackagesTable(PackageTableLayout):
 
         names = {'history': 'app_history', 'downgrade': 'app_downgrade',
                  'ignore_updates': 'ignore_updates', 'revert_ignore_updates': 'revert_ignore_updates'}
-        for item in menu_actions(pkg, self.i18n):
+        rows, marks = batch
+        if rows:
+            for name, label, glyph, callback in self.batch_actions(rows, marks):
+                menu_row.addAction(QCustomMenuAction(menu_row, label, callback, 'batch_' + name,
+                                                     glyph_icon(glyph, self.colors['muted'])))
+            actions = ()
+        else:
+            actions = inspector_actions(pkg, self.i18n) if context else menu_actions(pkg, self.i18n)
+        for item in actions:
             icon = glyph_icon(item.glyph, self.colors['muted'])
             if item.icon_path:
                 if item.icon_path == pkg.model.get_type_icon_path():
@@ -279,10 +348,13 @@ class PackagesTable(PackageTableLayout):
                                                  button_name=names.get(item.id),
                                                  action=lambda op=item: op.run(self.window, pkg)))
 
+        if not menu_row.actions():
+            return False
         for action in menu_row.actions():
             action.triggered.connect(action.button.click)
         menu_row.adjustSize()
         menu_row.exec_(position if position is not None else QCursor.pos())
+        return True
 
     def update_package(self, pkg: PackageView):
         row = self._table_model.row_for(pkg)
@@ -345,6 +417,7 @@ class PackagesTable(PackageTableLayout):
 
     def update_packages(self, pkgs: List[PackageView], update_check_enabled: bool = True, *,
                         page: Optional[int] = None, top: Optional[PackageView] = None):
+        self._show_marks = False
         self._scroll_anchor = top
         self._current_page = page or 0
         if page is None:
@@ -436,6 +509,8 @@ class PackagesTable(PackageTableLayout):
         index = self._table_model.index(self._table_model.row_for(pkg), PackageColumn.UPDATES)
         if self.isEnabled() and self._table_model.setData(index, Qt.Checked if checked else Qt.Unchecked, Qt.CheckStateRole):
             self.window.update_bt_upgrade()
+            self._show_marks = True
+            self.activePackageUpdated.emit()
             return True
         return False
 
@@ -844,7 +919,7 @@ class PackagesTable(PackageTableLayout):
         for row in self._measurement_rows:
             model = row.model
             name = model.get_display_name().strip() or '...'
-            preferred[PackageColumn.NAME] = max(preferred[PackageColumn.NAME], bold.horizontalAdvance(name) + 14)
+            preferred[PackageColumn.NAME] = max(preferred[PackageColumn.NAME], bold.horizontalAdvance(name) + 20)
             publisher = (model.get_publisher() or '').strip() or self.i18n['unknown']
             verified = 20 if model.is_trustable() else 0
             preferred[PackageColumn.PUBLISHER] = max(preferred[PackageColumn.PUBLISHER],
