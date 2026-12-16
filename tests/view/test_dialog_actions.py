@@ -1,3 +1,4 @@
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -108,7 +109,10 @@ class DialogActionsTest(PackageWindowTest):
                     return prompt.confirmed
 
                 page.thread_save_settings.result = (True, [])
+                config = deepcopy(page.saved_config)
+                config['ui']['scale_factor'] += .25
                 with patch.object(ConfirmationDialog, 'ask', autospec=True, side_effect=answer_restart), \
+                        patch.object(page.manager.configman, 'get_config', return_value=config), \
                         patch('dylathleen.view.qt.settings.util.restart_app') as restart:
                     page._settings_saved()
                     restart.assert_not_called()
