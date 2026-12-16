@@ -6,20 +6,23 @@ import shlex
 import sys
 import time
 from io import StringIO
+from pathlib import Path
 from subprocess import Popen, SubprocessError
 from threading import Lock
 from typing import List, Optional, Tuple
 
-from PyQt5.QtCore import QThread, pyqtSignal, QCoreApplication, QSize, QTimer
+import yaml
+from PyQt5.QtCore import QThread, pyqtSignal, QCoreApplication, QFileSystemWatcher, QSize, QTimer
 from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QSystemTrayIcon, QMenu
+from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 
 from dylathleen import __app_name__, DISPLAY_NAME
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.api.http import HttpClient
 from dylathleen.commons import system
 from dylathleen.commons.update_schedule import current_minutes
-from dylathleen.context import generate_i18n
+from dylathleen.context import apply_font, generate_i18n, set_theme
+from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.tray_client import TRAY_CHECK_FILE
 from dylathleen.view.core.update import check_for_update
 from dylathleen.view.qt.about import AboutDialog
@@ -116,22 +119,7 @@ class TrayIcon(QSystemTrayIcon):
         self.logger = logger
         self.http_client = HttpClient(logger=logger)
 
-        if config['ui']['tray']['default_icon']:
-            self.icon_default = QIcon(config['ui']['tray']['default_icon'])
-        else:
-            self.icon_default = QIcon.fromTheme('dylathleen_tray_default')
-
-        if self.icon_default.isNull():
-            self.icon_default = util.get_default_icon(system=False)[1]
-
-        if config['ui']['tray']['updates_icon']:
-            self.icon_updates = QIcon(config['ui']['tray']['updates_icon'])
-        else:
-            self.icon_updates = QIcon.fromTheme('dylathleen_tray_updates')
-
-        if self.icon_updates.isNull():
-            self.icon_updates = QIcon(resource.get_path('img/logo_update.svg'))
-
+        self._load_icons(config['ui']['tray'])
         self.setIcon(self.icon_default)
 
         self.menu = QMenu()
@@ -169,6 +157,49 @@ class TrayIcon(QSystemTrayIcon):
 
         self.activated.connect(self.handle_click)
         self.set_default_tooltip()
+        self.config_manager = CoreConfigManager()
+        path = Path(self.config_manager.file_path)
+        # Watch the directory, since saving preferences replaces the YAML file atomically.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.config_watcher = QFileSystemWatcher([str(path.parent)], self)
+        self.config_watcher.directoryChanged.connect(self._settings_changed)
+
+    def _load_icons(self, config):
+        default = config['default_icon']
+        updates = config['updates_icon']
+        self.icon_default = QIcon(default) if default else QIcon.fromTheme('dylathleen_tray_default')
+        self.icon_updates = QIcon(updates) if updates else QIcon.fromTheme('dylathleen_tray_updates')
+        if self.icon_default.isNull():
+            self.icon_default = util.get_default_icon(system=False)[1]
+        if self.icon_updates.isNull():
+            self.icon_updates = QIcon(resource.get_path('img/logo_update.svg'))
+
+    def _settings_changed(self):
+        try:
+            config = self.config_manager.get_config()
+        except (OSError, ValueError, yaml.YAMLError):
+            self.logger.exception('Could not reload tray preferences')
+            return
+        ui, previous = config['ui'], self.app_config['ui']
+        self.update_notification = bool(config['system']['notifications'])
+        if ui['tray'] != previous['tray']:
+            self._load_icons(ui['tray'])
+            self.setIcon(self.icon_updates if self.last_updates else self.icon_default)
+        fields = ('font_family', 'font_size', 'font_style')
+        app = QApplication.instance()
+        font_changed = any(ui[key] != previous[key] for key in fields)
+        if font_changed:
+            apply_font(app, *(ui[key] for key in fields))
+        if font_changed or ui['theme'] != previous['theme']:
+            set_theme(ui['theme'], app, self.logger)
+        if config['locale'] != self.app_config['locale']:
+            self.i18n = generate_i18n(config, resource.get_path('locale/tray'))
+            for action, key in ((self.action_manage, 'tray.action.manage'), (self.action_settings, 'tray.settings'),
+                                (self.action_about, 'tray.action.about'), (self.action_exit, 'tray.action.exit')):
+                action.setText(self.i18n[key].capitalize() if key == 'tray.settings' else self.i18n[key])
+            self.update_thread.i18n = self.i18n
+            self.set_default_tooltip()
+        self.app_config = config
 
     def set_default_tooltip(self):
         self.setToolTip(f"{self.i18n['tray.action.manage']} ({DISPLAY_NAME})")

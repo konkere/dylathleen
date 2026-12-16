@@ -627,6 +627,7 @@ class ManageWindow(QWidget):
         table.setMinimumHeight(table.horizontalHeader().sizeHint().height()
                                + table.verticalHeader().defaultSectionSize()
                                + table.horizontalScrollBar().sizeHint().height() + 2 * table.frameWidth())
+        table._schedule_layout()
         self._apply_view()
 
     def _change_view(self, mode: str):

@@ -26,7 +26,7 @@ def new_qt_application(app_config: dict, logger: Logger, quit_on_last_closed: bo
 
     ui = app_config['ui']
     app.setStyle('Fusion')
-    apply_font(app, ui.get('font_family'), ui.get('font_size'))
+    apply_font(app, ui.get('font_family'), ui.get('font_size'), ui.get('font_style'))
     set_theme(ui['theme'], app, logger)
     return app
 
@@ -57,13 +57,20 @@ def apply_style_sheet(app: QApplication, style_sheet: str):
         app.setStyleSheet(style_sheet)
 
 
-def apply_font(app: QApplication, family=None, size=None):
+def apply_font(app: QApplication, family=None, size=None, style=None):
     """Missing or unavailable preferences independently restore the desktop defaults."""
     if app.property('system_font') is None:
         app.setProperty('system_font', app.font())
     font = QFont(app.property('system_font'))
-    if isinstance(family, str) and family.strip() in QFontDatabase().families():
-        font.setFamily(family.strip())
+    family = family.strip() if isinstance(family, str) else ''
+    fonts = QFontDatabase()
+    if family in fonts.families():
+        font.setFamily(family)
+    if style in fonts.styles(font.family()):
+        selected = fonts.font(font.family(), style, max(1, font.pointSize()))
+        font.setWeight(selected.weight())
+        font.setStyle(selected.style())
+        font.setStyleName(selected.styleName())
     if type(size) in (float, int) and 0 < size <= 512:
         font.setPointSizeF(size)
     with no_cyclic_collection():

@@ -1,6 +1,7 @@
 import datetime
 from threading import Lock
 from typing import Optional
+from weakref import WeakSet
 
 from dylathleen.api.abstract.cache import MemoryCache, MemoryCacheFactory
 
@@ -40,6 +41,9 @@ class DefaultMemoryCache(MemoryCache):
             self.lock.release()
 
     def get(self, key: str, lock: bool = True):
+        if lock:
+            with self.lock:
+                return self.get(key, lock=False)
         if key and self.is_enabled():
             val = self._cache.get(key)
 
@@ -47,27 +51,25 @@ class DefaultMemoryCache(MemoryCache):
                 expiration = val.get('expires_at')
 
                 if expiration and expiration <= datetime.datetime.utcnow():
-                    if lock:
-                        self.lock.acquire()
-
                     del self._cache[key]
-
-                    if lock:
-                        self.lock.release()
 
                     return None
 
                 return val['val']
 
     def delete(self, key):
-        if key and self.is_enabled():
-            if key in self._cache:
-                self.lock.acquire()
-                del self._cache[key]
-                self.lock.release()
+        with self.lock:
+            self._cache.pop(key, None)
 
     def keys(self):
-        return set(self._cache.keys()) if self.is_enabled() else set()
+        with self.lock:
+            return set(self._cache) if self.is_enabled() else set()
+
+    def set_expiration(self, seconds):
+        with self.lock:
+            if self.expiration_time != seconds:
+                self.expiration_time = seconds
+                self._cache.clear()
 
     def clean_expired(self):
         if self.is_enabled():
@@ -83,6 +85,15 @@ class DefaultMemoryCacheFactory(MemoryCacheFactory):
         """
         super(DefaultMemoryCacheFactory, self).__init__()
         self.expiration_time = expiration_time
+        self._default_caches = WeakSet()
 
     def new(self, expiration: Optional[int] = None) -> MemoryCache:
-        return DefaultMemoryCache(expiration if expiration is not None else self.expiration_time)
+        cache = DefaultMemoryCache(expiration if expiration is not None else self.expiration_time)
+        if expiration is None:
+            self._default_caches.add(cache)
+        return cache
+
+    def set_expiration(self, seconds):
+        self.expiration_time = seconds
+        for cache in self._default_caches:
+            cache.set_expiration(seconds)

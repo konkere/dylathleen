@@ -1,11 +1,12 @@
 import gc
 import logging
+import os
 from html import escape
 
-from PyQt5.QtCore import Qt, QThread
-from PyQt5.QtGui import QKeySequence
+from PyQt5.QtCore import Qt, QThread, QSignalBlocker
+from PyQt5.QtGui import QFontDatabase, QKeySequence
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QApplication, QListWidget, QStackedWidget, \
-    QLineEdit, QListWidgetItem, QShortcut, QDialog, QLabel, QSpinBox
+    QLineEdit, QListWidgetItem, QShortcut, QDialog, QLabel, QSpinBox, QComboBox
 
 from dylathleen.api.abstract.controller import SoftwareManager
 from dylathleen.api.abstract.view import MessageType, FormComponent
@@ -21,7 +22,7 @@ from dylathleen.view.qt.font_picker import FontPicker
 from dylathleen.view.qt.inspector import InventorySummary
 from dylathleen.view.qt.inventory_snapshot import load_inventory
 from dylathleen.view.qt.pages import WorkspacePage
-from dylathleen.view.qt.qt_utils import restore_window_geometry, save_window_geometry
+from dylathleen.view.qt.qt_utils import no_cyclic_collection, restore_window_geometry, save_window_geometry
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.settings_form import FontSize, FormLabel, FormPage, combo, number
 from dylathleen.view.qt.thread import AsyncAction
@@ -81,6 +82,7 @@ class LeaveSettingsDialog(QDialog):
 
 
 class SettingsPage(WorkspacePage):
+    STARTUP_FIELDS = {'locale': (), 'hdpi': ('ui',), 'auto_scale': ('ui',), 'scale_factor': ('ui',)}
     SECTIONS = {
         'general': ('locale', 'boot.load_apps', 'sys_notify'),
         'appearance': ('hdpi', 'auto_scale', 'scalef', 'table_max', 'down_icons', 'def_icon', 'up_icon'),
@@ -103,6 +105,8 @@ class SettingsPage(WorkspacePage):
         tabs = view.component
         self.appearance = tabs.get_tab('core.ui').get_content().appearance
         self.original = self.appearance.copy()
+        self.applied_appearance = self.original.copy()
+        self.saved_config = self.manager.configman.get_config()
         self.thread_save_settings = SaveSettings(view, self.i18n)
         self.thread_save_settings.finished.connect(self._settings_saved)
         self.thread_save_settings.signal_root_password.connect(self._ask_root_password)
@@ -272,9 +276,23 @@ class SettingsPage(WorkspacePage):
         system = self.i18n['prefs.system']
         theme = combo([(self.i18n['theme.' + k], k, None) for k in WORKSPACE_PALETTES], prefs['theme'])
         family = FontPicker(system, prefs['font_family'], self.i18n['prefs.font_search'])
+        style = QComboBox()
+        fonts = QFontDatabase()
+
+        def styles(current):
+            app = QApplication.instance()
+            system_font = app.property('system_font') or app.font()
+            with QSignalBlocker(style):
+                style.clear()
+                style.addItem(system, None)
+                for name in fonts.styles(family.currentData() or system_font.family()):
+                    style.addItem(name, name)
+                style.setCurrentIndex(max(0, style.findData(current)))
+
+        styles(prefs['font_style'])
         size = number(prefs['font_size'] or 0, ' ' + self.i18n['prefs.pt'], high=512, spin_type=FontSize)
         size.setSpecialValueText(system)
-        for key, box in (('theme', theme), ('family', family)):
+        for key, box in (('theme', theme), ('family', family), ('font_style', style)):
             page.field(key, self.i18n['prefs.' + key], None, box, box.currentData)
         page.field('size', self.i18n['prefs.size'], None, size, size.value)
 
@@ -283,15 +301,27 @@ class SettingsPage(WorkspacePage):
             self._apply(prefs)
 
         theme.currentIndexChanged.connect(lambda: preview('theme', theme.currentData()))
-        family.currentIndexChanged.connect(lambda: preview('font_family', family.currentData()))
+        def change_family():
+            prefs['font_family'] = family.currentData()
+            styles(prefs['font_style'])
+            preview('font_style', style.currentData())
+
+        family.currentIndexChanged.connect(change_family)
+        style.currentIndexChanged.connect(lambda: preview('font_style', style.currentData()))
         size.valueChanged.connect(lambda value: preview('font_size', value or None))
 
     def _apply(self, prefs):
         app = QApplication.instance()
-        apply_font(app, prefs['font_family'], prefs['font_size'])
-        set_theme(prefs['theme'], app, logging.getLogger(__name__))
-        if not self.standalone:
-            apply_workspace_style(self.host, prefs['theme'])
+        with no_cyclic_collection():
+            if any(prefs[key] != self.applied_appearance[key] for key in ('font_family', 'font_size', 'font_style')):
+                apply_font(app, prefs['font_family'], prefs['font_size'], prefs['font_style'])
+                self.host.setFont(app.font())
+                self.setFont(app.font())
+            set_theme(prefs['theme'], app, logging.getLogger(__name__))
+            if not self.standalone:
+                apply_workspace_style(self.host, prefs['theme'])
+                self.host.fit_workspace_font()
+        self.applied_appearance = prefs.copy()
         self._fit_sidebar()
 
     def cancel(self):
@@ -351,30 +381,53 @@ class SettingsPage(WorkspacePage):
             return
         self.accepted = True
         self.original = self.appearance.copy()
+        config = self.manager.configman.get_config()
+        restart = self.restart_fields(self.saved_config, config)
+        backends_changed = any(page.changed() for key, page in self.forms.items() if key.startswith('backend.'))
+        self.manager.apply_config(config)
         if 'backend.common' in self.forms and self.forms['backend.common'].changed():
             # Drop disabled entries even when the owner restarts instead of reloading.
             summary = InventorySummary() if self.standalone else self.host.inspector.summary
             summary.configure(self.manager)
             load_inventory(summary.enabled, prune=True)
         if self.standalone:
-            ConfirmationDialog(self.i18n['success'], self.i18n['settings.changed.success.warning'], self.i18n,
-                               deny_button=False).ask()
+            if restart:
+                ConfirmationDialog(self.i18n['success'], self._restart_message(restart, offer_restart=False), self.i18n,
+                                   confirmation_label=self.i18n['close'].capitalize(), deny_button=False).ask()
             self.saving = False
             self.host.close()
             return
         host = self.host
-        host.config.update(self.manager.configman.get_config())
-        if ConfirmationDialog(self.i18n['settings'], self.i18n['prefs.restart'], self.i18n).ask():
+        host.config.update(config)
+        host.table_apps.set_download_icons(bool(config['download']['icons']))
+        host.icon_cache.set_expiration(int(config['memory_cache']['icon_expiration']))
+        if restart and ConfirmationDialog(self.i18n['settings'], self._restart_message(restart), self.i18n).ask():
             self.saving = False
             host.leave_page()
+            if 'auto_scale' in restart and not config['ui']['auto_scale']:
+                os.environ.pop('QT_AUTO_SCREEN_SCALE_FACTOR', None)
             util.restart_app()
             return
-        if any(page.changed() for key, page in self.forms.items() if key.startswith('backend.')):
+        if backends_changed:
             self.reload_thread = ReloadManagePanel(self.manager)
             self.reload_thread.finished.connect(self._finish)
             self.reload_thread.start()
         else:
             self._finish()
+
+    @classmethod
+    def restart_fields(cls, before, after):
+        return tuple(key for key, path in cls.STARTUP_FIELDS.items()
+                     if (before[path[0]] if path else before)[key] != (after[path[0]] if path else after)[key])
+
+    def _restart_message(self, fields, *, offer_restart=True):
+        reasons = []
+        if 'locale' in fields:
+            reasons.append(self.i18n['prefs.restart.locale'])
+        if any(field != 'locale' for field in fields):
+            reasons.append(self.i18n['prefs.restart.scale'])
+        heading = 'prefs.restart' if offer_restart else 'prefs.restart.notice'
+        return '<br>'.join((self.i18n[heading], *reasons))
 
     def _finish(self):
         self.saving = False

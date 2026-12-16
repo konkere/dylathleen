@@ -1,4 +1,3 @@
-import os
 from html import escape
 import time
 import traceback
@@ -37,7 +36,7 @@ def backend_icon(key):
 class InterfacePanel(PanelComponent):
     def __init__(self, form, ui):
         super().__init__([form], id_='interface')
-        self.appearance = {key: ui.get(key) for key in ('theme', 'font_family', 'font_size')}
+        self.appearance = {key: ui.get(key) for key in ('theme', 'font_family', 'font_style', 'font_size')}
 
 
 class GenericSettingsManager(SettingsController):
@@ -408,13 +407,7 @@ class GenericSettingsManager(SettingsController):
         core_config['ui']['hdpi'] = ui_form.get_component('hdpi', SingleSelectComponent).get_selected()
 
         core_config['ui'].update(ui.appearance)
-        previous_autoscale = core_config['ui']['auto_scale']
-
         core_config['ui']['auto_scale'] = ui_form.get_component('auto_scale', SingleSelectComponent).get_selected()
-
-        if previous_autoscale and not core_config['ui']['auto_scale']:
-            self.logger.info("Deleting environment variable QT_AUTO_SCREEN_SCALE_FACTOR")
-            os.environ.pop('QT_AUTO_SCREEN_SCALE_FACTOR', None)
 
         core_config['ui']['scale_factor'] = ui_form.get_component('scalef').value / 100
 

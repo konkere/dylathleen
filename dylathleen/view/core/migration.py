@@ -36,6 +36,8 @@ def _appearance(source):
         values['theme'] = workspace_theme_key(theme)
     if 'font_family' in ui and (ui['font_family'] is None or isinstance(ui['font_family'], str)):
         values['font_family'] = ui['font_family']
+    if 'font_style' in ui and (ui['font_style'] is None or isinstance(ui['font_style'], str)):
+        values['font_style'] = ui['font_style']
     size = ui.get('font_size')
     if 'font_size' in ui and (size is None or (type(size) in (float, int) and 0 < size <= 512)):
         values['font_size'] = size

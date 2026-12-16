@@ -1,6 +1,6 @@
 from collections import Counter
 
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import QPoint, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QIcon, QPalette
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QFrame, QGroupBox, QHBoxLayout, QLabel,
                              QPushButton, QShortcut, QSizePolicy, QVBoxLayout, QWidget)
@@ -122,9 +122,9 @@ class UpgradePreviewQt(QWidget):
             if pkg.description:
                 card.addWidget(WrappedLabel(description_text(pkg.description)))
         elif requirements:
-            toggle = QCheckBox(tr['manage_window.checkbox.show_details'])
-            toggle.setObjectName('upgrade_details_toggle')
-            layout.addWidget(toggle)
+            self.toggle = QCheckBox(tr['manage_window.checkbox.show_details'])
+            self.toggle.setObjectName('upgrade_details_toggle')
+            layout.addWidget(self.toggle)
             self.details = QWidget()
             rows = QVBoxLayout(self.details)
             rows.setContentsMargins(0, 0, 0, 0)
@@ -135,7 +135,7 @@ class UpgradePreviewQt(QWidget):
                 _target_fields(row, req, tr)
             self.details.hide()
             layout.addWidget(self.details)
-            toggle.toggled.connect(self.details.setVisible)
+            self.toggle.toggled.connect(self.details.setVisible)
 
     @staticmethod
     def _row(parent, alternate):
@@ -196,7 +196,15 @@ class UpgradeConfirmation(QWidget):
             elif widget is not preview:
                 preview.add_consequence(widget)
         form.addStretch()
-        dialog_body(self, content)
+        scroll = dialog_body(self, content)
+        if preview is not None and hasattr(preview, 'details'):
+            def reveal_details():
+                if preview.toggle.isChecked():
+                    scroll.verticalScrollBar().setValue(preview.details.mapTo(content, QPoint()).y())
+
+            reveal = QTimer(self, singleShot=True)
+            reveal.timeout.connect(reveal_details)
+            preview.toggle.toggled.connect(lambda expanded: reveal.start(0) if expanded else reveal.stop())
 
         buttons = QHBoxLayout()
         layout.addLayout(buttons)

@@ -76,6 +76,15 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
     def reset_cache(self):
         if self._available_cache is not None:
             self._available_cache = {}
+        self.working_managers.clear()
+
+    def apply_config(self, config):
+        self.config.update(config)
+        self.context.download_icons = bool(config['download']['icons'])
+        self.context.cache_factory.set_expiration(int(config['memory_cache']['data_expiration']))
+        check_once = config['system']['single_dependency_checking']
+        if (self._available_cache is not None) != check_once:
+            self._available_cache = {} if check_once else None
             self.working_managers.clear()
 
     def _can_work(self, man: SoftwareManager):

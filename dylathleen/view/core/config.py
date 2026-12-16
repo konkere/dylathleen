@@ -62,6 +62,7 @@ class CoreConfigManager(YAMLConfigManager):
                 "scale_factor": 1.0,
                 'theme': DEFAULT_THEME,
                 'font_family': None,
+                'font_style': None,
                 'font_size': None,  # points, independent of the Qt scale factor
 
             },

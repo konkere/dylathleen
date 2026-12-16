@@ -137,10 +137,12 @@ class ConfirmationDialogTest(TestCase):
                 self.assertTrue(note.wordWrap())
                 self.assertGreaterEqual(note.heightForWidth(note.width()), note.fontMetrics().height())
                 self.assertGreaterEqual(note.height(), note.heightForWidth(note.width()))
-                if needs_scroll:
-                    scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
-                extent = note.mapTo(scroll.viewport(), QPoint(0, note.height())).y()
-                self.assertLessEqual(extent, scroll.viewport().height())
+                top = preview.details.mapTo(scroll.viewport(), QPoint()).y()
+                self.assertLess(top, scroll.viewport().height())
+                self.assertGreaterEqual(top, 0)
+                self.assertEqual(scroll.verticalScrollBar().value(),
+                                 min(preview.details.mapTo(scroll.widget(), QPoint()).y(),
+                                     scroll.verticalScrollBar().maximum()))
                 self.assertLessEqual(dialog.height(), work_area.height())
                 dialog.close()
 

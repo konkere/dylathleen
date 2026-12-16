@@ -16,7 +16,7 @@ from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustom
 from dylathleen.view.qt.package_actions import detail_actions, inspector_actions, installation_action, menu_actions, \
     select_upgrade_targets
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
-from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
+from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, can_mark_update, is_installed_runtime
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
 from dylathleen.view.qt.runtime_usage import RuntimeUsage
 from dylathleen.view.qt.thread import URLFileDownloader
@@ -223,8 +223,7 @@ class PackagesTable(PackageTableLayout):
     def batch(self, context=None):
         rows = self.selected_packages()
         if len(rows) > 1:
-            if context is None or any(row is context for row in rows):
-                return rows, False
+            return rows, False
         elif self._show_marks or context is not None:
             rows = self.marked_updates()
             if len(rows) > 1 and (context is None or any(row is context for row in rows)):
@@ -233,17 +232,19 @@ class PackagesTable(PackageTableLayout):
 
     def batch_actions(self, rows, marks):
         # Freeze the scope of the menu. Recheck both the selection and eligibility on activation.
-        targets = select_upgrade_targets(rows)
+        targets = select_upgrade_targets(rows, explicit_package=not marks)
+        markable = tuple(row for row in rows if can_mark_update(row))
 
         def still_selected():
             current = self.marked_updates() if marks else self.selected_packages()
             return self.isEnabled() and tuple(map(id, current)) == tuple(map(id, rows))
 
         def run():
-            if still_selected() and tuple(map(id, select_upgrade_targets(rows))) == tuple(map(id, targets)):
-                self.window._start_upgrade(rows)
+            current = select_upgrade_targets(rows, explicit_package=not marks)
+            if still_selected() and tuple(map(id, current)) == tuple(map(id, targets)):
+                self.window._start_upgrade(rows, explicit_package=not marks)
 
-        def clear():
+        def set_marks(checked):
             if not still_selected():
                 return
             if marks:
@@ -252,14 +253,24 @@ class PackagesTable(PackageTableLayout):
                 model = self._table_model
                 model.dataChanged.emit(model.index(0, PackageColumn.UPDATES),
                                        model.index(model.rowCount() - 1, PackageColumn.UPDATES), [Qt.CheckStateRole])
-                self.window.update_bt_upgrade()
-            self._show_marks = False
-            self.clearSelection()
+                self._show_marks = False
+                self.clearSelection()
+            else:
+                for row in rows:
+                    index = self._table_model.index(self._table_model.row_for(row), PackageColumn.UPDATES)
+                    self._table_model.setData(index, Qt.Checked if checked else Qt.Unchecked, Qt.CheckStateRole)
+            self.window.update_bt_upgrade()
             self.activePackageUpdated.emit()
 
         if targets:
             yield 'upgrade', self.i18n['batch.upgrade'].format(len(targets)), 'circle-arrow-up', run
-        yield 'clear', self.i18n['batch.clear'].format(len(rows)), 'list', clear
+        if not marks and not self.isColumnHidden(PackageColumn.UPDATES):
+            unchecked = sum(not row.update_checked for row in markable)
+            if unchecked:
+                yield 'mark', self.i18n['batch.mark'].format(unchecked), 'circle-check', lambda: set_marks(True)
+        checked = len(rows) if marks else sum(row.update_checked for row in markable)
+        if checked and not self.isColumnHidden(PackageColumn.UPDATES):
+            yield 'clear', self.i18n['batch.clear'].format(checked), 'list', lambda: set_marks(False)
 
     def mousePressEvent(self, event):
         # A context click on another row must not replace the user's multi-selection.
@@ -385,7 +396,7 @@ class PackagesTable(PackageTableLayout):
     def _update_pkg_icon(self, url: str, content: Optional[bytes], target):
         pkg, model = target
         row = self._table_model.row_for(pkg)
-        if not content or row < 0 or pkg.model is not model or model.icon_url != url:
+        if not self.download_icons or not content or row < 0 or pkg.model is not model or model.icon_url != url:
             return
 
         icon_data = self.icon_cache.get(url)
@@ -430,11 +441,8 @@ class PackagesTable(PackageTableLayout):
             self.setEnabled(True)
             self.setColumnHidden(PackageColumn.UPDATES, not (pkgs and update_check_enabled))
             active_row = -1
-            icon_targets = [pkg for pkg in pkgs if self._should_download_icon(pkg)] if self.download_icons else ()
-            if icon_targets:
-                downloader = self._start_file_downloader()
-                for pkg in icon_targets:
-                    downloader.get(pkg.model.icon_url, (pkg, pkg.model))
+            if self.download_icons:
+                self._download_package_icons(pkgs)
 
             for row, pkg in enumerate(pkgs):
                 self._update_row(row)
@@ -994,6 +1002,23 @@ class PackagesTable(PackageTableLayout):
         downloader.finished.connect(self._finish_file_downloader)
         downloader.start()
         return downloader
+
+    def set_download_icons(self, enabled):
+        if self.download_icons == enabled:
+            return
+        self.download_icons = enabled
+        if enabled:
+            model = self._table_model
+            self._download_package_icons(model.package_at(row) for row in range(model.rowCount()))
+        else:
+            self.stop_file_downloader()
+
+    def _download_package_icons(self, packages):
+        targets = [pkg for pkg in packages if self._should_download_icon(pkg)]
+        if targets:
+            downloader = self._start_file_downloader()
+            for pkg in targets:
+                downloader.get(pkg.model.icon_url, (pkg, pkg.model))
 
     def _finish_file_downloader(self):
         downloader = self.sender()

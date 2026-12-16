@@ -1002,6 +1002,7 @@ class PackageListTest(PackageWindowTest):
         self.assertIs(table.active_package(), second)
         card = inspector.widget()
         svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle r="6"/></svg>'
+        table.download_icons = True
 
         with (patch.object(table, 'update_package', wraps=table.update_package) as update,
               patch.object(table, '_update_icon', wraps=table._update_icon) as paint,

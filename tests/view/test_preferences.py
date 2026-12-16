@@ -2,11 +2,12 @@ from copy import deepcopy
 from unittest.mock import patch
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QFont
+from PyQt5.QtGui import QFont, QFontDatabase, QFontInfo
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QPushButton, QComboBox, QSpinBox, QLabel, QStyle, QStyleOptionSpinBox
 
 from dylathleen.view.qt.font_picker import FontPicker
+from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.qt.settings import SettingsPage, LeaveSettingsDialog, SettingsWindow
 from dylathleen.view.qt.settings_form import Switch
 from dylathleen.view.util.translation import get_available_keys, get_locale_keys
@@ -56,7 +57,7 @@ class PreferencesTest(PackageWindowTest):
         p.findChild(QSpinBox, 'updates_interval').setValue(60)
         p.findChild(Switch, 'sys_notify').click()
         p.findChild(QComboBox, 'theme').setCurrentIndex(1)
-        with patch('dylathleen.view.qt.settings.ConfirmationDialog.ask', return_value=False), \
+        with patch('dylathleen.view.qt.settings.ConfirmationDialog.ask', return_value=False) as restart, \
                 patch('dylathleen.view.qt.settings.dialog.show_message') as error, \
                 patch.object(self.window.manager, 'managers', []):
             p.save()
@@ -64,12 +65,60 @@ class PreferencesTest(PackageWindowTest):
             self.assertTrue(p.thread_save_settings.wait(3000))
             QTest.qWait(40)
             error.assert_not_called()
+            restart.assert_not_called()
             self.assertIsNone(self.window.current_page)
             self.assertFalse(self.data['system']['notifications'])
             self.window.show_settings()
             reopened = self.window.current_page
             self.assertEqual(1, reopened.findChild(QComboBox, 'theme').currentIndex())
             self.assertFalse(reopened.findChild(Switch, 'sys_notify').isChecked())
+
+    def test_font_family_style_and_size_apply_to_live_widgets_and_survive_save(self):
+        w = self.window
+        self.refresh_installed([FlatpakApplication(id='org.app', name='Application', installed=True, update=True)])
+        p = self.open()
+        original = self.qt.font()
+        original_button_size = QFontInfo(w.view_button.font()).pixelSize()
+        self.addCleanup(self.qt.setFont, original)
+        p.nav.setCurrentRow(1)
+        family = p.findChild(FontPicker, 'family')
+        styles = p.findChild(QComboBox, 'font_style')
+        candidate = next((name, style) for name in ('DejaVu Sans', 'Liberation Sans', 'Ubuntu')
+                         for style in QFontDatabase().styles(name) if style in ('Italic', 'Oblique'))
+        family.setCurrentIndex(family.findData(candidate[0]))
+        styles.setCurrentIndex(styles.findData(candidate[1]))
+        p.findChild(QSpinBox, 'size').setValue(16)
+        QTest.qWait(20)
+        widgets = [w.table_apps, w.table_apps.horizontalHeader(), w.view_button, p.search]
+        for widget in widgets:
+            info = QFontInfo(widget.font())
+            self.assertEqual(candidate[0], info.family(), widget.objectName())
+            self.assertTrue(info.italic(), widget.objectName())
+        self.assertEqual(16, p.search.font().pointSize())
+        self.assertGreater(QFontInfo(w.view_button.font()).pixelSize(), original_button_size)
+        with patch('dylathleen.view.qt.settings.ConfirmationDialog.ask') as restart, \
+                patch.object(w.manager, 'managers', []):
+            p.save()
+            self.assertTrue(p.thread_save_settings.wait(3000))
+            QTest.qWait(30)
+            restart.assert_not_called()
+        self.assertEqual((candidate[0], candidate[1], 16), tuple(self.data['ui'][key]
+                         for key in ('font_family', 'font_style', 'font_size')))
+        self.assertTrue(w.table_apps.isVisible())
+        self.assertEqual(candidate[0], QFontInfo(w.table_apps.font()).family())
+
+    def test_restart_prompts_only_for_locale_or_qt_startup_scaling(self):
+        p = self.open()
+        after = deepcopy(self.data)
+        after['ui'].update(theme='workspace-dark', font_family='Ubuntu', font_style='Bold', font_size=16)
+        after['system']['notifications'] = not after['system']['notifications']
+        after['download']['icons'] = not after['download']['icons']
+        after['memory_cache'].update(data_expiration=300, icon_expiration=120)
+        after['boot']['load_apps'] = not after['boot']['load_apps']
+        self.assertEqual((), p.restart_fields(self.data, after))
+        after['locale'] = 'ru'
+        after['ui']['scale_factor'] = 1.5
+        self.assertEqual(('locale', 'scale_factor'), p.restart_fields(self.data, after))
 
     def test_languages_and_font_search(self):
         self.assertEqual(set('ca de en es fr it pt ru tr zh'.split()), get_available_keys())
