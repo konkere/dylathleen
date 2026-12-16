@@ -19,6 +19,7 @@ from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.package_actions import inspector_actions
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES, summarize_packages
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
+from dylathleen.view.qt.runtime_usage import RuntimeUsage
 from dylathleen.view.qt.workspace_icons import glyph_pixmap
 from dylathleen.view.qt.view_model import PackageViewStatus
 from dylathleen.view.util import resource
@@ -308,6 +309,8 @@ class PackageInspector(QScrollArea):
         self._switch = None
         self._batch = False
         self._resume_focus = None
+        self._runtime_usage = False
+        self._runtime_return_offset = 0
         self.hide()
 
     def render(self, force=False):
@@ -328,6 +331,7 @@ class PackageInspector(QScrollArea):
         focus = self._focused_name()
         if changed:
             self.state = self.INFORMATIVE
+            self._runtime_usage = False
         self._batch = bool(batch)
         self.active = row
         self._active_key = row.key if row is not None else None
@@ -355,18 +359,42 @@ class PackageInspector(QScrollArea):
                 layout.addWidget(button)
         elif row is None:
             self._overview(layout)
+        elif self._runtime_usage and row.model.runtime_apps is not None:
+            layout.addWidget(RuntimeUsage(row.model, self.i18n, back=self._close_runtime_usage))
         else:
+            self._runtime_usage = False
             self._card(layout, row)
         if row is None:
             layout.addStretch(1)
         self.setWidget(body)
         body.show()
         self.verticalScrollBar().setValue(scroll)
-        if offset:
+        if offset and not self._runtime_usage:
             body.findChild(QScrollArea, 'inspector_details').verticalScrollBar().setValue(offset)
         self._link_focus()
         if focus is not None:
             self._refocus(focus, None if changed else self._switch)
+
+    def show_runtime_usage(self):
+        row = self.table.active_package()
+        if (self._runtime_usage or row is None or not isinstance(row.model, FlatpakApplication)
+                or row.model.runtime_apps is None or self._batch):
+            return
+        details = self.widget().findChild(QScrollArea, 'inspector_details')
+        self._runtime_return_offset = details.verticalScrollBar().value() if details else 0
+        self._runtime_usage = True
+        self.render(force=True)
+        self.widget().findChild(QPushButton, 'runtime_usage_back').setFocus()
+
+    def _close_runtime_usage(self):
+        self._runtime_usage = False
+        self.render(force=True)
+        details = self.widget().findChild(QScrollArea, 'inspector_details')
+        if details:
+            details.verticalScrollBar().setValue(self._runtime_return_offset)
+            button = details.findChild(QPushButton, 'inspector_runtime_apps')
+            if button:
+                button.setFocus()
 
     def show_state(self, state):
         if state == self.state:
@@ -697,9 +725,14 @@ class PackageInspector(QScrollArea):
             self._field(layout, 'Ref', model.ref or model.branch)
             self._field(layout, 'Runtime', model.required_runtime)
             if model.runtime:
-                apps = (tr['flatpak.runtime.unknown'] if model.runtime_apps is None
-                        else tr['flatpak.runtime.apps'].format(len(model.runtime_apps)))
-                layout.addWidget(WrappedLabel(apps))
+                if model.runtime_apps is None:
+                    layout.addWidget(WrappedLabel(tr['flatpak.runtime.unknown']))
+                else:
+                    button = self._track(ActionButton('inspector_runtime_apps',
+                                                      tr['flatpak.runtime.apps'].format(len(model.runtime_apps)),
+                                                      self.glyph_icon('layout-grid')))
+                    button.clicked.connect(self.show_runtime_usage)
+                    layout.addWidget(button)
                 if model.pin_rules is None:
                     layout.addWidget(WrappedLabel(tr['flatpak.pin.unknown']))
                 elif not model.pin_rules:

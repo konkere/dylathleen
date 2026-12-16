@@ -128,3 +128,6 @@ QFrame#upgrade_target[alternate="true"] { background: $stripe; }
 QFrame#upgrade_notice { border-left: 2px solid $line; }
 QGroupBox#upgrade_group { margin-top: 0; padding-top: 0; }
 QCheckBox#upgrade_details_toggle { border-top-color: $line; padding-top: 4px; }
+
+QFrame#runtime_usage { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
+QLabel#runtime_usage_title { color: $accent; font-size: ${title}px; font-weight: 700; }

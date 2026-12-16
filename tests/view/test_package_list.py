@@ -30,6 +30,7 @@ from dylathleen.view.qt.inspector import WrappedLabel
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from dylathleen.view.qt.package_table_delegate import ElidedLabel
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel
+from dylathleen.view.qt.runtime_usage import RuntimeUsage
 from dylathleen.view.qt.view_model import PackageView, package_view_key
 from dylathleen.view.qt.window import BT_INSTALLED, BT_REFRESH, SEARCH_BAR
 from dylathleen.view.util.translation import get_locale_keys
@@ -946,9 +947,40 @@ class PackageListTest(PackageWindowTest):
             self.assertIs(row.model, runtime)
             self.assertEqual('pin_runtime', action.manager_method)
 
-        with patch('dylathleen.view.qt.apps_table.QMessageBox.information') as info:
+        for mode in ('normal', 'compact'):
+            window._change_view(mode)
             QTest.mouseClick(usage, Qt.LeftButton)
-            self.assertIn('app/org.example.App/x86_64/stable', info.call_args.args[2])
+            popup = QApplication.activePopupWidget()
+            self.assertIsInstance(popup, RuntimeUsage)
+            self.assertIn(runtime.ref, popup.details.toPlainText())
+            self.assertIn('app/org.example.App/x86_64/stable', popup.details.toPlainText())
+            self.assertTrue(popup.screen().availableGeometry().contains(popup.geometry()))
+            QTest.keyClick(popup.details, Qt.Key_Escape)
+            self.assertFalse(popup.isVisible())
+
+    def test_runtime_usage_in_inspector_scrolls_copies_and_returns_to_the_card(self):
+        panel = self.full_view()
+        runtime = FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
+                                     branch='24.08', installation='user', ref='runtime/org.example.Platform/x86_64/24.08',
+                                     extension_parents=['org.example.Parent'],
+                                     runtime_apps=[('App', f'app/org.example.App{i}/x86_64/stable', 'user')
+                                                   for i in range(50)])
+        self.refresh_installed([runtime])
+        self.window.table_apps.selectRow(0)
+        button = panel.findChild(QPushButton, 'inspector_runtime_apps')
+        button.click()
+        usage = panel.findChild(RuntimeUsage)
+        self.assertTrue(usage.isVisible())
+        text = usage.details.toPlainText()
+        for value in (runtime.ref, 'org.example.Parent', 'App49', '50'):
+            self.assertIn(value, text)
+        self.assertEqual(0, usage.details.horizontalScrollBar().maximum())
+        self.assertGreater(usage.details.verticalScrollBar().maximum(), 0)
+        usage.findChild(QPushButton, 'runtime_usage_copy').click()
+        self.assertEqual(text, QApplication.clipboard().text())
+        usage.findChild(QPushButton, 'runtime_usage_back').click()
+        self.assertIs(panel.active.model, runtime)
+        self.assertTrue(panel.widget().findChild(QPushButton, 'inspector_runtime_apps').isVisible())
 
     def test_late_metadata_and_icons_cannot_land_on_another_page_or_scope(self):
         window = self.window

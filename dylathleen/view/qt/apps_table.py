@@ -6,7 +6,7 @@ from typing import Iterable, List, Optional
 from PyQt5.QtCore import QEvent, QRectF, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer, pyqtSignal
 from PyQt5.QtGui import QFont, QFontMetrics, QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, QToolButton, QWidget, \
-    QStyle, QStyleOptionToolButton, QHeaderView, QMessageBox, QLabel, QHBoxLayout, QSizePolicy
+    QStyle, QStyleOptionToolButton, QHeaderView, QLabel, QHBoxLayout, QSizePolicy
 
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.model import PackageStatus
@@ -18,6 +18,7 @@ from dylathleen.view.qt.package_actions import detail_actions, inspector_actions
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, is_installed_runtime
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
+from dylathleen.view.qt.runtime_usage import RuntimeUsage
 from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
 from dylathleen.view.qt.workspace_icons import glyph_icon
@@ -748,7 +749,7 @@ class PackagesTable(PackageTableLayout):
             if model.extension_parents:
                 details.extend([self.i18n['flatpak.runtime.parents'], *model.extension_parents])
             button = self._gen_row_button(label, 'flatpak_runtime_apps',
-                                          lambda: self._show_runtime_apps(model), '\n'.join(details))
+                                          lambda: self._show_runtime_apps(pkg, button), '\n'.join(details))
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             button.setText(f': {len(model.runtime_apps)}')
             button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -757,16 +758,15 @@ class PackagesTable(PackageTableLayout):
         toolbar.setMinimumHeight(toolbar.sizeHint().height())
         return toolbar
 
-    def _show_runtime_apps(self, model):
-        lines = [f'{model.ref} ({model.installation})']
-        if model.extension_parents:
-            lines.extend([self.i18n['flatpak.runtime.parents'], *model.extension_parents])
-        if model.runtime_apps:
-            lines.append(self.i18n['flatpak.runtime.apps'].format(len(model.runtime_apps)))
-            lines.extend(f'{name} — {ref} ({scope})' for name, ref, scope in model.runtime_apps)
+    def _show_runtime_apps(self, pkg, button):
+        inspector = self.window.inspector
+        if inspector.isVisible():
+            index = self.indexAt(button.mapTo(self.viewport(), button.rect().center()))
+            if index.isValid():
+                self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+                inspector.show_runtime_usage()
         else:
-            lines.append(self.i18n['flatpak.runtime.none'])
-        QMessageBox.information(self, self.i18n['flatpak.runtime.title'], '<br>'.join(map(escape, lines)))
+            RuntimeUsage(pkg.model, self.i18n, parent=self.window, popup=True).show_near(button)
 
     def _publisher_widget(self, pkg: PackageView):
         item = QCustomToolbar(spacing=4, alignment=Qt.AlignVCenter)
