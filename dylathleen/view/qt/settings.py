@@ -312,15 +312,18 @@ class SettingsPage(WorkspacePage):
 
     def _apply(self, prefs):
         app = QApplication.instance()
+        font_changed = any(prefs[key] != self.applied_appearance[key]
+                           for key in ('font_family', 'font_size', 'font_style'))
         with no_cyclic_collection():
-            if any(prefs[key] != self.applied_appearance[key] for key in ('font_family', 'font_size', 'font_style')):
+            if font_changed:
                 apply_font(app, prefs['font_family'], prefs['font_size'], prefs['font_style'])
                 self.host.setFont(app.font())
                 self.setFont(app.font())
             set_theme(prefs['theme'], app, logging.getLogger(__name__))
             if not self.standalone:
                 apply_workspace_style(self.host, prefs['theme'])
-                self.host.fit_workspace_font()
+                if font_changed:
+                    self.host.fit_workspace_font()
         self.applied_appearance = prefs.copy()
         self._fit_sidebar()
 
@@ -433,7 +436,6 @@ class SettingsPage(WorkspacePage):
         self.saving = False
         host = self.host
         host.leave_page()
-        host.fit_workspace_font()
         limit = host.config['ui']['table']['max_displayed'] or 0
         if limit != host.display_limit:
             host.display_limit = limit
