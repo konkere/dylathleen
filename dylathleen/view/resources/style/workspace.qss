@@ -4,7 +4,7 @@ QWidget#workspace QSearchBar { background: $background; color: $text; }
 QWidget#navigator QPushButton, QListWidget#type_navigator,
 QWidget#workspace QPushButton, QWidget#workspace QToolButton, QSearchBar QLineEdit#inp_search,
 QWidget#operation_area QPushButton, QWidget#operation_area QCheckBox, QWidget#workspace QCheckBox,
-PackagesTable#table_packages, PackagesTable QLabel, QWidget#inspector_body QLabel[detail="backend"],
+SnapshotTable#table_packages, PackagesTable#table_packages, PackagesTable QLabel, QWidget#inspector_body QLabel[detail="backend"],
 QWidget#inspector_body QLabel[detail="caption"] {
     font-size: ${compact}px;
 }

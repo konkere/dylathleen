@@ -113,6 +113,33 @@ class SnapshotTest(PackageWindowTest):
             self.path.write_text(bad)
             self.assertEqual([], load_inventory({'flatpak'}))
 
+    def test_saved_grid_matches_live_columns_and_heights_after_fresh_inventory(self):
+        w = self.window
+        self.full_view()
+        app = self.result['installed'][0]
+        app.update = True
+        app.latest_version = '2'
+        w.update_pkgs([app], as_installed=True)
+        QTest.qWait(40)
+        w._saved_table = {'widths': w.table_apps.column_preferences()}
+        save_inventory(self.result)
+        w._show_snapshot()
+
+        def grid(table):
+            return [table.columnWidth(column) for column in PackageColumn], table.rowHeight(0)
+
+        sizes = {}
+        for mode in ('full', 'normal', 'compact'):
+            w._change_view(mode)
+            QTest.qWait(35)
+            sizes[mode] = grid(w._snapshot)
+            self.assertGreater(w._snapshot.columnWidth(PackageColumn.UPDATES), 0)
+        w.update_pkgs([app], as_installed=True)
+        for mode in sizes:
+            w._change_view(mode)
+            QTest.qWait(35)
+            self.assertEqual(sizes[mode], grid(w.table_apps), mode)
+
     def test_delayed_failed_and_retried_first_read(self):
         w = self.window
         save_inventory(self.result)
@@ -129,6 +156,7 @@ class SnapshotTest(PackageWindowTest):
                 self.assertTrue(table.isVisible())
                 self.assertEqual('Editor', table.model().index(0, PackageColumn.NAME).data())
                 self.assertEqual(len(PackageColumn), table.model().columnCount())
+                self.assertEqual(w.table_apps.font().pixelSize(), table.font().pixelSize())
                 for col in PackageColumn:
                     self.assertEqual(w.table_apps.isColumnHidden(col), table.isColumnHidden(col))
                     self.assertIsNone(table.model().index(0, col).data(PackageTableModel.PackageRole))
