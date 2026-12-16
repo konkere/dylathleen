@@ -6,6 +6,7 @@ from PyQt5.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPushBu
 
 from dylathleen.commons.html import description_text
 from dylathleen.commons.view_utils import get_human_size_str
+from dylathleen.view.qt.dialog import add_dialog_buttons
 from dylathleen.view.qt.inspector import NAMES, WrappedLabel
 from dylathleen.view.qt.qt_utils import dialog_body
 
@@ -104,14 +105,14 @@ class UpgradeConfirmation(QWidget):
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
         buttons.addStretch()
+        accept = None
         if request.get('confirmation_button', True):
             accept = QPushButton(request['confirmation_label'] or tr['popup.button.yes'])
             accept.setObjectName('ok')
             accept.clicked.connect(lambda: self.answered.emit(True))
-            buttons.addWidget(accept)
         cancel = QPushButton(request['deny_label'] or tr['popup.button.no'])
         cancel.setObjectName('bt_cancel')
         cancel.clicked.connect(lambda: self.answered.emit(False))
-        buttons.addWidget(cancel)
+        add_dialog_buttons(buttons, cancel=cancel, confirm=accept)
         QShortcut(Qt.Key_Escape, self, activated=cancel.click)
         self.setFocusProxy(cancel)

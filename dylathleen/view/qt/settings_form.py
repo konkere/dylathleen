@@ -250,10 +250,12 @@ class FormPage(QScrollArea):
 
             def browse():
                 if not file or c.directory:
-                    selected = QFileDialog.getExistingDirectory(self, c.label, edit.text())
+                    options = QFileDialog.DontUseNativeDialog | QFileDialog.ShowDirsOnly
+                    selected = QFileDialog.getExistingDirectory(self, c.label, edit.text(), options=options)
                 else:
                     extensions = ' '.join('*.' + ext for ext in sorted(c.allowed_extensions or ()))
-                    selected = QFileDialog.getOpenFileName(self, c.label, edit.text(), extensions)[0]
+                    selected = QFileDialog.getOpenFileName(self, c.label, edit.text(), extensions,
+                                                           options=QFileDialog.DontUseNativeDialog)[0]
                 if selected:
                     edit.setText(selected)
 

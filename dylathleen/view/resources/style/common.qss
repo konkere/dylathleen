@@ -60,6 +60,8 @@ QLabel[help_icon="true"], QLabel[warning_icon="true"], QLabel[tip_icon="true"], 
 QLabel#confirm_dialog_icon { min-height: 32px; max-height: 32px; min-width: 32px; max-width: 32px; }
 QLabel[warning_icon="true"], QLabel#confirm_dialog_icon[type="warning"] { qproperty-pixmap: url("$icons/warning.svg"); }
 FormQt IconButton#clean_field { qproperty-icon: url("$icons/clean.svg"); }
+/* Qt's file chooser normally stacks Open above Cancel. Use the horizontal GNOME button order. */
+QFileDialog QDialogButtonBox { qproperty-orientation: Horizontal; button-layout: 3; }
 ConfirmationDialog QPushButton, InfoDialog QPushButton { min-width: 80px; }
 RootDialog QLineEdit#password, RootDialog QLabel { qproperty-alignment: AlignCenter; }
 InfoDialog QLabel#field_name, QWidget#about_content QLabel#app_name, PreparePanel QLabel#prepare_status { font-weight: bold; }

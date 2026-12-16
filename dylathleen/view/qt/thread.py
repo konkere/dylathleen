@@ -118,7 +118,7 @@ class AsyncAction(QThread, ProcessWatcher):
                              min_width: Optional[int] = None,
                              min_height: Optional[int] = None,
                              max_width: Optional[int] = None, count_selected: bool = False,
-                             scroll_content: bool = True) -> bool:
+                             scroll_content: bool = True, reverse_button_order: bool = False) -> bool:
         previous = self._current_progress
         self.report_progress(Progress(Phase.CONFIRMING))
         self.wait_confirmation = True
@@ -127,7 +127,7 @@ class AsyncAction(QThread, ProcessWatcher):
                                        'deny_button': deny_button, 'window_cancel': window_cancel,
                                        'confirmation_button': confirmation_button, 'min_width': min_width,
                                        'min_height': min_height, 'max_width': max_width, 'count_selected': count_selected,
-                                       'scroll_content': scroll_content})
+                                       'scroll_content': scroll_content, 'reverse_button_order': reverse_button_order})
         self.wait_user()
         self.report_progress(previous)
         return self.confirmation_res

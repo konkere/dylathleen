@@ -299,12 +299,16 @@ class ManageWindow(QWidget):
         self.view_button.setMenu(view_menu)
         view_modes = QActionGroup(view_menu)
         self.view_actions = {}
-        for label in ('normal', 'compact', 'full'):
-            action = view_menu.addAction(i18n[f'manage_window.view.{label}'])
+        for mode in ('normal', 'compact', 'full'):
+            title = i18n[f'manage_window.view.{mode}']
+            action = view_menu.addAction(title)
             action.setCheckable(True)
-            self.view_actions[label] = action
+            self.view_actions[mode] = action
             view_modes.addAction(action)
-            action.triggered.connect(lambda _checked, mode=label: self._change_view(mode))
+            # Qt uses the icon slot for the mode glyph. Put the check in the shortcut column.
+            action.toggled.connect(lambda checked, item=action, label=title:
+                                   item.setText(f'{label}\t✓' if checked else label))
+            action.triggered.connect(lambda _checked, selected=mode: self._change_view(selected))
         heading_row.addWidget(self.view_button)
 
         controls = QWidget()
@@ -843,7 +847,8 @@ class ManageWindow(QWidget):
                                   min_height=msg.get('min_height'),
                                   max_width=msg.get('max_width'),
                                   count_selected=msg.get('count_selected', False),
-                                  scroll_content=msg.get('scroll_content', True))
+                                  scroll_content=msg.get('scroll_content', True),
+                                  reverse_button_order=msg.get('reverse_button_order', False))
         diag.ask()
         res = diag.confirmed
         self.signal_user_res.emit(res)

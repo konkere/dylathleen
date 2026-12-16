@@ -23,7 +23,7 @@ class ProcessWatcher:
                              min_width: Optional[int] = None,
                              min_height: Optional[int] = None,
                              max_width: Optional[int] = None, count_selected: bool = False,
-                             scroll_content: bool = True) -> bool:
+                             scroll_content: bool = True, reverse_button_order: bool = False) -> bool:
         """
         request a user confirmation. In the current GUI implementation, it shows a popup to the user.
         :param title: popup title
@@ -38,6 +38,7 @@ class ProcessWatcher:
         :param min_height: minimum height for the confirmation dialog
         :param max_width: maximum width for the confirmation dialog
         :param scroll_content: allow the dialog body to scroll around its widgets
+        :param reverse_button_order: place the True response first when it represents the negative answer
         :return: if the request was confirmed by the user
         """
         pass

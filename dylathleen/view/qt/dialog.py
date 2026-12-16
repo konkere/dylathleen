@@ -51,6 +51,13 @@ class DialogButton(QPushButton):
         painter.drawControl(QStyle.CE_PushButtonLabel, option)
 
 
+def add_dialog_buttons(layout, *, cancel=None, confirm=None, alternative=None):
+    """Place an optional separate action before the cancel and confirm pair."""
+    for button in (alternative, cancel, confirm):
+        if button is not None:
+            layout.addWidget(button)
+
+
 class ConfirmationDialog(QDialog):
 
     def __init__(self, title: str, body: Optional[str], i18n: I18n, icon: Optional[QIcon] = None,
@@ -59,7 +66,7 @@ class ConfirmationDialog(QDialog):
                  confirmation_icon: bool = True, min_width: Optional[int] = None,
                  min_height: Optional[int] = None, max_width: Optional[int] = None,
                  confirmation_icon_type: MessageType = MessageType.INFO, count_selected: bool = False,
-                 scroll_content: bool = True):
+                 scroll_content: bool = True, reverse_button_order: bool = False):
         super(ConfirmationDialog, self).__init__()
 
         if not window_cancel:
@@ -119,6 +126,7 @@ class ConfirmationDialog(QDialog):
 
         container_bottom.layout().addWidget(new_spacer())
 
+        bt_confirm = bt_cancel = None
         if confirmation_button:
             bt_confirm = DialogButton(confirmation_label.capitalize() if confirmation_label else i18n['popup.button.yes'])
             bt_confirm.setObjectName('ok')
@@ -139,18 +147,20 @@ class ConfirmationDialog(QDialog):
                 update_count()
 
             bt_confirm.clicked.connect(self.confirm)
-            container_bottom.layout().addWidget(bt_confirm)
 
         if deny_button:
             bt_cancel = DialogButton(deny_label.capitalize() if deny_label else i18n['popup.button.no'])
             bt_cancel.setObjectName('bt_cancel')
             bt_cancel.setCursor(QCursor(Qt.PointingHandCursor))
             bt_cancel.clicked.connect(self.close)
-            container_bottom.layout().addWidget(bt_cancel)
 
             if not confirmation_button:
                 bt_cancel.setDefault(True)
                 bt_cancel.setAutoDefault(True)
+
+        # A binary choice can return True for the negative answer (e.g. Flatpak scope).
+        left, right = (bt_confirm, bt_cancel) if reverse_button_order else (bt_cancel, bt_confirm)
+        add_dialog_buttons(container_bottom.layout(), cancel=left, confirm=right)
 
         container_bottom.ensurePolished()
         margins = self.layout().contentsMargins()

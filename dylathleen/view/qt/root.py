@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import QLineEdit, QApplication, QDialog, QPushButton, QVBox
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.components import QtComponentsManager, new_spacer
+from dylathleen.view.qt.dialog import add_dialog_buttons
 from dylathleen.view.qt.qt_utils import dialog_body, fit_dialog
 from dylathleen.view.util import util
 from dylathleen.view.util.translation import I18n
@@ -81,7 +82,6 @@ class RootDialog(QDialog):
         self.bt_ok.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum)
         self.bt_ok.setObjectName('ok')
         self.bt_ok.clicked.connect(self._validate_password)
-        self.lower_bar.addWidget(self.bt_ok)
 
         self.bt_cancel = QPushButton()
         self.bt_cancel.setText(i18n['popup.button.cancel'])
@@ -90,7 +90,7 @@ class RootDialog(QDialog):
         self.bt_cancel.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum)
         self.bt_cancel.setObjectName('bt_cancel')
         self.bt_cancel.clicked.connect(self.close)
-        self.lower_bar.addWidget(self.bt_cancel)
+        add_dialog_buttons(self.lower_bar, cancel=self.bt_cancel, confirm=self.bt_ok)
         self.lower_bar.addWidget(new_spacer())
 
         self.valid = False

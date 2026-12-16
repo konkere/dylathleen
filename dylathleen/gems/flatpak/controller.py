@@ -341,7 +341,8 @@ class FlatpakManager(SoftwareManager, SettingsController):
             user_level = watcher.request_confirmation(title=self.i18n['flatpak.install.install_level.title'],
                                                       body=self.i18n['flatpak.install.install_level.body'].format(bold(pkg.name)),
                                                       confirmation_label=self.i18n['no'].capitalize(),
-                                                      deny_label=self.i18n['yes'].capitalize())
+                                                      deny_label=self.i18n['yes'].capitalize(),
+                                                      reverse_button_order=True)
             installation = 'user' if user_level else 'system'
 
         remotes = flatpak.list_remotes()

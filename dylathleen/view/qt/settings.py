@@ -16,7 +16,7 @@ from dylathleen.stylesheet import WORKSPACE_PALETTES
 from dylathleen.view.core.controller import GenericSoftwareManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt import dialog
-from dylathleen.view.qt.dialog import ConfirmationDialog, DialogButton
+from dylathleen.view.qt.dialog import ConfirmationDialog, DialogButton, add_dialog_buttons
 from dylathleen.view.qt.font_picker import FontPicker
 from dylathleen.view.qt.inspector import InventorySummary
 from dylathleen.view.qt.inventory_snapshot import load_inventory
@@ -66,6 +66,7 @@ class LeaveSettingsDialog(QDialog):
         layout.addWidget(QLabel(i18n['prefs.unsaved']))
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
+        actions = {}
         for key, result in (('discard', self.DISCARD), ('stay', self.Rejected), ('save', self.Accepted)):
             button = DialogButton(i18n['prefs.' + key])
             button.setAutoDefault(False)
@@ -75,7 +76,8 @@ class LeaveSettingsDialog(QDialog):
             elif key == 'save':
                 button.setObjectName('ok')
             button.clicked.connect(lambda checked, choice=result: self.done(choice))
-            buttons.addWidget(button)
+            actions[key] = button
+        add_dialog_buttons(buttons, alternative=actions['discard'], cancel=actions['stay'], confirm=actions['save'])
 
 
 class SettingsPage(WorkspacePage):
@@ -164,11 +166,10 @@ class SettingsPage(WorkspacePage):
         cancel = DialogButton(self.i18n['cancel'].capitalize())
         cancel.setObjectName('cancel')
         cancel.clicked.connect(self.cancel)
-        buttons.addWidget(cancel)
         save = DialogButton(self.i18n['prefs.save'])
         save.setObjectName('ok')
         save.clicked.connect(self.save)
-        buttons.addWidget(save)
+        add_dialog_buttons(buttons, cancel=cancel, confirm=save)
 
     def new_form(self, key, title):
         form = FormPage(title, self.i18n)
