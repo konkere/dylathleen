@@ -114,6 +114,20 @@ class SnapdClient:
     def active_changes(self, name: str) -> Optional[List[dict]]:
         return self._get('changes', list, {'select': 'in-progress', 'for': name})
 
+    def cleanup_inventory(self):
+        return self._get('snaps', list, {'select': 'all'})
+
+    def cleanup_connections(self):
+        return self._get('connections', dict, {'select': 'all'})
+
+    def cleanup_changes(self):
+        return self._get('changes', list, {'select': 'in-progress'})
+
+    def mount_directory(self):
+        result = self._get('system-info', dict)
+        locations = result.get('locations') if result else None
+        return locations.get('snap-mount-dir') if isinstance(locations, dict) else None
+
 
 def is_running() -> bool:
     status = run_cmd('systemctl is-active snapd.service snapd.socket', ignore_return_code=True, print_error=False)

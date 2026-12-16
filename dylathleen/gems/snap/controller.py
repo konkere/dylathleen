@@ -17,7 +17,7 @@ from dylathleen.api.abstract.controller import SoftwareManager, InventoryState, 
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage, PackageHistory, PackageUpdate, PackageStatus
-from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent, MessageType
+from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent, MessageType, MultipleSelectComponent
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
 from dylathleen.commons.boot import CreateConfigFile
@@ -28,6 +28,7 @@ from dylathleen.commons.system import ProcessHandler
 from dylathleen.commons.view_utils import new_select, get_human_size_str
 from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.snap import snap, get_icon_path, snapd
+from dylathleen.gems.snap.cleanup import CleanupChanged, IncompleteInventory, read_snapshot
 from dylathleen.gems.snap.config import SnapConfigManager
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.gems.snap.snapd import ChangeNotFound, SnapdClient
@@ -259,10 +260,12 @@ class SnapManager(SoftwareManager, SettingsController):
         except (OSError, ValueError, yaml.YAMLError) as error:
             self.logger.warning('Could not clear Snap change %s: %s', change_id, error)
 
-    def _submit_change(self, client, names, watcher, channel, verb, command):
+    def _submit_change(self, client, names, watcher, channel, verb, command, verify=None):
         with self._refresh_journal() as (path, pending):
             for change_id, record in pending.items():
                 if set(names).intersection(record['names']):
+                    if verify is not None:
+                        raise CleanupChanged()
                     watcher.print(self.i18n['snap.update.resuming'].format(change_id))
                     return True, change_id, record, ''
 
@@ -278,6 +281,8 @@ class SnapManager(SoftwareManager, SettingsController):
                     watcher.print(self.i18n['snap.update.already_running'].format(name, change_id or '—'))
                     raise OperationOutcomeUnknown()
 
+            if verify is not None:
+                verify()
             if watcher.should_stop():
                 raise UpgradeCancelled()
             watcher.report_progress(Progress(Phase.APPLYING, ', '.join(names), stop_mode=StopMode.OBSERVATION))
@@ -310,11 +315,12 @@ class SnapManager(SoftwareManager, SettingsController):
         return self._run_change(names, watcher, channel, verb='refresh',
                                 command=lambda: snap.start_refresh(names, root_password, channel))
 
-    def _run_change(self, names, watcher, channel=None, *, verb, command):
+    def _run_change(self, names, watcher, channel=None, *, verb, command, verify=None):
         client = SnapdClient(self.logger)
         try:
             try:
-                started, change_id, record, output = self._submit_change(client, names, watcher, channel, verb, command)
+                started, change_id, record, output = self._submit_change(client, names, watcher, channel, verb, command,
+                                                                         verify)
             except (OSError, ValueError, yaml.YAMLError) as error:
                 self.logger.warning('Could not read the Snap refresh journal: %s', error)
                 watcher.print(self.i18n['snap.update.cannot_check'].format(', '.join(names)))
@@ -423,13 +429,89 @@ class SnapManager(SoftwareManager, SettingsController):
 
     def uninstall(self, pkg: SnapApplication, root_password: Optional[str], watcher: ProcessWatcher, disk_loader: DiskCacheLoader) -> TransactionResult:
         if snap.is_installed() and snapd.is_running():
+            before = self._cleanup_snapshot(watcher) if pkg.type == 'app' else None
             uninstalled = self._run_change((pkg.name,), watcher, verb='remove',
                                            command=lambda: snap.start_remove(pkg.name, root_password))
 
             if uninstalled:
-                return TransactionResult(success=True, installed=None, removed=[pkg])
+                removed = [pkg]
+                complete = self._cleanup_after_removal(pkg, before, root_password, watcher, removed)
+                return TransactionResult(success=complete, installed=None, removed=removed)
 
         return TransactionResult.fail()
+
+    def _cleanup_snapshot(self, watcher):
+        client = SnapdClient(self.logger)
+        try:
+            return read_snapshot(client)
+        except IncompleteInventory:
+            watcher.print(self.i18n['snap.cleanup.incomplete'])
+            return None
+        finally:
+            client.session.close()
+
+    def _cleanup_after_removal(self, pkg, before, root_password, watcher, removed):
+        if before is None or watcher.should_stop():
+            return True
+        if not any(status == 'active' and (not pkg.id or pkg.id == snap_id) and (not pkg.rev or pkg.rev == rev)
+                   for rev, status, snap_id, _ in before.identities.get(pkg.name, ())):
+            return True
+        related = before.related_components(pkg.name)
+        if not related:
+            return True
+        current = self._cleanup_snapshot(watcher)
+        if current is None or pkg.name in current.identities:
+            return True
+
+        stable = {name for name in related if before.identities[name] == current.identities.get(name)}
+        candidates = current.plan(stable)
+        if not candidates or watcher.should_stop():
+            return True
+        choices = MultipleSelectComponent(None, [InputOption(name, name) for name in candidates], max_per_line=1)
+        if not watcher.request_confirmation(self.i18n['snap.cleanup.title'], self.i18n['snap.cleanup.choose'],
+                                            components=[choices], count_selected=True,
+                                            confirmation_label=self.i18n['snap.cleanup.remove'],
+                                            deny_label=self.i18n['cancel'], window_cancel=True):
+            return True
+
+        pending = set(choices.get_selected_values()).intersection(candidates)
+        while pending and not watcher.should_stop():
+            def recheck():
+                fresh = self._cleanup_snapshot(watcher)
+                if fresh is None or pkg.name in fresh.identities:
+                    return ()
+                eligible = {name for name in pending if current.identities[name] == fresh.identities.get(name)}
+                return fresh.plan(eligible)
+
+            plan = recheck()
+            if not plan:
+                break
+            name = plan[0]
+
+            def verify():
+                latest = recheck()
+                if not latest or latest[0] != name:
+                    raise CleanupChanged()
+
+            try:
+                change = self._run_change((name,), watcher, verb='remove', verify=verify,
+                                          command=lambda: snap.start_remove(name, root_password))
+            except CleanupChanged:
+                break
+            except (OperationOutcomeUnknown, UpgradeCancelled):
+                watcher.print(self.i18n['operation.outcome_unknown'])
+                return False
+            if not change:
+                return False
+            checked = self._cleanup_snapshot(watcher)
+            if checked is None or name in checked.identities:
+                watcher.print(self.i18n['operation.outcome_unknown'])
+                return False
+            removed.append(SnapApplication(id=current.identities[name][0][2], name=name, installed=True))
+            pending.remove(name)
+        if pending:
+            watcher.print(self.i18n['snap.cleanup.kept'].format(', '.join(sorted(pending))))
+        return True
 
     def get_managed_types(self) -> Set[Type[SoftwarePackage]]:
         return {SnapApplication}
