@@ -380,10 +380,12 @@ class PackageInspector(QScrollArea):
 
     def show_runtime_usage(self, direction='used_by'):
         row = self.table.active_package()
-        if self._runtime_usage or row is None or self._batch or direction not in dependency_directions(row.model):
+        if (self._runtime_usage == direction or row is None or self._batch
+                or direction not in dependency_directions(row.model)):
             return
-        details = self.widget().findChild(QScrollArea, 'inspector_details')
-        self._runtime_return_offset = details.verticalScrollBar().value() if details else 0
+        if not self._runtime_usage:
+            details = self.widget().findChild(QScrollArea, 'inspector_details')
+            self._runtime_return_offset = details.verticalScrollBar().value() if details else 0
         self._runtime_usage = direction
         self.render(force=True)
         self.widget().findChild(QPushButton, 'runtime_usage_back').setFocus()

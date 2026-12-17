@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from PyQt5.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QHelpEvent, QIcon, QPainter, QPixmap
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
+from PyQt5.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButton, QScrollArea, QStyle, QStyleOptionButton, \
     QStyleOptionViewItem, QToolButton, QToolTip, QWidget
 
 from dylathleen.api.abstract.controller import InventoryState, SearchResult, TransactionResult
@@ -1045,6 +1045,59 @@ class PackageListTest(PackageWindowTest):
             self.assertIn(expected, popup.details.toPlainText())
             self.assertNotIn(other, popup.details.toPlainText())
             popup.close()
+
+    def test_dependency_buttons_switch_inspector_direction_without_changing_row(self):
+        table = self.window.table_apps
+        panel = self.full_view()
+        description = 'A dependency may be shared by multiple installed applications. ' * 60
+        flatpak = FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
+                                     description=description, installation='user',
+                                     ref='runtime/org.example.Platform/x86_64/stable',
+                                     dependencies=(DependencyLink('Locale', 'runtime/org.example.Locale/x86_64/stable',
+                                                                   'user', ('extension',)),),
+                                     dependents=(DependencyLink('Editor', 'app/org.example.Editor/x86_64/stable',
+                                                                'user', ('runtime',)),))
+        snap = SnapApplication(id='provider', name='provider', installed=True, app_type='base',
+                               description=description)
+        snap.dependencies = (DependencyLink('core22', 'core22', 'system', ('base',)),)
+        snap.dependents = (DependencyLink('viewer', 'viewer', 'system', ('content',)),)
+
+        for package in (flatpak, snap):
+            with self.subTest(backend=package.get_type()):
+                self.refresh_installed([package])
+                table.selectRow(0)
+                row = table.active_package()
+                self.assertIs(package, row.model)
+                details = panel.widget().findChild(QScrollArea, 'inspector_details')
+                self.qt.processEvents()
+                scroll = details.verticalScrollBar()
+                offset = scroll.maximum() // 2
+                self.assertGreater(offset, 0)
+                scroll.setValue(offset)
+
+                cell = table.indexWidget(table.model().index(0, PackageColumn.DESCRIPTION))
+                uses = cell.findChild(QToolButton, 'package_dependencies')
+                used_by = cell.findChild(QToolButton, 'flatpak_runtime_apps')
+                dependency, dependent = package.dependencies[0].identifier, package.dependents[0].identifier
+                for button, direction, expected, other in (
+                    (uses, 'uses', dependency, dependent),
+                    (used_by, 'used_by', dependent, dependency),
+                    (uses, 'uses', dependency, dependent),
+                ):
+                    QTest.mouseClick(button, Qt.LeftButton)
+                    usage = panel.widget().findChild(RuntimeUsage)
+                    self.assertIsNotNone(usage)
+                    self.assertEqual(self.window.i18n['dependency.' + direction], usage.accessibleName())
+                    self.assertIn(expected, usage.details.toPlainText())
+                    self.assertNotIn(other, usage.details.toPlainText())
+                    self.assertIs(row, table.active_package())
+                    self.assertIs(row, panel.active)
+
+                QTest.mouseClick(uses, Qt.LeftButton)
+                self.assertIs(usage, panel.widget().findChild(RuntimeUsage))
+                QTest.mouseClick(usage.findChild(QPushButton, 'runtime_usage_back'), Qt.LeftButton)
+                details = panel.widget().findChild(QScrollArea, 'inspector_details')
+                self.assertEqual(offset, details.verticalScrollBar().value())
 
     def test_late_metadata_and_icons_cannot_land_on_another_page_or_scope(self):
         window = self.window
