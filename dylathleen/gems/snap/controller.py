@@ -104,9 +104,14 @@ class SnapManager(SoftwareManager, SettingsController):
                 commands[app['snap']].append(app)
             profiles = self.launcher.saved_profiles()
             ignored = self._ignored_updates()
+            try:
+                links = read_snapshot(snapd_client).display_links() if rows else {}
+            except IncompleteInventory:
+                links = {}
             installed = []
             for row in rows:
                 pkg = self._map_to_app(row, installed=True)
+                pkg.dependencies, pkg.dependents = links.get(pkg.name, (None, None))
                 pkg.updates_ignored = pkg.name in ignored
                 available = updates.get((pkg.name, pkg.id))
                 if available:

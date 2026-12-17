@@ -4,7 +4,7 @@ from logging import Logger
 from typing import Iterable, List, Optional
 
 from PyQt5.QtCore import QEvent, QRectF, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont, QFontMetrics, QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
+from PyQt5.QtGui import QFontMetrics, QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, QToolButton, QWidget, \
     QStyle, QStyleOptionToolButton, QHeaderView, QLabel, QHBoxLayout, QSizePolicy
 
@@ -18,7 +18,9 @@ from dylathleen.view.qt.package_actions import detail_actions, inspector_actions
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, can_mark_update, is_installed_runtime
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
-from dylathleen.view.qt.runtime_usage import RuntimeUsage
+from dylathleen.view.qt.qt_utils import emphasize_font
+from dylathleen.view.qt.runtime_usage import (DEPENDENCY_GLYPHS, RuntimeUsage, dependency_count_label,
+                                             dependency_directions, dependency_links, dependency_object_name)
 from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
 from dylathleen.view.qt.workspace_icons import glyph_icon
@@ -489,7 +491,7 @@ class PackagesTable(PackageTableLayout):
             return pkg is not None and pkg.model.installed and pkg.model.can_be_run()
         if column == PackageColumn.DESCRIPTION:
             pkg = index.data(PackageTableModel.PackageRole)
-            return pkg is not None and is_installed_runtime(pkg)
+            return pkg is not None and (is_installed_runtime(pkg) or bool(dependency_directions(pkg.model)))
         if column == PackageColumn.UPDATES:
             return index.data(Qt.CheckStateRole) is not None
         return index.isValid()
@@ -504,7 +506,7 @@ class PackagesTable(PackageTableLayout):
         if column == PackageColumn.VERSION:
             return self._version_widget(pkg)
         if column == PackageColumn.DESCRIPTION:
-            return self._runtime_widget(pkg, index.data(), index.data(Qt.ToolTipRole))
+            return self._dependency_widget(pkg, index.data(), index.data(Qt.ToolTipRole))
         if column == PackageColumn.PUBLISHER:
             return self._publisher_widget(pkg)
         if column == PackageColumn.TYPE:
@@ -552,7 +554,8 @@ class PackagesTable(PackageTableLayout):
         self._button_icons = {
             'app_run': glyph_icon('play', colors['muted']),
             'bt_uninstall': glyph_icon('trash-2', colors['red'], self.DEFAULT_ICON_SIZE.width() * 2),
-            'flatpak_runtime_apps': glyph_icon('layout-grid', colors['text']),
+            **{dependency_object_name(direction): glyph_icon(glyph, colors['text'])
+               for direction, glyph in DEPENDENCY_GLYPHS.items()},
         }
         for button in self.viewport().findChildren(QToolButton):
             icon = self._button_icons.get(button.objectName())
@@ -573,7 +576,8 @@ class PackagesTable(PackageTableLayout):
         col_bt.setCursor(QCursor(Qt.PointingHandCursor))
         col_bt.setText(text)
         col_bt.setFocusPolicy(Qt.StrongFocus)
-        col_bt.clicked.connect(callback)
+        if callback is not None:
+            col_bt.clicked.connect(callback)
 
         if tip:
             col_bt.setToolTip(tip)
@@ -743,7 +747,7 @@ class PackagesTable(PackageTableLayout):
         label.setToolTip(label.text())
         return label
 
-    def _runtime_widget(self, pkg, description, tooltip):
+    def _dependency_widget(self, pkg, description, tooltip):
         model = pkg.model
         item = ElidedLabel()
         item.setObjectName('app_description')
@@ -756,32 +760,37 @@ class PackagesTable(PackageTableLayout):
 
         toolbar = QCustomToolbar(spacing=8, alignment=Qt.AlignVCenter)
         toolbar.layout().addWidget(item, 1)
-        if model.runtime_apps is None:
+        directions = dependency_directions(model)
+        if not directions and is_installed_runtime(pkg) and model.dependents is None:
             toolbar.add_widget(self._runtime_status('flatpak.runtime.unknown'))
-        else:
-            label = self.i18n['flatpak.runtime.apps'].format(len(model.runtime_apps))
-            details = [label, f'{model.ref} ({model.installation})']
-            if model.extension_parents:
+        if directions:
+            counts = {direction: len(dependency_links(model, direction)) for direction in directions}
+            digits = '0' * max(len(str(count)) for count in counts.values())
+            width = self.fontMetrics().horizontalAdvance(': ' + digits) + self.DEFAULT_ICON_SIZE.width() + 20
+        for direction in directions:
+            label = dependency_count_label(self.i18n, model, direction)
+            details = [label, f"{getattr(model, 'ref', None) or model.name} ({getattr(model, 'installation', 'system')})"]
+            if getattr(model, 'extension_parents', None) and direction == 'used_by':
                 details.extend([self.i18n['flatpak.runtime.parents'], *model.extension_parents])
-            button = self._gen_row_button(label, 'flatpak_runtime_apps',
-                                          lambda: self._show_runtime_apps(pkg, button), '\n'.join(details))
+            button = self._gen_row_button(label, dependency_object_name(direction), None, '\n'.join(details))
+            button.clicked.connect(lambda _, anchor=button, selected=direction: self._show_dependency_links(pkg, anchor, selected))
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-            button.setText(f': {len(model.runtime_apps)}')
+            button.setText(f': {counts[direction]}')
+            button.setFixedWidth(width)
             button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             toolbar.add_widget(button)
-        # Keep the runtime controls' height when the editor inherits the table style.
         toolbar.setMinimumHeight(toolbar.sizeHint().height())
         return toolbar
 
-    def _show_runtime_apps(self, pkg, button):
+    def _show_dependency_links(self, pkg, button, direction):
         inspector = self.window.inspector
         if inspector.isVisible():
             index = self.indexAt(button.mapTo(self.viewport(), button.rect().center()))
             if index.isValid():
                 self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
-                inspector.show_runtime_usage()
+                inspector.show_runtime_usage(direction)
         else:
-            RuntimeUsage(pkg.model, self.i18n, parent=self.window, popup=True).show_near(button)
+            RuntimeUsage(pkg.model, self.i18n, direction=direction, parent=self.window, popup=True).show_near(button)
 
     def _publisher_widget(self, pkg: PackageView):
         item = QCustomToolbar(spacing=4, alignment=Qt.AlignVCenter)
@@ -875,8 +884,11 @@ class PackagesTable(PackageTableLayout):
         for row in range(self._table_model.rowCount()):
             height = default_height
             columns = self.CONTROL_COLUMNS
-            if is_installed_runtime(self._table_model.package_at(row)):
-                columns += (PackageColumn.VERSION, PackageColumn.DESCRIPTION)
+            pkg = self._table_model.package_at(row)
+            if is_installed_runtime(pkg):
+                columns += (PackageColumn.VERSION,)
+            if is_installed_runtime(pkg) or dependency_directions(pkg.model):
+                columns += (PackageColumn.DESCRIPTION,)
             for column in columns:
                 editor = self.indexWidget(self._table_model.index(row, column))
                 if editor is not None:
@@ -929,7 +941,7 @@ class PackagesTable(PackageTableLayout):
         preferred = dict(minimums)
         font = self.font()
         regular = QFontMetrics(font)
-        font.setWeight(QFont.DemiBold)
+        emphasize_font(font)
         bold = QFontMetrics(font)
         for row in self._measurement_rows:
             model = row.model
@@ -960,8 +972,10 @@ class PackagesTable(PackageTableLayout):
             model = row.model
             if is_installed_runtime(row):
                 samples[PackageColumn.VERSION, bool(model.pin_action()), bool(model.ref)] = row
-                count = len(model.runtime_apps) if model.runtime_apps is not None else None
-                samples[PackageColumn.DESCRIPTION, count] = row
+            directions = dependency_directions(model)
+            if directions or is_installed_runtime(row):
+                counts = tuple(len(dependency_links(model, direction)) for direction in directions)
+                samples[PackageColumn.DESCRIPTION, counts] = row
             action = installation_action(row, self.i18n)
             if action:
                 samples[PackageColumn.INSTALLATION, action.label] = row
@@ -973,7 +987,7 @@ class PackagesTable(PackageTableLayout):
             self._measured_controls.add(key)
             column = key[0]
             if column == PackageColumn.DESCRIPTION:
-                widget = self._runtime_widget(row, '', '')
+                widget = self._dependency_widget(row, '', '')
             elif column == PackageColumn.VERSION:
                 widget = self._version_widget(row)
             elif column == PackageColumn.INSTALLATION:

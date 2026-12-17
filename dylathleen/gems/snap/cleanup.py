@@ -1,11 +1,12 @@
 """Conservative dependency snapshots for optional cleanup after Snap removal."""
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
 import yaml
 
+from dylathleen.api.abstract.model import DependencyLink
 
 NAME = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*(?:_[a-z0-9]+)?\Z')
 REVISION = re.compile(r'(?:[1-9][0-9]*|x[1-9][0-9]*)\Z')
@@ -103,6 +104,19 @@ class DependencySnapshot:
     dependencies: dict
     evidence: dict
     components: set
+    links: dict = field(default_factory=dict)
+
+    def display_links(self):
+        incoming = defaultdict(dict)
+        for owner, edges in self.links.items():
+            for provider, kinds in edges.items():
+                incoming[provider][owner] = kinds
+
+        def display(edges):
+            return tuple(DependencyLink(name, name, 'system', tuple(sorted(kinds)))
+                         for name, kinds in sorted(edges.items()))
+
+        return {name: (display(self.links.get(name, {})), display(incoming[name])) for name in self.identities}
 
     def related_components(self, application):
         seen = {application}
@@ -139,6 +153,7 @@ def read_snapshot(client):
         inventory = _inventory(client.cleanup_inventory())
         identities, dependencies, evidence = defaultdict(list), defaultdict(set), defaultdict(set)
         providers, needs_content = defaultdict(set), defaultdict(set)
+        links = defaultdict(lambda: defaultdict(set))
         declared = []
         components, protected = set(), set()
         for (name, revision), (pkg_type, status, snap_id, api_base) in sorted(inventory.items()):
@@ -159,11 +174,14 @@ def read_snapshot(client):
             if api_base and api_base != base:
                 raise IncompleteInventory()
             if base != 'none':
-                dependencies[name].add(_identifier(NAME, base))
+                base = _identifier(NAME, base)
+                dependencies[name].add(base)
+                links[name][base].add('base')
             for content, provider in _interfaces(doc, 'plugs'):
                 needs_content[name].add(content)
                 if provider:
                     dependencies[name].add(provider)
+                    links[name][provider].add('default_provider')
                     declared.append((name, content, provider))
             # A different Snap type or SDK component can have additional implicit requirements.
             for field in ('gadget', 'kernel'):
@@ -179,6 +197,8 @@ def read_snapshot(client):
                 raise IncompleteInventory()
             if interface == 'content':
                 evidence[consumer].add(provider)
+                if consumer != provider:
+                    links[consumer][provider].add('content')
             dependencies[consumer].add(provider)
 
         instances = defaultdict(set)
@@ -192,9 +212,12 @@ def read_snapshot(client):
                 # Protect matching providers even when a plug is disconnected, ambiguous or omitted
                 # from the active connections because its owner is on an older revision.
                 dependencies[name].update(providers[content])
+                for provider in providers[content] - {name}:
+                    if not links[name][provider].intersection({'content', 'default_provider'}):
+                        links[name][provider].add('possible_content')
         if (_inventory(client.cleanup_inventory()) != inventory or _connections(client) != connections
                 or client.cleanup_changes() != []):
             raise IncompleteInventory()
-        return DependencySnapshot(dict(identities), dict(dependencies), dict(evidence), components - protected)
+        return DependencySnapshot(dict(identities), dict(dependencies), dict(evidence), components - protected, dict(links))
     except (OSError, ValueError, TypeError, yaml.YAMLError) as error:
         raise IncompleteInventory() from error

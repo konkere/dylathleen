@@ -53,6 +53,12 @@ class SnapDependencyTest(TestCase):
         original = read_snapshot(self.client)
         related = original.related_components('removed')
         self.assertEqual({'shared', 'unique'}, related)
+        display = original.display_links()
+        self.assertEqual({'desktop-base': ('base',), 'unique': ('content', 'default_provider')},
+                         {item.identifier: item.kinds for item in display['removed'][0]})
+        self.assertEqual(['removed'], [item.identifier for item in display['unique'][1]])
+        self.assertEqual(['shared'], [item.identifier for item in display['unique'][0]])
+        self.assertEqual(('possible_content',), display['survivor'][0][0].kinds)
         self.rows[:] = [row for row in self.rows if row['name'] != 'removed']
         self.edges.clear()
         self.assertEqual(('unique',), read_snapshot(self.client).plan(related))

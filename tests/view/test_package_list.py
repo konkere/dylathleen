@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButton,
     QStyleOptionViewItem, QToolButton, QToolTip, QWidget
 
 from dylathleen.api.abstract.controller import InventoryState, SearchResult, TransactionResult
-from dylathleen.api.abstract.model import CustomSoftwareAction
+from dylathleen.api.abstract.model import CustomSoftwareAction, DependencyLink
 from dylathleen.api.progress import Outcome, QueueProgress
 from dylathleen.context import apply_style_sheet, set_theme
 from dylathleen.daemon.client import UpgradeCancelled
@@ -1023,6 +1023,28 @@ class PackageListTest(PackageWindowTest):
         usage.findChild(QPushButton, 'runtime_usage_back').click()
         self.assertIs(panel.active.model, runtime)
         self.assertTrue(panel.widget().findChild(QPushButton, 'inspector_runtime_apps').isVisible())
+
+    def test_intermediate_component_shows_two_distinct_dependency_directions(self):
+        table = self.window.table_apps
+        runtime = FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
+                                     branch='stable', installation='user', ref='runtime/org.example.Platform/x86_64/stable',
+                                     dependencies=(DependencyLink('Locale', 'runtime/org.example.Platform.Locale/x86_64/stable',
+                                                                   'user', ('extension',)),),
+                                     dependents=(DependencyLink('Editor', 'app/org.example.Editor/x86_64/stable',
+                                                                'user', ('runtime',)),))
+        self.refresh_installed([runtime])
+        details = table.indexWidget(table.model().index(0, PackageColumn.DESCRIPTION))
+        uses = details.findChild(QToolButton, 'package_dependencies')
+        used_by = details.findChild(QToolButton, 'flatpak_runtime_apps')
+        self.assertEqual(uses.size(), used_by.size())
+        self.assertNotEqual(uses.icon().cacheKey(), used_by.icon().cacheKey())
+        for button, expected, other in ((uses, 'Locale', 'Editor'), (used_by, 'Editor', 'Locale')):
+            button.click()
+            popup = QApplication.activePopupWidget()
+            self.assertIsInstance(popup, RuntimeUsage)
+            self.assertIn(expected, popup.details.toPlainText())
+            self.assertNotIn(other, popup.details.toPlainText())
+            popup.close()
 
     def test_late_metadata_and_icons_cannot_land_on_another_page_or_scope(self):
         window = self.window

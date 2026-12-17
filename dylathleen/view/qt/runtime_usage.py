@@ -2,12 +2,50 @@ from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtGui import QTextOption
 from PyQt5.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QShortcut, QVBoxLayout
 
+from dylathleen.api.abstract.model import DependencyLink
+
+
+DEPENDENCY_GLYPHS = {'uses': 'layers', 'used_by': 'layout-grid'}
+
+
+def dependency_links(model, direction):
+    if direction == 'uses':
+        return model.dependencies
+    if model.dependents is not None:
+        return model.dependents
+    runtime_apps = getattr(model, 'runtime_apps', None)
+    if runtime_apps is not None:
+        return tuple(DependencyLink(name, ref, scope, ()) for name, ref, scope in runtime_apps)
+
+
+def dependency_directions(model):
+    if not model.installed:
+        return ()
+    return tuple(direction for direction in DEPENDENCY_GLYPHS
+                 if dependency_links(model, direction)
+                 or (direction == 'used_by' and getattr(model, 'runtime', False)
+                     and dependency_links(model, direction) is not None))
+
+
+def dependency_object_name(direction, *, inspector=False):
+    if direction == 'used_by':
+        return 'inspector_runtime_apps' if inspector else 'flatpak_runtime_apps'
+    return 'inspector_dependencies' if inspector else 'package_dependencies'
+
+
+def dependency_count_label(tr, model, direction):
+    count = len(dependency_links(model, direction))
+    if direction == 'used_by' and model.dependents is None:
+        return tr['flatpak.runtime.apps'].format(count)
+    return f"{tr['dependency.' + direction]} · {count}"
+
 
 class RuntimeUsage(QFrame):
-    def __init__(self, model, tr, *, parent=None, popup=False, back=None):
+    def __init__(self, model, tr, *, direction='used_by', parent=None, popup=False, back=None):
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint if popup else Qt.Widget)
         self.setObjectName('runtime_usage')
-        title = tr['flatpak.runtime.title']
+        legacy = direction == 'used_by' and model.dependents is None
+        title = tr['flatpak.runtime.title'] if legacy else tr['dependency.' + direction]
         self.setAccessibleName(title)
         layout = QVBoxLayout(self)
         heading = QLabel(title)
@@ -15,14 +53,28 @@ class RuntimeUsage(QFrame):
         heading.setWordWrap(True)
         layout.addWidget(heading)
 
-        lines = [f'{model.ref} ({model.installation})']
-        if model.extension_parents:
+        reference = getattr(model, 'ref', None) or model.name
+        scope = getattr(model, 'installation', 'system')
+        lines = [f'{reference} ({scope})']
+        if legacy and model.extension_parents:
             lines.extend([tr['flatpak.runtime.parents'], *model.extension_parents])
-        lines.append(tr['flatpak.runtime.apps'].format(len(model.runtime_apps)))
-        if model.runtime_apps:
-            lines.extend(f'{name} — {ref} ({scope})' for name, ref, scope in model.runtime_apps)
+        lines.append(dependency_count_label(tr, model, direction))
+        links = dependency_links(model, direction)
+        if links:
+            for link in links:
+                details = ' · '.join(tr['dependency.' + kind] for kind in link.kinds)
+                name = f'{link.name} — {link.identifier}' if link.name != link.identifier else link.name
+                lines.append(f'{name} ({link.scope})' + (f' · {details}' if details else ''))
         else:
-            lines.append(tr['flatpak.runtime.none'])
+            lines.append(tr['flatpak.runtime.none' if legacy else 'dependency.none'])
+        if not legacy and direction == 'used_by':
+            direct = {(link.identifier, link.scope) for link in links}
+            indirect = [(name, ref, scope) for name, ref, scope in getattr(model, 'runtime_apps', None) or ()
+                        if (ref, scope) not in direct]
+            if indirect:
+                lines.extend([tr['dependency.indirect'], *(f'{name} — {ref} ({scope})' for name, ref, scope in indirect)])
+        if model.get_type() == 'snap':
+            lines.append(tr['dependency.snap_note'])
         self.details = QPlainTextEdit('\n'.join(lines))
         self.details.setAccessibleName(title)
         self.details.setReadOnly(True)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from enum import Enum
 from typing import List, Optional, Iterable
 
@@ -8,6 +9,14 @@ from dylathleen.api.paths import CACHE_DIR
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from dylathleen.api.abstract.controller import SoftwareManager
+
+
+@dataclass(frozen=True, order=True)
+class DependencyLink:
+    name: str
+    identifier: str
+    scope: str
+    kinds: tuple[str, ...]
 
 
 class CustomSoftwareAction:
@@ -89,6 +98,8 @@ class SoftwarePackage(ABC):
         self.latest_version = latest_version
         self.icon_url = icon_url
         self.installed = installed
+        self.dependencies: tuple[DependencyLink, ...] | None = None
+        self.dependents: tuple[DependencyLink, ...] | None = None
         self.update = update
         self.size = size
         self.license = license

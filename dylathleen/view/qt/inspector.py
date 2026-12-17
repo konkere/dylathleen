@@ -19,7 +19,8 @@ from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.package_actions import inspector_actions
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES, summarize_packages
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
-from dylathleen.view.qt.runtime_usage import RuntimeUsage
+from dylathleen.view.qt.runtime_usage import (DEPENDENCY_GLYPHS, RuntimeUsage, dependency_count_label,
+                                             dependency_directions, dependency_links, dependency_object_name)
 from dylathleen.view.qt.workspace_icons import glyph_pixmap
 from dylathleen.view.qt.view_model import PackageViewStatus
 from dylathleen.view.util import resource
@@ -193,7 +194,7 @@ class WrappedLabel(QLabel):
         self._lines(self.width())[0].draw(painter, QPointF())
 
 
-class CardTitle(WrappedLabel):
+class FitWrappedLabel(WrappedLabel):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.setMinimumHeight(self.heightForWidth(self.width()))
@@ -360,8 +361,9 @@ class PackageInspector(QScrollArea):
                 layout.addWidget(button)
         elif row is None:
             self._overview(layout)
-        elif self._runtime_usage and row.model.runtime_apps is not None:
-            layout.addWidget(RuntimeUsage(row.model, self.i18n, back=self._close_runtime_usage))
+        elif self._runtime_usage in dependency_directions(row.model):
+            layout.addWidget(RuntimeUsage(row.model, self.i18n, direction=self._runtime_usage,
+                                          back=self._close_runtime_usage))
         else:
             self._runtime_usage = False
             self._card(layout, row)
@@ -376,24 +378,24 @@ class PackageInspector(QScrollArea):
         if focus is not None:
             self._refocus(focus, None if changed else self._switch)
 
-    def show_runtime_usage(self):
+    def show_runtime_usage(self, direction='used_by'):
         row = self.table.active_package()
-        if (self._runtime_usage or row is None or not isinstance(row.model, FlatpakApplication)
-                or row.model.runtime_apps is None or self._batch):
+        if self._runtime_usage or row is None or self._batch or direction not in dependency_directions(row.model):
             return
         details = self.widget().findChild(QScrollArea, 'inspector_details')
         self._runtime_return_offset = details.verticalScrollBar().value() if details else 0
-        self._runtime_usage = True
+        self._runtime_usage = direction
         self.render(force=True)
         self.widget().findChild(QPushButton, 'runtime_usage_back').setFocus()
 
     def _close_runtime_usage(self):
+        direction = self._runtime_usage
         self._runtime_usage = False
         self.render(force=True)
         details = self.widget().findChild(QScrollArea, 'inspector_details')
         if details:
             details.verticalScrollBar().setValue(self._runtime_return_offset)
-            button = details.findChild(QPushButton, 'inspector_runtime_apps')
+            button = details.findChild(QPushButton, dependency_object_name(direction, inspector=True))
             if button:
                 button.setFocus()
 
@@ -478,7 +480,7 @@ class PackageInspector(QScrollArea):
         text = QVBoxLayout()
         text.setSpacing(4)
         text.addStretch()
-        text.addWidget(CardTitle(title, 'title'))
+        text.addWidget(FitWrappedLabel(title, 'title'))
         text.addWidget(WrappedLabel(subtitle, 'caption'))
         header.addLayout(text, 1)
         layout.addLayout(header)
@@ -722,18 +724,12 @@ class PackageInspector(QScrollArea):
         self._field(layout, tr['inspector.id'], identifier)
         self._field(layout, tr['inspector.site'], site)
         self._field(layout, tr['inspector.path'], path)
+        if model.installed and isinstance(model, (FlatpakApplication, SnapApplication)):
+            self._dependency_controls(layout, model)
         if isinstance(model, FlatpakApplication):
             self._field(layout, 'Ref', model.ref or model.branch)
             self._field(layout, 'Runtime', model.required_runtime)
             if model.runtime:
-                if model.runtime_apps is None:
-                    layout.addWidget(WrappedLabel(tr['flatpak.runtime.unknown']))
-                else:
-                    button = self._track(ActionButton('inspector_runtime_apps',
-                                                      tr['flatpak.runtime.apps'].format(len(model.runtime_apps)),
-                                                      self.glyph_icon('layout-grid')))
-                    button.clicked.connect(self.show_runtime_usage)
-                    layout.addWidget(button)
                 if model.pin_rules is None:
                     layout.addWidget(WrappedLabel(tr['flatpak.pin.unknown']))
                 elif not model.pin_rules:
@@ -744,6 +740,24 @@ class PackageInspector(QScrollArea):
                 self._field(layout, 'Commit', ' → '.join(filter(None, (model.commit, model.target_commit))))
         elif isinstance(model, SnapApplication) and model.rev:
             self._field(layout, tr['inspector.revision'], ' → '.join(str(v) for v in (model.rev, model.target_revision) if v))
+
+    def _dependency_controls(self, layout, model):
+        directions = dependency_directions(model)
+        if not directions:
+            if model.dependencies is None and dependency_links(model, 'used_by') is None:
+                key = 'flatpak.runtime.unknown' if getattr(model, 'runtime', False) else 'dependency.unknown'
+                layout.addWidget(WrappedLabel(self.i18n[key], 'caption'))
+            return
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        for direction in directions:
+            label = dependency_count_label(self.i18n, model, direction)
+            count = str(len(dependency_links(model, direction)))
+            button = self._track(ActionButton(dependency_object_name(direction, inspector=True), count,
+                                              self.glyph_icon(DEPENDENCY_GLYPHS[direction]), label))
+            button.setAccessibleName(label)
+            button.clicked.connect(lambda _, selected=direction: self.show_runtime_usage(selected))
+            buttons.addWidget(button, 1)
 
     def _versions(self, layout, row):
         model = row.model
@@ -779,7 +793,7 @@ class PackageInspector(QScrollArea):
         line.setSpacing(6)
         label = QLabel(caption)
         label.setProperty('detail', 'caption')
-        version = WrappedLabel(value, role)
+        version = FitWrappedLabel(value, role)
         version.setObjectName('inspector_version')
         if self.fontMetrics().horizontalAdvance(caption + str(value)) > 218:
             layout.addWidget(label)
