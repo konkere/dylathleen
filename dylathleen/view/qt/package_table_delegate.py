@@ -1,9 +1,10 @@
 from PyQt5.QtCore import QEvent, QModelIndex, QObject, QPersistentModelIndex, QSize, Qt
-from PyQt5.QtGui import QFont, QFontMetrics, QPainter, QPalette
+from PyQt5.QtGui import QFontMetrics, QPainter, QPalette
 from PyQt5.QtWidgets import QStyle, QLabel, QStyledItemDelegate, QStyleOptionViewItem, QToolButton
 
 from dylathleen.view.qt.workspace_icons import glyph_pixmap
 from dylathleen.view.qt.package_table_model import PackageColumn, can_mark_update
+from dylathleen.view.qt.qt_utils import emphasize_font
 
 
 class ElidedLabel(QLabel):
@@ -24,6 +25,7 @@ class ElidedLabel(QLabel):
             return
 
         painter = QPainter(self)
+        painter.setFont(self.font())
         self.style().drawItemText(painter, self.contentsRect(), self.alignment(), self.palette(),
                                   self.isEnabled(), text, self.foregroundRole())
 
@@ -102,7 +104,7 @@ class PackageTableDelegate(QStyledItemDelegate):
                 option.palette.setColor(QPalette.HighlightedText, color)
         elif index.column() == PackageColumn.NAME:
             option.features &= ~QStyleOptionViewItem.WrapText
-            option.font.setWeight(QFont.DemiBold)
+            emphasize_font(option.font)
             option.fontMetrics = QFontMetrics(option.font)
 
     def createEditor(self, parent, option, index):

@@ -2,11 +2,12 @@ from functools import lru_cache
 from pathlib import Path
 from string import Template
 
-from PyQt5.QtGui import QColor, QFontInfo, QPalette
+from PyQt5.QtGui import QColor, QFont, QFontInfo, QPalette
 from PyQt5.QtWidgets import QApplication
 
 from dylathleen.stylesheet import WORKSPACE_PALETTES, workspace_theme_key
 from dylathleen.view.qt.inspector import ICON_AREA
+from dylathleen.view.qt.qt_utils import font_weight_index
 from dylathleen.view.util import resource
 
 
@@ -36,9 +37,15 @@ def _template(name):
 
 def _sizes():
     # Qt has already applied the desktop DPI. Keep type hierarchy relative to the chosen font.
-    px = QFontInfo(QApplication.font()).pixelSize()
+    font = QApplication.font()
+    px = QFontInfo(font).pixelSize()
+    family = font.family().replace('\\', '\\\\').replace('"', '\\"')
+    size = f'{font.pointSizeF():g}pt' if font.pointSizeF() > 0 else f'{px}px'
+    slant = {QFont.StyleNormal: 'normal', QFont.StyleItalic: 'italic', QFont.StyleOblique: 'oblique'}[font.style()]
     return dict(control=max(28, px + 9), small=max(1, round(px * .78)), compact=max(1, round(px * .85)),
-                heading=px + 9, title=px + 4, count=px + 2)
+                heading=px + 9, title=px + 4, count=px + 2, font_family=family, font_size=size, font_slant=slant,
+                regular=(font_weight_index(font) + 1) * 100,
+                medium=(font_weight_index(font, 2) + 1) * 100, strong=(font_weight_index(font, 3) + 1) * 100)
 
 
 def _render(name, colors, sizes):

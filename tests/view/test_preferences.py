@@ -4,10 +4,11 @@ from unittest.mock import patch
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QFont, QFontDatabase, QFontInfo
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QPushButton, QComboBox, QSpinBox, QLabel, QStyle, QStyleOptionSpinBox
+from PyQt5.QtWidgets import QPushButton, QComboBox, QLineEdit, QSpinBox, QLabel, QStyle, QStyleOptionSpinBox
 
 from dylathleen.view.qt.font_picker import FontPicker
 from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.settings import SettingsPage, LeaveSettingsDialog, SettingsWindow
 from dylathleen.view.qt.settings_form import Switch
 from dylathleen.view.util.translation import get_available_keys, get_locale_keys
@@ -75,7 +76,10 @@ class PreferencesTest(PackageWindowTest):
 
     def test_font_family_style_and_size_apply_to_live_widgets_and_survive_save(self):
         w = self.window
-        self.refresh_installed([FlatpakApplication(id='org.app', name='Application', installed=True, update=True)])
+        self.refresh_installed([FlatpakApplication(id='org.app', name='Application', installed=True,
+                                                   version='1', update=True)])
+        inspector = self.full_view()
+        w.table_apps.selectRow(0)
         p = self.open()
         original = self.qt.font()
         original_button_size = QFontInfo(w.view_button.font()).pixelSize()
@@ -89,7 +93,11 @@ class PreferencesTest(PackageWindowTest):
         styles.setCurrentIndex(styles.findData(candidate[1]))
         p.findChild(QSpinBox, 'size').setValue(16)
         QTest.qWait(20)
-        widgets = [w.table_apps, w.table_apps.horizontalHeader(), w.view_button, p.search]
+        version = w.table_apps.indexWidget(w.table_apps.model().index(0, PackageColumn.VERSION))
+        widgets = [w.table_apps, w.table_apps.horizontalHeader(), w.view_button, p.search,
+                   w.type_navigator, w.check_apps, w.label_status, w.input_name.findChild(QLineEdit),
+                   version.findChild(QLabel, 'app_version')]
+        widgets.extend(label for label in inspector.findChildren(QLabel) if label.property('detail') in ('title', 'caption'))
         for widget in widgets:
             info = QFontInfo(widget.font())
             self.assertEqual(candidate[0], info.family(), widget.objectName())

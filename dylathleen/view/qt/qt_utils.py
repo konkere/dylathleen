@@ -4,13 +4,27 @@ import gc
 from typing import Optional, Union
 
 from PyQt5.QtCore import QByteArray, QSettings, Qt, QRect, QPoint, QSize
-from PyQt5.QtGui import QIcon, QPixmap
+from PyQt5.QtGui import QFont, QIcon, QPixmap
 from PyQt5.QtWidgets import QWidget, QApplication, QDesktopWidget, QFrame, QScrollArea
 
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import resource
 
 desktop: Optional[QDesktopWidget] = None
+
+FONT_WEIGHTS = (QFont.Thin, QFont.ExtraLight, QFont.Light, QFont.Normal, QFont.Medium,
+                QFont.DemiBold, QFont.Bold, QFont.ExtraBold, QFont.Black)
+
+
+def font_weight_index(font, emphasis=0):
+    weight = font.weight()
+    index = min(range(len(FONT_WEIGHTS)), key=lambda index: abs(FONT_WEIGHTS[index] - weight))
+    return min(len(FONT_WEIGHTS) - 1, index + emphasis)
+
+
+def emphasize_font(font):
+    font.setStyleName('')
+    font.setWeight(FONT_WEIGHTS[font_weight_index(font, 2)])
 
 
 def centralize(widget: QWidget, align_top_left: bool = True):

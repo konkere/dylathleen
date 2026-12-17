@@ -317,8 +317,6 @@ class SettingsPage(WorkspacePage):
         with no_cyclic_collection():
             if font_changed:
                 apply_font(app, prefs['font_family'], prefs['font_size'], prefs['font_style'])
-                self.host.setFont(app.font())
-                self.setFont(app.font())
             set_theme(prefs['theme'], app, logging.getLogger(__name__))
             if not self.standalone:
                 apply_workspace_style(self.host, prefs['theme'])

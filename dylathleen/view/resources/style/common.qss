@@ -1,4 +1,5 @@
 /* Shared controls. The workspace sheet only specializes the denser desktop view. */
+QWidget { font-family: "$font_family"; font-size: $font_size; font-style: $font_slant; font-weight: $regular; }
 QDialog, QMainWindow, QMenuBar, QToolBar { background: $background; color: $text; }
 QToolBar { border: none; spacing: ${gap}px; }
 QToolTip {
@@ -12,7 +13,7 @@ QMenu::item:disabled, QMenu QPushButton:disabled { color: $disabled; }
 QMenu::right-arrow { image: url("$icons/chevron-right.svg"); width: 11px; height: 11px; }
 QMenu::separator { height: 1px; background: $line; margin: 4px ${gap}px; }
 QMenu QPushButton { text-align: left; border: 0; background: transparent; padding: 5px; }
-QMenu QPushButton[current="true"] { font-weight: bold; }
+QMenu QPushButton[current="true"] { font-weight: $strong; }
 
 QPushButton, QToolButton, QComboBox, QLineEdit, QSpinBox, QTextEdit, QPlainTextEdit {
     background: $surface; color: $text; border: 1px solid $line; border-radius: ${radius}px;
@@ -69,9 +70,9 @@ FormQt IconButton#clean_field { qproperty-icon: url("$icons/clean.svg"); }
 QFileDialog QDialogButtonBox { qproperty-orientation: Horizontal; button-layout: 3; }
 ConfirmationDialog QPushButton, InfoDialog QPushButton { min-width: 80px; }
 RootDialog QLineEdit#password, RootDialog QLabel { qproperty-alignment: AlignCenter; }
-InfoDialog QLabel#field_name, QWidget#about_content QLabel#app_name, PreparePanel QLabel#prepare_status { font-weight: bold; }
+InfoDialog QLabel#field_name, QWidget#about_content QLabel#app_name, PreparePanel QLabel#prepare_status { font-weight: $strong; }
 AboutDialog QLabel, ScreenshotsDialog QLabel#image { qproperty-alignment: AlignCenter; }
-QWidget#about_content QLabel#app_trouble_question, QWidget#about_content QLabel#app_rate_question { font-weight: 600; }
+QWidget#about_content QLabel#app_trouble_question, QWidget#about_content QLabel#app_rate_question { font-weight: $medium; }
 QWidget#about_content QLabel#app_name { font-size: ${title}px; }
 ScreenshotsDialog QAbstractButton[control="true"] { min-width: 100px; }
 PreparePanel QLabel[status="done"] { text-decoration: line-through; }
@@ -87,9 +88,9 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 QWidget#about_page, QWidget#about_content, QWidget#form_body, QWidget#preferences, QWidget#backend_actions { background: $background; }
 QWidget#preference { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
-QWidget#form_body QLabel[detail="heading"] { font-size: ${title}px; font-weight: 700; }
-QWidget#form_body QLabel[detail="group"] { color: $accent; font-weight: 600; }
-QWidget#form_body QLabel[detail="field"] { font-weight: 600; }
+QWidget#form_body QLabel[detail="heading"] { font-size: ${title}px; font-weight: $strong; }
+QWidget#form_body QLabel[detail="group"] { color: $accent; font-weight: $medium; }
+QWidget#form_body QLabel[detail="field"] { font-weight: $medium; }
 QWidget#form_body QLabel[detail="hint"] { color: $muted; font-size: ${compact}px; }
 QListWidget#preferences_nav { background: $soft; border: 0; outline: 0; }
 QListWidget#preferences_nav::item { padding: 7px 8px; border: 1px solid transparent; border-radius: ${radius}px; }
@@ -115,14 +116,14 @@ QFrame#font_popup QListView::item:hover { background: $hover; }
 QFrame#font_popup QListView::item:selected { background: $selected; color: $text; }
 
 QWidget#upgrade_confirmation { background: $background; }
-QWidget#upgrade_confirmation QLabel[detail="title"] { color: $accent; font-size: ${title}px; font-weight: 700; }
-QWidget#upgrade_preview QLabel[detail="name"] { font-weight: 600; }
+QWidget#upgrade_confirmation QLabel[detail="title"] { color: $accent; font-size: ${title}px; font-weight: $strong; }
+QWidget#upgrade_preview QLabel[detail="name"] { font-weight: $medium; }
 QWidget#upgrade_preview QLabel[detail="muted"] { color: $muted; }
-QWidget#upgrade_preview QLabel[detail="target"] { color: $green; font-weight: 600; }
-QWidget#upgrade_preview QLabel[detail="download"] { color: $info; font-weight: 600; }
-QWidget#upgrade_preview QLabel[detail="section"], QCheckBox#upgrade_details_toggle { color: $accent; font-weight: 600; }
-QWidget#upgrade_preview QLabel[detail="warning"], QLabel#upgrade_warning { color: $warning; font-weight: 600; }
-QWidget#upgrade_preview QLabel[detail="danger"], QLabel#upgrade_danger { color: $red; font-weight: 600; }
+QWidget#upgrade_preview QLabel[detail="target"] { color: $green; font-weight: $medium; }
+QWidget#upgrade_preview QLabel[detail="download"] { color: $info; font-weight: $medium; }
+QWidget#upgrade_preview QLabel[detail="section"], QCheckBox#upgrade_details_toggle { color: $accent; font-weight: $medium; }
+QWidget#upgrade_preview QLabel[detail="warning"], QLabel#upgrade_warning { color: $warning; font-weight: $medium; }
+QWidget#upgrade_preview QLabel[detail="danger"], QLabel#upgrade_danger { color: $red; font-weight: $medium; }
 QFrame#upgrade_target, QFrame#upgrade_notice { background: $surface; }
 QFrame#upgrade_target[alternate="true"] { background: $stripe; }
 QFrame#upgrade_notice { border-left: 2px solid $line; }
@@ -130,4 +131,4 @@ QGroupBox#upgrade_group { margin-top: 0; padding-top: 0; }
 QCheckBox#upgrade_details_toggle { border-top-color: $line; padding-top: 4px; }
 
 QFrame#runtime_usage { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
-QLabel#runtime_usage_title { color: $accent; font-size: ${title}px; font-weight: 700; }
+QLabel#runtime_usage_title { color: $accent; font-size: ${title}px; font-weight: $strong; }
