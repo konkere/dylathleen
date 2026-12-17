@@ -12,6 +12,7 @@ from typing import List, Set, Type, Optional, Tuple, Generator
 
 import yaml
 
+from dylathleen.api import user
 from dylathleen.api.abstract.controller import SoftwareManager, InventoryState, SearchResult, ApplicationContext, UpgradeRequirements, \
     TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
@@ -225,6 +226,9 @@ class SnapManager(SoftwareManager, SettingsController):
             yield path, self._read_refresh_journal(path)
 
     def gen_custom_actions(self):
+        yield CustomSoftwareAction('snap.cleanup.title', 'snap.cleanup.status', get_icon_path(), 'clean_unused',
+                                   i18n_description_key='snap.cleanup.description', requires_root=False,
+                                   requires_confirmation=False, refresh=True, cancellable=True)
         try:
             pending = self._read_refresh_journal(self._refresh_journal_path())
         except (OSError, ValueError, yaml.YAMLError):
@@ -464,21 +468,39 @@ class SnapManager(SoftwareManager, SettingsController):
             return True
 
         stable = {name for name in related if before.identities[name] == current.identities.get(name)}
-        candidates = current.plan(stable)
+        return self._confirm_cleanup(current, stable, root_password, watcher, removed, removed_app=pkg.name)
+
+    def clean_unused(self, root_password, watcher):
+        current = self._cleanup_snapshot(watcher)
+        if current is None:
+            return TransactionResult.fail()
+        removed = []
+        success = self._confirm_cleanup(current, current.components, root_password, watcher, removed)
+        return TransactionResult(success=success, installed=None, removed=removed)
+
+    def _confirm_cleanup(self, current, eligible, root_password, watcher, removed, *, removed_app=None):
+        candidates = current.plan(eligible)
         if not candidates or watcher.should_stop():
+            if removed_app is None and not candidates:
+                watcher.print(self.i18n['snap.cleanup.none'])
             return True
         choices = MultipleSelectComponent(None, [InputOption(name, name) for name in candidates], max_per_line=1)
-        if not watcher.request_confirmation(self.i18n['snap.cleanup.title'], self.i18n['snap.cleanup.choose'],
+        prompt = 'snap.cleanup.choose' if removed_app else 'snap.cleanup.choose_standalone'
+        if not watcher.request_confirmation(self.i18n['snap.cleanup.title'], self.i18n[prompt],
                                             components=[choices], count_selected=True,
                                             confirmation_label=self.i18n['snap.cleanup.remove'],
                                             deny_label=self.i18n['cancel'], window_cancel=True):
             return True
 
         pending = set(choices.get_selected_values()).intersection(candidates)
+        if removed_app is None and current.plan(pending) and not user.is_root() and not root_password:
+            valid, root_password = watcher.request_root_password()
+            if not valid:
+                raise UpgradeCancelled()
         while pending and not watcher.should_stop():
             def recheck():
                 fresh = self._cleanup_snapshot(watcher)
-                if fresh is None or pkg.name in fresh.identities:
+                if fresh is None or removed_app in fresh.identities:
                     return ()
                 eligible = {name for name in pending if current.identities[name] == fresh.identities.get(name)}
                 return fresh.plan(eligible)

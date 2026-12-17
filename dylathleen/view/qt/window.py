@@ -1946,7 +1946,8 @@ class ManageWindow(QWidget):
         self._finish_action(ACTION_CUSTOM_ACTION, result=res)
 
         queue = res.get('queue')
-        attempted = queue and (queue.succeeded or queue.failed or queue.cancelled or queue.unknown)
+        attempted = (res.get('removed') or res.get('installed')
+                     or queue and (queue.succeeded or queue.failed or queue.cancelled or queue.unknown))
         refreshing = res['action'].refresh and (res['success'] or attempted)
         if refreshing:
             self._post_transaction_failed = not res['success']

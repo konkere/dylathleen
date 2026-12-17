@@ -20,7 +20,7 @@ from PyQt5.QtWidgets import QWidget
 
 from dylathleen.api import user
 from dylathleen.api.abstract.cache import MemoryCache
-from dylathleen.api.abstract.controller import SoftwareManager, UpgradeRequirement, UpgradeRequirements, SoftwareAction
+from dylathleen.api.abstract.controller import SoftwareManager, TransactionResult, UpgradeRequirement, UpgradeRequirements, SoftwareAction
 from dylathleen.api.abstract.handler import ProcessWatcher
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage, CustomSoftwareAction
 from dylathleen.api.abstract.view import UpgradePreview, MessageType, MultipleSelectComponent, InputOption, TextComponent, \
@@ -870,10 +870,13 @@ class CustomAction(AsyncAction):
     def run(self):
         res = {'success': False, 'pkg': self.pkg, 'action': self.custom_action, 'error': None, 'error_type': MessageType.ERROR}
         try:
-            res['success'] = self.manager.execute_custom_action(action=self.custom_action,
-                                                                pkg=self.pkg.model if self.pkg else None,
-                                                                root_password=self.root_pwd,
-                                                                watcher=self)
+            result = self.manager.execute_custom_action(action=self.custom_action,
+                                                        pkg=self.pkg.model if self.pkg else None,
+                                                        root_password=self.root_pwd, watcher=self)
+            if isinstance(result, TransactionResult):
+                res.update(success=result.success, installed=result.installed, removed=result.removed)
+            else:
+                res['success'] = result
         except UpgradeCancelled:
             res['cancelled'] = True
         except OperationOutcomeUnknown:

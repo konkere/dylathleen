@@ -156,3 +156,32 @@ class SnapCleanupFlowTest(TestCase):
             self.assertTrue(self.manager._cleanup_after_removal(self.pkg, self.before, None, self.watcher, remaining))
         self.assertEqual([self.pkg], remaining)
         self.watcher.print.assert_called_with('Kept child, parent')
+
+    def test_standalone_cleanup_rechecks_the_selection_and_reports_removals(self):
+        self.manager.i18n['snap.cleanup.choose_standalone'] = 'Choose unused components'
+        identities = {**self.identities, 'app': [('1', 'active', 'app-id', 'app')],
+                      'shared': [('1', 'active', 'shared-id', 'app')]}
+        dependencies = {**self.current.dependencies, 'app': {'shared'}, 'shared': set()}
+        components = {'parent', 'child', 'shared'}
+
+        def confirm(*args, components, **kwargs):
+            choice, = components
+            self.assertEqual({'parent', 'child'}, {option.value for option in choice.options})
+            self.assertEqual([], choice.get_selected_values())
+            choice.values = set(choice.options)
+            return True
+
+        def submit(names, watcher, *, verify, **kwargs):
+            verify()
+            name, = names
+            identities.pop(name)
+            return ChangeResult(True, '', '4')
+
+        self.watcher.request_confirmation.side_effect = confirm
+        with patch.object(self.manager, '_cleanup_snapshot', side_effect=lambda watcher:
+                          DependencySnapshot(identities.copy(), dependencies, {}, components & identities.keys())), \
+                patch.object(self.manager, '_run_change', side_effect=submit):
+            result = self.manager.clean_unused('test-password', self.watcher)
+        self.assertTrue(result.success)
+        self.assertEqual(['parent', 'child'], [pkg.name for pkg in result.removed])
+        self.assertEqual({'app', 'shared'}, set(identities))

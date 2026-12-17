@@ -293,13 +293,13 @@ class SnapUpdatesTest(TestCase):
             manager._refresh(('chromium',), None, watcher)
         watcher.print.assert_called_once_with('Stopped observing Snap change 72. snapd may still be running it.')
         new_manager = self.manager()
-        action, = list(new_manager.gen_custom_actions())
-        self.assertEqual('observe_refreshes', action.manager_method)
+        self.assertEqual(['clean_unused', 'observe_refreshes'],
+                         [action.manager_method for action in new_manager.gen_custom_actions()])
 
         self.snapd.change.side_effect = None
         self.snapd.change.return_value = {'ready': True, 'status': 'Done'}
         self.assertTrue(new_manager.observe_refreshes(None, Mock(should_stop=lambda: False)))
-        self.assertEqual([], list(manager.gen_custom_actions()))
+        self.assertEqual(['clean_unused'], [action.manager_method for action in manager.gen_custom_actions()])
         self.assertEqual([('72',), ('72',)], [entry.args for entry in self.snapd.change.call_args_list])
         start.assert_called_once()
 
@@ -311,7 +311,7 @@ class SnapUpdatesTest(TestCase):
         with self.assertRaises(UpgradeCancelled):
             manager._refresh(('chromium',), None, watcher)
         watcher.print.assert_called_once_with('Snap change 72 was cancelled in snapd.')
-        self.assertEqual([], list(manager.gen_custom_actions()))
+        self.assertEqual(['clean_unused'], [action.manager_method for action in manager.gen_custom_actions()])
 
     def test_overlapping_saved_change_is_observed_without_claiming_the_new_selection_completed(self):
         manager = self.manager()
@@ -388,7 +388,7 @@ class SnapUpdatesTest(TestCase):
                 self.assertEqual(2, self.snapd.change.call_count)
                 phases = [call.args[0] for call in watcher.report_progress.call_args_list]
                 self.assertTrue(all(phase.fraction is None for phase in phases))
-                self.assertEqual([], list(manager.gen_custom_actions()))
+                self.assertEqual(['clean_unused'], [action.manager_method for action in manager.gen_custom_actions()])
 
     def test_partial_group_success_is_verified_by_revision(self):
         manager = self.manager()
