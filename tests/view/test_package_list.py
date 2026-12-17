@@ -226,6 +226,22 @@ class PackageListTest(PackageWindowTest):
         self.assertEqual('body', panel.widget().findChild(QLabel, 'inspector_version').property('detail'))
 
     def test_view_caption_and_visible_trash_bounds(self):
+        class UnclippedCaption(QWidget):
+            def __init__(self, button, bounds, background):
+                super().__init__(button.parentWidget())
+                self.resize(button.size())
+                self.setFont(button.font())
+                self.bounds = bounds
+                self.background = background
+                self.text = button.text()
+                self.color = button.palette().buttonText().color()
+
+            def paintEvent(self, event):
+                painter = QPainter(self)
+                painter.fillRect(self.rect(), self.background)
+                painter.setPen(self.color)
+                painter.drawText(self.bounds, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextDontClip, self.text)
+
         w = self.window
         self.refresh_installed([FlatpakApplication(id='editor', name='Editor', installed=True, version='1')])
         w.resize(980, 530)
@@ -247,23 +263,19 @@ class PackageListTest(PackageWindowTest):
                 image = view.grab().toImage()
                 scale = image.devicePixelRatio()
                 bg = image.pixelColor(round(content.left() * scale), round(content.center().y() * scale))
-                reference = QPixmap(image.size())
-                reference.setDevicePixelRatio(scale)
-                reference.fill(bg)
-                painter = QPainter(reference)
-                painter.setPen(view.palette().buttonText().color())
-                painter.setFont(view.font())
                 x = content.x() + (content.width() - view._label_width()) // 2 + view.iconSize().width() + view.GAP
                 bounds = QRect(x, content.y(), view.width() - x, content.height())
-                painter.drawText(bounds, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextDontClip, caption)
-                painter.end()
+                # QWidget uses the same subpixel text rendering as the button.
+                reference = UnclippedCaption(view, bounds, bg)
+                reference_image = reference.grab().toImage()
+                reference.deleteLater()
 
                 def last_stroke(rendered, limit):
                     return max(x for x in range(round(content.center().x() * scale), limit)
                                for y in range(round(2 * scale), round((view.height() - 2) * scale))
                                if abs(rendered.pixelColor(x, y).lightness() - bg.lightness()) > 40)
 
-                self.assertEqual(last_stroke(reference.toImage(), image.width()),
+                self.assertEqual(last_stroke(reference_image, reference_image.width()),
                                  last_stroke(image, round(content.right() * scale)))
             image = button.grab().toImage()
             pixels = [(x, y) for x in range(image.width()) for y in range(image.height())
