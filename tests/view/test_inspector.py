@@ -529,6 +529,7 @@ class InspectorTest(PackageWindowTest):
         self.update_toggle(1).click()
         self.full_view()
         self.assertEqual('Update (2)', self.inspector_control('batch_upgrade').text())
+        self.assertIsNone(self.inspector_control('batch_uninstall'))
         with patch.object(w, '_start_upgrade') as upgrade:
             self.inspector_control('batch_upgrade').click()
             self.assertEqual([apps[0], apps[2]], [row.model for row in upgrade.call_args.args[0]])
@@ -540,6 +541,7 @@ class InspectorTest(PackageWindowTest):
         index = table.model().index(1, PackageColumn.NAME)
         QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.ControlModifier, table.visualRect(index).center())
         self.assertEqual('Update (2)', self.inspector_control('batch_upgrade').text())
+        self.assertEqual('Remove (2)', self.inspector_control('batch_uninstall').text())
         self.assertEqual('Mark for update (1)', self.inspector_control('batch_mark').text())
         self.assertEqual('Clear update marks (1)', self.inspector_control('batch_clear').text())
         table._mark_update(w.pkgs[2], True)
@@ -550,21 +552,24 @@ class InspectorTest(PackageWindowTest):
         for mode in ('full', 'normal', 'compact'):
             w._change_view(mode)
             self.qt.processEvents()
-            with patch.object(w, '_start_upgrade') as upgrade:
+            with patch.object(w, '_start_upgrade') as upgrade, patch.object(w, 'begin_uninstall_selected') as remove:
                 def choose(menu, pos):
-                    self.assertEqual(['Update (2)', 'Mark for update (2)'], [a.button.text() for a in menu.actions()])
+                    self.assertEqual(['Update (2)', 'Remove (2)', 'Mark for update (2)'],
+                                     [a.button.text() for a in menu.actions()])
                     menu.actions()[0].trigger()
+                    menu.actions()[1].trigger()
 
                 with patch.object(QMenu, 'exec_', choose):
                     table._show_context_menu(index)
                 self.assertEqual(apps[:2], [row.model for row in upgrade.call_args.args[0]])
                 self.assertTrue(upgrade.call_args.kwargs['explicit_package'])
+                remove.assert_called_once_with(tuple(apps[:2]))
             other = table.model().index(2, PackageColumn.NAME)
             QTest.mouseClick(table.viewport(), Qt.RightButton, pos=table.visualRect(other).center())
             labels = []
             with patch.object(QMenu, 'exec_', lambda menu, pos: labels.extend(a.button.text() for a in menu.actions())):
                 table._show_context_menu(other)
-            self.assertEqual(['Update (2)', 'Mark for update (2)'], labels)
+            self.assertEqual(['Update (2)', 'Remove (2)', 'Mark for update (2)'], labels)
             self.assertEqual(2, len(table.selected_packages()))
 
     def test_batch_rechecks_targets_and_never_queues_individual_operations(self):
