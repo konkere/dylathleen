@@ -18,6 +18,12 @@ def select_upgrade_targets(packages: Iterable[PackageView], explicit_package: bo
     return tuple({package_key(model): model for model in selected}.values())
 
 
+def select_uninstall_targets(packages: Iterable[PackageView]) -> tuple[SoftwarePackage, ...]:
+    selected = (row.model for row in packages if row.model.installed and row.model.is_application()
+                and row.model.can_be_uninstalled())
+    return tuple({package_key(model): model for model in selected}.values())
+
+
 def package_cancel_label(package: SoftwarePackage, *, uninstall: bool = False) -> str | None:
     if package.gem_name == 'snap' or (not uninstall and package.gem_name in ('appimage', 'flatpak')):
         return 'operation.cancel'

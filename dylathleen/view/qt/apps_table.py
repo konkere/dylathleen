@@ -14,7 +14,7 @@ from dylathleen.commons.regex import RE_URL
 from dylathleen.stylesheet import LIGHT
 from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustomToolbar
 from dylathleen.view.qt.package_actions import detail_actions, inspector_actions, installation_action, menu_actions, \
-    select_upgrade_targets
+    select_uninstall_targets, select_upgrade_targets
 from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableDelegate, UpgradeToggleButton
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, can_mark_update, is_installed_runtime
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
@@ -233,6 +233,7 @@ class PackagesTable(PackageTableLayout):
     def batch_actions(self, rows, marks):
         # Freeze the scope of the menu. Recheck both the selection and eligibility on activation.
         targets = select_upgrade_targets(rows, explicit_package=not marks)
+        removals = () if marks else select_uninstall_targets(rows)
         markable = tuple(row for row in rows if can_mark_update(row))
 
         def still_selected():
@@ -264,6 +265,12 @@ class PackagesTable(PackageTableLayout):
 
         if targets:
             yield 'upgrade', self.i18n['batch.upgrade'].format(len(targets)), 'circle-arrow-up', run
+        if removals:
+            def uninstall():
+                if still_selected() and tuple(map(id, select_uninstall_targets(rows))) == tuple(map(id, removals)):
+                    self.window.begin_uninstall_selected(removals)
+
+            yield 'uninstall', self.i18n['batch.uninstall'].format(len(removals)), 'trash-2', uninstall
         if not marks and not self.isColumnHidden(PackageColumn.UPDATES):
             unchecked = sum(not row.update_checked for row in markable)
             if unchecked:

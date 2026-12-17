@@ -515,6 +515,18 @@ class RefreshApps(AsyncAction):
             self.after_transaction = False
 
 
+def _remove_package(manager, icon_cache, pkg, password, watcher):
+    result = manager.uninstall(pkg, password, watcher, None)
+    for removed in result.removed or ():
+        try:
+            if removed.icon_url:
+                icon_cache.delete(removed.icon_url)
+            manager.clean_cache_for(removed)
+        except Exception:
+            manager.logger.exception('Could not clear the cache for %s', removed.name)
+    return result
+
+
 class UninstallPackage(AsyncAction):
 
     def __init__(self, manager: SoftwareManager, icon_cache: MemoryCache, i18n: I18n, pkg: PackageView = None):
@@ -528,15 +540,8 @@ class UninstallPackage(AsyncAction):
         if self.pkg:
             result = {'success': False, 'removed': None, 'pkg': self.pkg}
             try:
-                res = self.manager.uninstall(self.pkg.model, self.root_pwd, self, None)
+                res = _remove_package(self.manager, self.icon_cache, self.pkg.model, self.root_pwd, self)
                 result.update(success=res.success, removed=res.removed)
-                for p in res.removed or ():
-                    try:
-                        if p.icon_url:
-                            self.icon_cache.delete(p.icon_url)
-                        self.manager.clean_cache_for(p)
-                    except Exception:
-                        self.manager.logger.exception('Could not clear the cache for %s', p.name)
             except UpgradeCancelled:
                 result['cancelled'] = True
             except OperationOutcomeUnknown:
@@ -548,6 +553,70 @@ class UninstallPackage(AsyncAction):
                 self.pkg = None
                 self.root_pwd = None
                 self.notify_finished(result)
+
+
+class UninstallSelected(AsyncAction):
+    offer_optional_cleanup = False
+
+    def __init__(self, manager, icon_cache, i18n):
+        super().__init__(i18n)
+        self.manager = manager
+        self.icon_cache = icon_cache
+        self.targets = ()
+
+    def run(self):
+        result = dict(success=False, types=set(), removed=[])
+        try:
+            self._run_removal(result)
+        except UpgradeCancelled:
+            result['cancelled'] = True
+            self.finish_active_items(Outcome.CANCELLED)
+        except OperationOutcomeUnknown:
+            result['unknown'] = True
+            self.finish_active_items(Outcome.UNKNOWN)
+            self.print(self.i18n['operation.outcome_unknown'])
+        except Exception:
+            self.finish_active_items(Outcome.FAILED)
+            self.manager.logger.exception('Removal of selected applications failed')
+        finally:
+            self.targets = ()
+            queue = self.queue_progress()
+            if queue is not None:
+                result['queue'] = queue
+            self.notify_finished(result)
+
+    def _run_removal(self, result):
+        targets = self.targets
+        if not targets:
+            return
+        if self.should_stop() or not self.request_confirmation(
+                title=self.i18n['batch.remove_summary'], body='',
+                components=[UpgradePreview((UpgradeRequirement(pkg) for pkg in targets), removing=True)],
+                confirmation_label=self.i18n['uninstall'].capitalize(), deny_label=self.i18n['cancel'].capitalize(),
+                min_width=460):
+            raise UpgradeCancelled()
+
+        password = None
+        if not user.is_root() and any(self.manager.requires_root(SoftwareAction.UNINSTALL, pkg) for pkg in targets):
+            valid, password = self.request_root_password()
+            if not valid:
+                raise UpgradeCancelled()
+
+        self.set_operation_queue(targets)
+        complete = True
+        for pkg in targets:
+            if self.should_stop():
+                raise UpgradeCancelled()
+            if not pkg.installed or not pkg.can_be_uninstalled():
+                self.finish_items((pkg,), Outcome.SKIPPED)
+                continue
+            self.begin_items((pkg,))
+            result['types'].add(type(pkg))
+            removed = _remove_package(self.manager, self.icon_cache, pkg, password, self)
+            result['removed'].extend(removed.removed or ())
+            self.finish_active_items(Outcome.SUCCESS if removed.success else Outcome.FAILED)
+            complete = complete and removed.success
+        result['success'] = complete
 
 
 class DowngradePackage(AsyncAction):

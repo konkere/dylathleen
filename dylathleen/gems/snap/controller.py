@@ -433,7 +433,7 @@ class SnapManager(SoftwareManager, SettingsController):
 
     def uninstall(self, pkg: SnapApplication, root_password: Optional[str], watcher: ProcessWatcher, disk_loader: DiskCacheLoader) -> TransactionResult:
         if snap.is_installed() and snapd.is_running():
-            before = self._cleanup_snapshot(watcher) if pkg.type == 'app' else None
+            before = self._cleanup_snapshot(watcher) if pkg.type == 'app' and watcher.offer_optional_cleanup else None
             uninstalled = self._run_change((pkg.name,), watcher, verb='remove',
                                            command=lambda: snap.start_remove(pkg.name, root_password))
 

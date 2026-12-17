@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QHelpEvent, QIcon, QPainter, QPixmap
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton, \
@@ -27,6 +27,7 @@ from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt import qt_utils
 from dylathleen.view.qt.apps_table import PackagesTable
 from dylathleen.view.qt.inspector import WrappedLabel
+from dylathleen.view.qt.package_actions import select_uninstall_targets
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from dylathleen.view.qt.package_table_delegate import ElidedLabel
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel
@@ -38,6 +39,47 @@ from tests.view.package_window import PackageWindowTest
 
 
 class PackageListTest(PackageWindowTest):
+    def test_batch_removal_confirms_only_selected_removable_apps_and_preserves_other_marks(self):
+        window, table = self.window, self.window.table_apps
+        panel = self.full_view()
+        alpha, beta, outside = [
+            FlatpakApplication(id='org.example.' + name, name=name, installed=True, version='1', update=True)
+            for name in ('Alpha', 'Beta', 'Outside')
+        ]
+        runtime = FlatpakApplication(id='org.example.Runtime', name='Runtime', installed=True, runtime=True)
+        self.assertEqual((), select_uninstall_targets([SimpleNamespace(model=runtime)]))
+        self.refresh_installed([alpha, beta, outside])
+        rows = {row.model.name: row for row in window.pkgs}
+        rows['Outside'].update_checked = True
+        table.clearSelection()
+        for name in ('Alpha', 'Beta'):
+            index = table.model().index(table.model().row_for(rows[name]), PackageColumn.NAME)
+            table.selectionModel().select(index, QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        button = panel.findChild(QPushButton, 'batch_uninstall')
+        self.assertIn('2', button.text())
+
+        with patch.object(window.manager, 'requires_root', return_value=False), \
+                patch.object(window.manager, 'uninstall', side_effect=lambda pkg, *args:
+                             TransactionResult(True, None, [pkg])) as uninstall, \
+                patch.object(window, 'begin_refresh_packages'), patch('dylathleen.view.qt.window.notify_tray'):
+            button.click()
+            for _ in range(50):
+                if window._upgrade_confirmation is not None:
+                    break
+                QTest.qWait(20)
+            confirmation = window._upgrade_confirmation
+            self.assertIsNotNone(confirmation)
+            labels = {label.text() for label in confirmation.findChildren(QLabel)}
+            self.assertTrue({'Alpha', 'Beta'} <= labels)
+            self.assertFalse({'Outside', 'Runtime'} & labels)
+            uninstall.assert_not_called()
+            confirmation.findChild(QPushButton, 'ok').click()
+            self.assertTrue(window.thread_uninstall_selected.wait(3000))
+            self.qt.processEvents()
+        self.assertEqual({'Alpha', 'Beta'}, {call.args[0].name for call in uninstall.call_args_list})
+        self.assertEqual(2, uninstall.call_count)
+        self.assertTrue(rows['Outside'].update_checked)
+
     def test_full_view_keeps_both_versions_and_long_names_inside_the_inspector(self):
         window = self.window
         panel = self.full_view()

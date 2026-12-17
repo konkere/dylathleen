@@ -53,7 +53,7 @@ from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPac
     ListWarnings, \
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
-    IgnorePackageUpdates
+    IgnorePackageUpdates, UninstallSelected
 from dylathleen.view.qt.table_state import load_table_state, restored_position, save_table_state
 from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus
 from dylathleen.view.qt.workspace_icons import glyph_icon
@@ -78,6 +78,7 @@ ACTION_CUSTOM_ACTION = 10
 ACTION_SCREENSHOTS = 11
 ACTION_IGNORE_UPDATES = 12
 ACTION_REFRESH = 13
+ACTION_UNINSTALL_SELECTED = 14
 
 # components ids
 SEARCH_BAR = 1
@@ -515,6 +516,8 @@ class ManageWindow(QWidget):
                                                      finished_call=self._finish_upgrade_selected)
         self.thread_refresh = self._bind_async_action(RefreshApps(i18n, self.manager), finished_call=self._finish_refresh_packages, only_finished=True)
         self.thread_uninstall = self._bind_async_action(UninstallPackage(self.manager, self.icon_cache, self.i18n), finished_call=self._finish_uninstall)
+        self.thread_uninstall_selected = self._bind_async_action(
+            UninstallSelected(self.manager, self.icon_cache, self.i18n), finished_call=self._finish_uninstall_selected)
         self.thread_show_info = self._bind_async_action(ShowPackageInfo(i18n, self.manager), finished_call=self._finish_show_info)
         self.thread_show_history = self._bind_async_action(ShowPackageHistory(self.manager, self.i18n), finished_call=self._finish_show_history)
         self.thread_search = self._bind_async_action(SearchPackages(i18n, self.manager), finished_call=self._finish_search, only_finished=True)
@@ -804,7 +807,7 @@ class ManageWindow(QWidget):
         if not only_finished:
             action.signal_confirmation.connect(self._ask_confirmation)
             action.signal_output.connect(self._update_action_output)
-            if isinstance(action, (UpgradeSelected, InstallPackage, UninstallPackage, DowngradePackage,
+            if isinstance(action, (UpgradeSelected, InstallPackage, UninstallPackage, UninstallSelected, DowngradePackage,
                                    CustomAction, LaunchPackage, IgnorePackageUpdates)):
                 action.signal_message.connect(self._operation_message)
             else:
@@ -1211,6 +1214,26 @@ class ManageWindow(QWidget):
 
         self._finish_installation_change(pkg, res, installing=False)
 
+    def begin_uninstall_selected(self, targets):
+        worker = self.thread_uninstall_selected
+        worker.targets = targets
+        self._begin_action(self.i18n['batch.removing'], ACTION_UNINSTALL_SELECTED, worker=worker)
+        self.comp_manager.set_components_visible(False)
+        self._handle_console_option(True)
+        self._enable_cancel_action(worker)
+        worker.start()
+
+    def _finish_uninstall_selected(self, result):
+        self._finish_action(ACTION_UNINSTALL_SELECTED, result=result)
+        if result['types']:
+            self._write_operation_logs('uninstall')
+            self._post_transaction_failed = not result['success']
+            self.begin_refresh_packages(pkg_types=result['types'], after_transaction=True)
+            self.update_custom_actions()
+            notify_tray()
+        elif not result.get('cancelled'):
+            self._show_console_errors()
+
     def begin_launch_package(self, pkg: PackageView):
         self._begin_action(action_label=self.i18n['manage_window.status.running_app'].format(pkg.model.name),
                            action_id=ACTION_LAUNCH, worker=self.thread_launch, package=pkg)
@@ -1586,7 +1609,7 @@ class ManageWindow(QWidget):
 
         # Hiding the toolbars can temporarily enlarge the viewport and clamp
         # the scrollbars, even when the table model stays untouched.
-        if action_id in (ACTION_UPGRADE, ACTION_CUSTOM_ACTION):
+        if action_id in (ACTION_UPGRADE, ACTION_CUSTOM_ACTION, ACTION_UNINSTALL_SELECTED):
             self._action_scroll = [(bar, bar.value()) for bar in
                                    (self.table_apps.verticalScrollBar(), self.table_apps.horizontalScrollBar())]
         self._set_table_enabled(False)

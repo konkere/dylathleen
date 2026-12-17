@@ -18,7 +18,7 @@ def _backend(pkg):
     return NAMES.get(pkg.get_type(), pkg.get_type())
 
 
-def _target(req, tr):
+def _target(req, tr, removing):
     pkg = req.pkg
     name = pkg.name
     recipe = getattr(pkg, 'deb_name', None)
@@ -28,8 +28,8 @@ def _target(req, tr):
     if not scope:
         scope = {'AppImage': 'user', 'snap': 'system', 'debget': 'system'}.get(pkg.get_type())
     scope = tr['launcher.' + scope] if scope in ('user', 'system') else scope
-    versions = pkg.update_version_label(tr)
-    if not versions and (pkg.version or pkg.latest_version):
+    versions = (pkg.version or '') if removing else pkg.update_version_label(tr)
+    if not removing and not versions and (pkg.version or pkg.latest_version):
         versions = f'{pkg.version or "—"} → {pkg.latest_version or "—"}'
     size = ''
     if req.required_size is not None:
@@ -39,9 +39,9 @@ def _target(req, tr):
     return name, scope, versions, size
 
 
-def _target_fields(layout, req, tr):
+def _target_fields(layout, req, tr, removing):
     pkg = req.pkg
-    name, scope, versions, size = _target(req, tr)
+    name, scope, versions, size = _target(req, tr, removing)
     details = QVBoxLayout()
     details.setSpacing(2)
     layout.addLayout(details, 1)
@@ -95,7 +95,8 @@ class UpgradePreviewQt(QWidget):
         if len(requirements) > 1:
             counts = Counter(_backend(req.pkg) for req in requirements)
             summary = ' · '.join(f'{name}: {count}' for name, count in counts.items())
-            layout.addWidget(WrappedLabel(f"{tr['action.update.label_to_upgrade'].capitalize()} "
+            key = 'batch.to_remove' if preview.removing else 'action.update.label_to_upgrade'
+            layout.addWidget(WrappedLabel(f"{tr[key].capitalize()} "
                                           f"({len(requirements)}) · {summary}", 'name'))
         if preview.download is not None:
             layout.addWidget(WrappedLabel(f"{tr['action.update.download_size']}: {preview.download}", 'download'))
@@ -118,7 +119,7 @@ class UpgradePreviewQt(QWidget):
                 image = QLabel()
                 image.setPixmap(icon.pixmap(40, 40))
                 header.addWidget(image, 0, Qt.AlignTop)
-            _target_fields(header, req, tr)
+            _target_fields(header, req, tr, preview.removing)
             if pkg.description:
                 card.addWidget(WrappedLabel(description_text(pkg.description)))
         elif requirements:
@@ -132,7 +133,7 @@ class UpgradePreviewQt(QWidget):
             for index, req in enumerate(requirements):
                 row = QHBoxLayout()
                 self._row(rows, bool(index % 2)).addLayout(row)
-                _target_fields(row, req, tr)
+                _target_fields(row, req, tr, preview.removing)
             self.details.hide()
             layout.addWidget(self.details)
             self.toggle.toggled.connect(self.details.setVisible)

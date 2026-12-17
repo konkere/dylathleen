@@ -9,6 +9,8 @@ class ProcessWatcher:
     request any user interaction without the need of knowing any GUI code.
     """
 
+    offer_optional_cleanup = True
+
     def print(self, msg: str):
         """
         prints a given message to the user. In the current GUI implementation, the message is printed on the terminal window ("Details")

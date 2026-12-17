@@ -354,7 +354,8 @@ class PackageInspector(QScrollArea):
             if not any(name == 'upgrade' for name, *_ in actions):
                 layout.addWidget(WrappedLabel(self.i18n['batch.unavailable'], 'caption'))
             for name, label, glyph, callback in actions:
-                button = self._track(ActionButton('batch_' + name, label, self.glyph_icon(glyph)))
+                button = self._track(ActionButton('batch_' + name, label,
+                                                  self.glyph_icon(glyph, 'red' if name == 'uninstall' else 'muted')))
                 button.clicked.connect(callback)
                 layout.addWidget(button)
         elif row is None:
