@@ -1,11 +1,25 @@
 from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtGui import QTextOption
-from PyQt5.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QShortcut, QVBoxLayout
+from PyQt5.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QShortcut, QToolButton, QVBoxLayout
 
 from dylathleen.api.abstract.model import DependencyLink
 
 
 DEPENDENCY_GLYPHS = {'uses': 'layers', 'used_by': 'layout-grid'}
+
+
+class DependencyCountButton(QToolButton):
+    def __init__(self, width):
+        super().__init__()
+        self._width_hint = width
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(self._width_hint)
+        return size
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
 
 
 def dependency_links(model, direction):

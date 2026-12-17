@@ -19,7 +19,7 @@ from dylathleen.view.qt.package_table_delegate import ElidedLabel, PackageTableD
 from dylathleen.view.qt.package_table_model import PackageColumn, PackageTableModel, can_mark_update, is_installed_runtime
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
 from dylathleen.view.qt.qt_utils import emphasize_font
-from dylathleen.view.qt.runtime_usage import (DEPENDENCY_GLYPHS, RuntimeUsage, dependency_count_label,
+from dylathleen.view.qt.runtime_usage import (DEPENDENCY_GLYPHS, DependencyCountButton, RuntimeUsage, dependency_count_label,
                                              dependency_directions, dependency_links, dependency_object_name)
 from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
@@ -562,8 +562,8 @@ class PackagesTable(PackageTableLayout):
             if icon:
                 button.setIcon(icon)
 
-    def _gen_row_button(self, text: str, name: str, callback, tip: Optional[str] = None) -> QToolButton:
-        col_bt = UninstallButton() if name == 'bt_uninstall' else QToolButton()
+    def _gen_row_button(self, text: str, name: str, callback, tip: Optional[str] = None, button=None) -> QToolButton:
+        col_bt = button if button is not None else (UninstallButton() if name == 'bt_uninstall' else QToolButton())
         col_bt.setAccessibleName(text)
         if name == 'bt_uninstall':
             text = ''
@@ -767,16 +767,17 @@ class PackagesTable(PackageTableLayout):
             counts = {direction: len(dependency_links(model, direction)) for direction in directions}
             digits = '0' * max(len(str(count)) for count in counts.values())
             width = self.fontMetrics().horizontalAdvance(': ' + digits) + self.DEFAULT_ICON_SIZE.width() + 20
+            toolbar.setMinimumWidth(len(directions) * (width + toolbar.layout().spacing()))
         for direction in directions:
             label = dependency_count_label(self.i18n, model, direction)
             details = [label, f"{getattr(model, 'ref', None) or model.name} ({getattr(model, 'installation', 'system')})"]
             if getattr(model, 'extension_parents', None) and direction == 'used_by':
                 details.extend([self.i18n['flatpak.runtime.parents'], *model.extension_parents])
-            button = self._gen_row_button(label, dependency_object_name(direction), None, '\n'.join(details))
+            button = self._gen_row_button(label, dependency_object_name(direction), None, '\n'.join(details),
+                                          button=DependencyCountButton(width))
             button.clicked.connect(lambda _, anchor=button, selected=direction: self._show_dependency_links(pkg, anchor, selected))
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             button.setText(f': {counts[direction]}')
-            button.setFixedWidth(width)
             button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             toolbar.add_widget(button)
         toolbar.setMinimumHeight(toolbar.sizeHint().height())
@@ -997,7 +998,7 @@ class PackagesTable(PackageTableLayout):
             widget.setParent(self.viewport())
             widget.ensurePolished()
             hint = widget.minimumSizeHint() if column in self.TEXT_COLUMNS else widget.sizeHint()
-            minimums[column] = max(minimums[column], hint.width())
+            minimums[column] = max(minimums[column], hint.width(), widget.minimumWidth())
             widget.setParent(None)
             widget.deleteLater()
 
