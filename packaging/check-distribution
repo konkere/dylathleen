@@ -6,7 +6,8 @@ apt-get -qq update
 version=$(sed -n "s/^Version: //p" packaging/control)
 package=${1:-./dist/dylathleen_${version}_all.deb}
 test "$(dpkg-deb -f "$package" Version)" = "$version"
-apt-get -qy --no-install-recommends install "$package" flake8 desktop-file-utils
+# The appearance test selects a real Oblique face from DejaVu Sans.
+apt-get -qy --no-install-recommends install "$package" flake8 desktop-file-utils fonts-dejavu-extra
 dpkg-deb --info "$package" >/dev/null
 desktop-file-validate /usr/share/applications/dylathleen*.desktop
 flake8 --select=E9,F821,F822,F823 dylathleen tests packaging
