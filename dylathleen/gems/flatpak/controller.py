@@ -4,6 +4,7 @@ import shlex
 import subprocess
 import traceback
 from datetime import datetime
+from html import escape
 from operator import attrgetter
 from pathlib import Path
 from typing import List, Set, Type, Tuple, Optional, Generator, Dict
@@ -15,14 +16,15 @@ from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import PackageHistory, PackageUpdate, SoftwarePackage, \
     PackageStatus, CustomSoftwareAction
-from dylathleen.api.abstract.view import MessageType, FormComponent, SingleSelectComponent, InputOption, SelectViewType, \
-    PanelComponent, ViewComponentAlignment
+from dylathleen.api.abstract.view import MessageType, FileChooserComponent, FormComponent, SingleSelectComponent, \
+    InputOption, SelectViewType, PanelComponent, ViewComponentAlignment
 from dylathleen.api.progress import Outcome, Phase, Progress
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.commons.html import strip_html, bold
 from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.commons.system import ProcessHandler
+from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.flatpak import flatpak, transaction, CONFIG_FILE, UPDATES_IGNORED_FILE, FLATPAK_CONFIG_DIR, \
     EXPORTS_PATH, \
     get_icon_path, VERSION_1_5, VERSION_1_12
@@ -620,11 +622,49 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
     def gen_custom_actions(self) -> Generator[CustomSoftwareAction, None, None]:
         yield self.action_full_update
+        yield CustomSoftwareAction('flatpak.file.title', 'flatpak.file.status', get_icon_path(), 'install_file',
+                                   requires_root=False, requires_confirmation=False, cancellable=True,
+                                   i18n_description_key='flatpak.file.description')
         yield CustomSoftwareAction(i18n_label_key='flatpak.cleanup.title',
                                    i18n_status_key='flatpak.cleanup.status',
                                    manager=self, icon_path=get_icon_path(),
                                    manager_method='clean_unused', requires_root=False,
                                    requires_confirmation=False)
+
+    def install_file(self, root_password, watcher):
+        tr = self.i18n
+        picker = FileChooserComponent(label=tr['file'].capitalize(), allowed_extensions={'flatpak', 'flatpakref'})
+        options = [InputOption(tr['launcher.' + scope], scope) for scope in ('user', 'system')]
+        destination = SingleSelectComponent(SelectViewType.RADIO, tr['flatpak.install.install_level.title'],
+                                            options, options[0])
+        form = FormComponent([picker, destination], spaces=False)
+        while True:
+            if not watcher.request_confirmation(tr['flatpak.file.title'], None, components=[form],
+                                                confirmation_label=tr['proceed'].capitalize(),
+                                                deny_label=tr['cancel'].capitalize(), window_cancel=True, min_width=460):
+                raise UpgradeCancelled()
+            path = Path(picker.file_path or '').expanduser().absolute()
+            if path.suffix.casefold() in ('.flatpak', '.flatpakref') and path.is_file():
+                break
+            watcher.show_message(tr['flatpak.file.title'], tr['flatpak.file.invalid'], MessageType.WARNING)
+        scope = destination.get_selected()
+        if watcher.should_stop():
+            raise UpgradeCancelled()
+        try:
+            before = {(row['ref'], row['commit']) for row in inventory(scope, False)}
+            cancelled = False
+            try:
+                success = transaction.install_file(scope, path, watcher, tr)
+            except UpgradeCancelled:
+                success, cancelled = False, True
+            installed = [self._map_to_model(row, True, None, internet=False)[0]
+                         for row in inventory(scope, False) if (row['ref'], row['commit']) not in before]
+            if cancelled and not installed:
+                raise UpgradeCancelled()
+            return TransactionResult(success=success, installed=installed, removed=None)
+        except (OSError, subprocess.SubprocessError) as error:
+            watcher.show_message(tr['flatpak.file.title'], escape(str(error)), MessageType.ERROR)
+            return TransactionResult.fail()
 
     def pin_runtime(self, pkg, root_password, watcher):
         from dylathleen.gems.flatpak.runtimes import change_pin
