@@ -1,4 +1,4 @@
-__version__ = '0.8.0rc5'
+__version__ = '0.8.0rc6'
 __app_name__ = 'dylathleen'
 
 DISPLAY_NAME = "Dylath-Leen"
