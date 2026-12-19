@@ -6,6 +6,8 @@ A harbor for Linux applications.
 
 Самостоятельный форк [bauh](https://github.com/vinifmor/bauh) автора Vinícius Moreira под лицензией [Zlib](LICENSE). В нативном интерфейсе PyQt5 доступны Flatpak, Snap, AppImage, программы под управлением [marcosnils/bin](https://github.com/marcosnils/bin) и сторонние DEB из [deb-get](https://github.com/wimpysworld/deb-get).
 
+![Темы Dylath-Leen — светлая, тёмная и Dracula. В расширенном виде показаны примеры пакетов всех пяти бэкендов и карточка Picard в инспекторе](.github/img/dylathleen-themes-ru.gif)
+
 ## Установка и запуск
 
 Скачайте DEB со страницы [релизов GitHub](https://github.com/konkere/dylathleen/releases/latest) в каталог, где есть только этот пакет Dylath-Leen, и выполните там `sudo apt install ./dylathleen_*_all.deb`. Чтобы собрать версию из текущих исходников, воспользуйтесь [инструкцией по сборке DEB](CONTRIBUTING.md#build-a-deb). Запустите Dylath-Leen из меню или командой `dylathleen` от обычного пользователя. Внутри программы транзакции APT ограничены приложениями deb-get и их зависимостями.

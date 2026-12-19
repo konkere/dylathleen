@@ -4,6 +4,8 @@
 
 Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinifmor/bauh) by Vinícius Moreira. Its native Python / Qt 5 desktop manages Flatpak, Snap, AppImage, binaries installed with [marcosnils/bin](https://github.com/marcosnils/bin), and third-party DEBs managed by [deb-get](https://github.com/wimpysworld/deb-get). APT and dpkg are outside its catalogue.
 
+![Dylath-Leen in light, dark and Dracula themes with sample packages from all five backends and Picard selected in the inspector](.github/img/dylathleen-themes-en.gif)
+
 ## Install and run
 
 Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) into a directory containing only that Dylath-Leen package, then run `sudo apt install ./dylathleen_*_all.deb` there. To build the version in this checkout, follow the [local DEB build instructions](CONTRIBUTING.md#build-a-deb). Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
