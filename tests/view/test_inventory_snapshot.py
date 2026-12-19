@@ -43,7 +43,7 @@ class SnapshotTest(PackageWindowTest):
                 self.qt.processEvents()
                 self.assertTrue(nav.isVisible())
                 self.assertFalse(nav.isEnabled())
-                self.assertEqual(list(BACKENDS.values()), self.types())
+                self.assertEqual(sorted(BACKENDS.values(), key=str.casefold), self.types())
                 for i in range(1, nav.count()):
                     icon = nav.item(i).icon()
                     self.assertFalse(icon.isNull())
@@ -59,7 +59,7 @@ class SnapshotTest(PackageWindowTest):
                                                 states={FlatpakApplication: InventoryState.CHECKED,
                                                         DebGetApplication: InventoryState.CHECKED}))
             self.assertTrue(nav.isEnabled())
-            self.assertEqual(['flatpak', 'debget'], self.types())
+            self.assertEqual(['debget', 'flatpak'], self.types())
             self.select_type('debget')
             self.assertEqual([deb], [row.model for row in w.pkgs])
 

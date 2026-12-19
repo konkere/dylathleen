@@ -78,6 +78,27 @@ class DialogActionsTest(PackageWindowTest):
                 QTest.keyClick(password, Qt.Key_Escape)
                 self.assertFalse(password.valid)
 
+    def test_confirmed_language_and_scale_changes_request_in_place_restart(self):
+        self.refresh_installed([])
+        for key in ('locale', 'scale_factor', 'auto_scale', 'hdpi'):
+            self.window.show_settings()
+            page = self.window.current_page
+            before = page.saved_config
+            config = deepcopy(before)
+            if key == 'locale':
+                config[key] = 'ru' if before[key] != 'ru' else 'en'
+            elif key == 'scale_factor':
+                config['ui'][key] += .25
+            else:
+                config['ui'][key] = not before['ui'][key]
+            page.thread_save_settings.result = (True, [])
+            with (self.subTest(key=key), patch.object(ConfirmationDialog, 'ask', return_value=True),
+                  patch.object(page.manager.configman, 'get_config', return_value=config),
+                  patch('dylathleen.view.qt.settings.util.restart_app') as restart):
+                page._settings_saved()
+                restart.assert_called_once_with()
+                self.assertIsNone(self.window.current_page)
+
     def test_inline_pages_and_alternative_actions(self):
         w = self.window
         self.refresh_installed([])
