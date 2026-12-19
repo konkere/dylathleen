@@ -125,7 +125,7 @@ class BinManager(SoftwareManager, SettingsController):
                         version = data.get('updates', {}).get(update_key)
                         if version and version != app.version and not app.pinned:
                             app.update, app.latest_version = True, version
-                        if warning or update_key in data.get('stale', ()):
+                        if not app.pinned and (warning or update_key in data.get('stale', ())):
                             app.update_error = warning or self.i18n['bin.check_failed']
                             app.description += ' · ' + self.i18n['bin.check_failed']
                     apps.append(app)
@@ -184,13 +184,16 @@ class BinManager(SoftwareManager, SettingsController):
                     self._warn(error)
         with self.lock:
             self.update_errors = {pkg.id: (pkg.name, pkg.description, pkg.update_error)
-                                  for pkg in apps if pkg.update_error}
+                                  for pkg in apps if pkg.update_error is not None}
         return apps
 
     def read_installed(self, disk_loader, limit, only_apps, pkg_types, internet_available):
         if pkg_types is not None and BinApplication not in pkg_types:
             return SearchResult.empty()
-        apps = self._applications(internet_available)
+        return self._inventory(internet_available, limit)
+
+    def _inventory(self, internet_available, limit=-1, system_snapshot=None):
+        apps = self._applications(internet_available, system_snapshot)
         self._scan(apps, internet_available)
         if limit > 0:
             apps = apps[:limit]
@@ -213,14 +216,12 @@ class BinManager(SoftwareManager, SettingsController):
         return SearchResult(installed=apps, new=[], total=len(apps))
 
     def list_updates(self, internet_available):
-        apps = self._applications(internet_available)
-        return [PackageUpdate(pkg.id, pkg.latest_version, pkg.get_type(), pkg.name)
-                for pkg in self._scan(apps, internet_available) if pkg.update]
+        return self.list_updates_from_snapshot(internet_available, None)
 
     def list_updates_from_snapshot(self, internet_available, system_snapshot):
+        result = self._inventory(internet_available, system_snapshot=system_snapshot)
         return [PackageUpdate(pkg.id, pkg.latest_version, pkg.get_type(), pkg.name)
-                for pkg in self._scan(self._applications(system_snapshot=system_snapshot), internet_available)
-                if pkg.update]
+                for pkg in self._checked_packages(result) if pkg.update]
 
     def list_warnings(self, internet_available):
         with self.lock:

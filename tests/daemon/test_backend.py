@@ -20,6 +20,66 @@ class CacheTest(unittest.TestCase):
         self.assertIs(result, data)
         self.assertTrue(warning)
 
+    def test_withdrawn_recipe_is_excluded_but_missing_apt_and_published_versions_fail(self):
+        from collections import defaultdict
+        from dylathleen.gems.debget.controller import DebGetManager
+        data = {'debget': {name: ['1', 'installed', method] for name, method in
+                           [('gone', 'direct'), ('active', 'direct'), ('aptpkg', 'apt')]},
+                'updates': {'debget:gone': '3'}, 'bins': {}}
+        recipes = {'active': [inventory.catalogue.Recipe('active', '99-local', 'VERSION_PUBLISHED=2')]}
+        manager = DebGetManager(Mock(i18n=defaultdict(str)))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(checks, "ROOT", Path(tmp)):
+            with (patch.object(checks, 'TemporaryDirectory', side_effect=lambda **kw: tempfile.TemporaryDirectory(dir=tmp)),
+                  patch.object(checks, 'check_native_paths'), patch.object(checks, 'secure', return_value=False),
+                  patch.object(checks, 'inventory', return_value=data), patch.object(checks, 'persist'),
+                  patch.object(checks, 'seed', return_value=(set(), set())),
+                  patch.object(checks, 'isolated_checks') as worker,
+                  patch.object(inventory.catalogue, 'read_catalogue', return_value=recipes),
+                  patch.object(inventory.catalogue, 'machine', return_value=('amd64', 'jammy', 'ubuntu'))):
+                worker.return_value = {'updates': {'debget:active': '2'}, 'stale': []}
+                checks.refresh(data)
+                self.assertEqual({'active', 'aptpkg'}, set(worker.call_args.args[0]['debget']))
+                self.assertEqual(['debget:gone'], data['unsupported'])
+                self.assertEqual(['active'], [p.id for p in manager.list_updates_from_snapshot(True, data)])
+                self.assertFalse(manager.update_check_status().incomplete)
+                self.assertEqual('no_recipe', manager.update_check_status().issues[0]['reason'])
+                data['checked'] = 0
+                worker.return_value = {'updates': {}, 'stale': ['debget:active', 'debget:aptpkg']}
+                checks.refresh(data)
+                manager.list_updates_from_snapshot(True, data)
+                status = manager.update_check_status()
+                self.assertTrue(status.incomplete)
+                self.assertEqual({'active', 'aptpkg'}, {i['id'] for i in status.issues if i['status'] == 'error'})
+
+    def test_bin_pins_in_both_scopes_do_not_suppress_other_results_or_failures(self):
+        from collections import defaultdict
+        from dylathleen.gems.bin.controller import BinManager
+        manager = BinManager(Mock(i18n=defaultdict(str)))
+        manager.launcher = Mock()
+        manager.registries[False] = Mock()
+        entries = {'/opt/tool': {'version': '1'}, '/opt/pin': {'version': '1', 'pinned': True}}
+        manager.registries[False].read.return_value = {'bins': entries}
+        data = {'bins': entries, 'updates': {'bin:/opt/tool': '2'}, 'stale': ['bin:/opt/pin']}
+        with (tempfile.TemporaryDirectory() as tmp, patch('dylathleen.gems.bin.controller.is_root', return_value=False),
+              patch.object(manager, '_command') as command, patch.object(client, 'refresh', return_value=(data, ''))):
+            manager.check_cache = Path(tmp) / 'cache'
+            check = command.return_value.__enter__.return_value.check
+            check.return_value = SimpleNamespace(version='2')
+            self.assertEqual({'user:/opt/tool', 'system:/opt/tool'},
+                             {p.id for p in manager.list_updates(True)})
+            check.assert_called_once()
+            status = manager.update_check_status()
+            self.assertFalse(status.incomplete)
+            self.assertEqual({'system', 'user'}, {i['scope'] for i in status.issues if i['status'] == 'pinned'})
+            data['stale'].append('bin:/opt/tool')
+            manager.list_updates_from_snapshot(True, data)
+            self.assertTrue(manager.update_check_status().incomplete)
+            manager.check_cache.unlink()
+            check.side_effect = OSError('unavailable')
+            data['stale'].clear()
+            self.assertEqual(['system:/opt/tool'], [p.id for p in manager.list_updates(True)])
+            self.assertTrue(manager.update_check_status().incomplete)
+
     def test_external_removal_and_changed_version(self):
         data = {'bins': {}, 'debget': {'tool': ['1', 'installed', 'github'], 'removed': ['4', 'installed', 'direct']},
                 'updates': {'debget:tool': '2', 'debget:removed': '5'}}

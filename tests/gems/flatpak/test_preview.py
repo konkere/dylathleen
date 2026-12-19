@@ -12,8 +12,34 @@ class PreviewTest(TestCase):
 
     def preview(self, remote, refresh=''):
         with patch('dylathleen.gems.flatpak.inventory._read',
-                   side_effect=[self.local, remote, refresh, remote]):
+                   side_effect=[self.local, 'store\thttps://example.org\t', remote, refresh, remote]):
             return FlatpakApplication(**inventory('user', True)[0])
+
+    def test_local_bundle_without_a_url_is_not_an_outage(self):
+        from dylathleen.api.abstract.model import UpdateIssue
+        with patch('dylathleen.gems.flatpak.inventory._read',
+                   side_effect=[self.local, 'store\t\tdisabled,no-enumerate,no-gpg-verify']):
+            rows = inventory('user', True)
+        self.assertEqual(UpdateIssue.LOCAL_BUNDLE, rows[0]['update_issue'])
+
+    def test_mixed_origins_are_checked_separately_for_each_scope(self):
+        from dylathleen.api.abstract.model import UpdateIssue
+        local = self.local + ''.join(self.local.replace('store', key) for key in ('disabled', 'missing', 'second'))
+        remotes = 'store\thttps://example.org\t\ndisabled\tfile:///repo\tdisabled,no-gpg-verify\nsecond\tfile:///other\t'
+        update = f'{self.ref}\tstore\tbbbbbb\t4'
+        for scope in ('user', 'system'):
+            for response in ('', OSError('offline')):
+                errors = []
+                with patch('dylathleen.gems.flatpak.inventory._read',
+                           side_effect=[local, remotes, update, '', update, response]) as read:
+                    rows = inventory(scope, True, errors)
+                self.assertEqual(4, len(rows))
+                self.assertTrue(rows[0]['update'])
+                self.assertEqual(UpdateIssue.DISABLED, rows[1]['update_issue'])
+                self.assertEqual(UpdateIssue.NO_SOURCE, rows[2]['update_issue'])
+                self.assertEqual(UpdateIssue.ERROR if response else None, rows[3].get('update_issue'))
+                self.assertEqual([scope] if response else [], errors)
+                self.assertTrue(all('--' + scope in call.args for call in read.call_args_list))
 
     def test_remote_failure_preserves_local_inventory_without_confirming_versions(self):
         def read(command, *args):

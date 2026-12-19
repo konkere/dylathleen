@@ -47,16 +47,18 @@ def inventory(previous):
         errors['debget'] = 'System deb-get inventory is stale.'
     updates = dict(previous.get('updates', {}))
     stale = set(previous.get('stale', ()))
+    unsupported = set(previous.get('unsupported', ()))
     for source, prefix in [('bins', 'bin:'), ('debget', 'debget:')]:
         current = result.get(source, {})
         for key in previous.get(source, {}).keys() | current.keys():
             if current.get(key) != previous.get(source, {}).get(key):
                 updates.pop(prefix + key, None)
+                unsupported.discard(prefix + key)
                 if key in current:
                     stale.add(prefix + key)
                 else:
                     stale.discard(prefix + key)
-    result.update(updates=updates, stale=sorted(stale))
+    result.update(updates=updates, stale=sorted(stale), unsupported=sorted(unsupported))
     result['errors'] = errors
     return result
 

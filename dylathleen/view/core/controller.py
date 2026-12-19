@@ -451,26 +451,27 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
     def list_updates(self, internet_available: bool = None, system_snapshot=None) -> List[PackageUpdate]:
         self._wait_to_be_ready()
 
-        updates = []
+        updates, statuses = [], []
+        online = self.context.is_internet_available() if internet_available is None else internet_available
+        for man in self.managers or ():
+            try:
+                if not self._can_work(man):
+                    continue
+                if system_snapshot is None:
+                    found = man.list_updates(internet_available=online)
+                else:
+                    found = man.list_updates_from_snapshot(online, system_snapshot)
+                updates.extend(found or ())
+                statuses.append(man.update_check_status())
+            except Exception:
+                self.logger.exception('Update check failed for %s', type(man).__name__)
+                statuses.append(UpdateCheckStatus(incomplete=True))
 
-        if self.managers:
-            net_available = self.context.is_internet_available()
-
-            for man in self.managers:
-                if self._can_work(man):
-                    if system_snapshot is None:
-                        man_updates = man.list_updates(internet_available=net_available)
-                    else:
-                        man_updates = man.list_updates_from_snapshot(net_available, system_snapshot)
-                    if man_updates:
-                        updates.extend(man_updates)
-
+        self._update_check_status = UpdateCheckStatus(
+            incomplete=any(status.incomplete for status in statuses),
+            review_required=any(status.review_required for status in statuses),
+            issues=tuple(issue for status in statuses for issue in status.issues))
         return updates
-
-    def update_check_status(self) -> UpdateCheckStatus:
-        statuses = [manager.update_check_status() for manager in self.working_managers]
-        return UpdateCheckStatus(incomplete=any(status.incomplete for status in statuses),
-                                 review_required=any(status.review_required for status in statuses))
 
     def list_warnings(self, internet_available: bool = None) -> List[str]:
         warnings = []

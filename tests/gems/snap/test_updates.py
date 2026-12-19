@@ -62,6 +62,23 @@ class SnapUpdatesTest(TestCase):
         snap.update_cache.path = self.root / 'snap-updates.json'
         return snap
 
+    def test_local_snap_does_not_hide_a_store_update_or_a_failed_store_request(self):
+        manager = self.manager()
+        local = dict(name='local', id='', revision='x1', version='1', status='active')
+        self.snapd.list_all_snaps.return_value = [local]
+        self.assertEqual([], manager.list_updates(True))
+        self.snapd.available_updates.assert_not_called()
+        self.assertFalse(manager.update_check_status().incomplete)
+        self.assertEqual('unsupported', manager.update_check_status().issues[0]['status'])
+        self.snapd.list_all_snaps.return_value.append(self.chromium)
+        self.assertEqual(['chromium'], [u.name for u in manager.list_updates(True)])
+        self.assertEqual(InventoryState.CHECKED, manager.read_installed(None, internet_available=True).inventory_state)
+        manager.update_cache.path.unlink()
+        self.snapd.available_updates.return_value = None
+        self.assertEqual([], manager.list_updates(True))
+        self.assertTrue(manager.update_check_status().incomplete)
+        self.assertEqual(['unsupported', 'error'], [i['status'] for i in manager.update_check_status().issues])
+
     def test_failed_check_is_distinct_from_an_empty_update_list(self):
         manager = GenericSoftwareManager([self.manager()], self.context, self.config)
         for response, expected in ((None, InventoryState.UNCHECKED), ([], InventoryState.CHECKED)):

@@ -440,7 +440,8 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         updates = []
-        installed = self.read_installed(None, internet_available=internet_available, wait_async_data=True).installed
+        result = self.read_installed(None, internet_available=internet_available, wait_async_data=True)
+        installed = self._checked_packages(result)
 
         if installed:
             for p in installed:

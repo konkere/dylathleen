@@ -18,7 +18,7 @@ from typing import Set, Type, List, Tuple, Optional, Iterable, Generator
 
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.api.abstract.controller import SoftwareManager, InventoryState, SearchResult, UpgradeRequirements, UpgradeRequirement, \
-    TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus
+    TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageHistory, PackageUpdate, CustomSoftwareAction
@@ -93,7 +93,6 @@ class AppImageManager(SoftwareManager, SettingsController):
         self.catalogue = CatalogueIndex(Path(APPIMAGE_CACHE_DIR) / 'catalogue.sqlite')
         self.catalogue_adapter = AppImageHub()
         self.resolvers = SourceResolvers((GithubReleases(Path(APPIMAGE_CACHE_DIR) / 'releases', version_cache_seconds), HttpsSource()))
-        self._update_check_status = UpdateCheckStatus()
 
     def _root(self):
         return self.configman.installation_root(INSTALLATION_DIR)
@@ -359,7 +358,11 @@ class AppImageManager(SoftwareManager, SettingsController):
             return
         result = self.resolvers.releases(source, online=online)
         if not result.fresh:
-            pkg.source_problem = result.problem or 'source_unavailable'
+            pkg.source_problem = ('source_invalid' if result.problem == 'source_missing'
+                                  else result.problem or 'source_unavailable')
+            return
+        if result.problem == 'source_unversioned':
+            pkg.source_problem = result.problem
             return
         if not tracking.same_origin(pkg.current_release, source):
             pkg.source_problem = 'source_current_unknown'
@@ -395,9 +398,6 @@ class AppImageManager(SoftwareManager, SettingsController):
         pkg.latest_version = release.tag or pkg.version or self.i18n['unknown']
         pkg.url_download_latest_version = new.url
         pkg.update_candidate = source, release, new
-
-    def update_check_status(self):
-        return self._update_check_status
 
 
     def install_file(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
@@ -513,7 +513,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                 try:
                     data = json.loads(path.read_text())
                     if not isinstance(data.get('name'), str) or not data['name'].strip():
-                        continue
+                        raise ValueError('Missing AppImage name')
                     pkg = AppImage(installed=True, i18n=self.i18n, **data)
                     pkg.install_dir = str(path.parent)
                     pkg.install_id = pkg.id = installation.installation_id(path, pkg.install_id)
@@ -526,6 +526,9 @@ class AppImageManager(SoftwareManager, SettingsController):
         if limit > 0:
             installed = installed[:limit]
         for pkg, path, data in installed:
+            if data.get('update_source') is not None and not pkg.update_source and not pkg.updates_ignored:
+                pkg.source_problem = 'source_invalid'
+                continue
             if not pkg.update_source and internet_available and not pkg.updates_ignored:
                 try:
                     self._adopt_legacy_source(pkg, path, data)
@@ -537,7 +540,7 @@ class AppImageManager(SoftwareManager, SettingsController):
         state = InventoryState.UNCHECKED
         if not complete:
             state = InventoryState.INCOMPLETE
-        elif internet_available and not any(p.source_problem for p in packages):
+        elif internet_available and not any(p.update_issue and p.update_issue.failed for p in packages):
             state = InventoryState.CHECKED
         return SearchResult(packages, [], len(packages), inventory_state=state)
 
@@ -915,12 +918,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             CatalogueUpdater(self.catalogue, self.catalogue_adapter, self.i18n, self.logger, task_manager).start()
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
-        installed = self.read_installed(None, internet_available=internet_available).installed
-        problems = {pkg.source_problem for pkg in installed if pkg.source_problem and not pkg.updates_ignored}
-        self._update_check_status = UpdateCheckStatus(incomplete=bool(problems - {'source_pinned'}),
-                                                      review_required=bool(problems & {'source_review',
-                                                                                       'source_republished',
-                                                                                       'source_publisher_changed'}))
+        installed = self._checked_packages(self.read_installed(None, internet_available=internet_available))
         return [PackageUpdate(pkg_id=pkg.id, pkg_type='AppImage', version=pkg.latest_version, name=pkg.name)
                 for pkg in installed if pkg.update and not pkg.updates_ignored]
 

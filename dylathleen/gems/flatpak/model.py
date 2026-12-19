@@ -14,10 +14,11 @@ class FlatpakApplication(SoftwarePackage):
                  i18n: I18n = None, partial: bool = False, updates_ignored: bool = False, installed: bool = False,
                  update: bool = False, update_component: bool = False, target_commit: str = None,
                  required_runtime=None, pin_rules=None, runtime_apps=None, extension_parents=None,
-                 dependencies=None, dependents=None):
+                 dependencies=None, dependents=None, update_issue=None):
         super(FlatpakApplication, self).__init__(id=id, name=name, version=version, latest_version=latest_version,
                                                  description=description, installed=installed, update=update)
         self.ref = ref
+        self.update_issue = update_issue
         self.branch = branch
         self.arch = arch
         self.origin = origin

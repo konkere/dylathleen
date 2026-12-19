@@ -17,7 +17,7 @@ from dylathleen.api.abstract.controller import SoftwareManager, InventoryState, 
     TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
-from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage, PackageHistory, PackageUpdate, PackageStatus
+from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage, PackageHistory, PackageUpdate, PackageStatus, UpdateIssue
 from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent, MessageType, MultipleSelectComponent
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
@@ -95,41 +95,53 @@ class SnapManager(SoftwareManager, SettingsController):
         return res
 
     def read_installed(self, disk_loader: DiskCacheLoader, limit: int = -1, only_apps: bool = False, pkg_types: Set[Type[SoftwarePackage]] = None, internet_available: bool = None) -> SearchResult:
-        if snap.is_installed() and snapd.is_running():
-            snapd_client = SnapdClient(self.logger)
-            rows = snapd_client.list_all_snaps()
-            updates, checked = self._updates(snapd_client, rows, internet_available)
-            commands = defaultdict(list)
-            for app in snapd_client.list_only_apps():
-                commands[app['snap']].append(app)
-            profiles = self.launcher.saved_profiles()
-            ignored = self._ignored_updates()
-            try:
-                links = read_snapshot(snapd_client).display_links() if rows else {}
-            except IncompleteInventory:
-                links = {}
-            installed = []
-            for row in rows:
-                pkg = self._map_to_app(row, installed=True)
-                pkg.dependencies, pkg.dependents = links.get(pkg.name, (None, None))
-                pkg.updates_ignored = pkg.name in ignored
-                available = updates.get((pkg.name, pkg.id))
-                if available:
-                    pkg.update = True
-                    pkg.latest_version, pkg.target_revision = available
-                pkg.snap_commands = tuple(commands[pkg.name])
-                choices = snap.launch_choices(pkg.name, pkg.id, pkg.snap_commands)
-                pkg.app = bool(choices)
-                self.launcher.populate_commands(pkg, choices, pkg.name, profiles)
-                if not choices and any(command.get('daemon') for command in pkg.snap_commands):
-                    pkg.launch_state = LaunchState(reason='snap.launch.services')
-                installed.append(pkg)
-            state = InventoryState.CHECKED if checked and internet_available else InventoryState.UNCHECKED
-            if getattr(snapd_client, 'inventory_failed', False) is True:
-                state = InventoryState.FAILED
-            return SearchResult(installed, None, len(installed), inventory_state=state)
-        else:
+        if not snap.is_installed():
             return SearchResult([], None, 0, inventory_state=InventoryState.UNAVAILABLE)
+        if not snapd.is_running():
+            return SearchResult([], None, 0, inventory_state=InventoryState.FAILED)
+        client = SnapdClient(self.logger)
+        result = self._inventory(client, internet_available)
+        if not result.installed:
+            return result
+        commands = defaultdict(list)
+        for app in client.list_only_apps():
+            commands[app['snap']].append(app)
+        profiles = self.launcher.saved_profiles()
+        try:
+            links = read_snapshot(client).display_links()
+        except IncompleteInventory:
+            links = {}
+        for pkg in result.installed:
+            pkg.dependencies, pkg.dependents = links.get(pkg.name, (None, None))
+            pkg.snap_commands = tuple(commands[pkg.name])
+            choices = snap.launch_choices(pkg.name, pkg.id, pkg.snap_commands)
+            pkg.app = bool(choices)
+            self.launcher.populate_commands(pkg, choices, pkg.name, profiles)
+            if not choices and any(command.get('daemon') for command in pkg.snap_commands):
+                pkg.launch_state = LaunchState(reason='snap.launch.services')
+        return result
+
+    def _inventory(self, client, online):
+        rows = client.list_all_snaps()
+        if getattr(client, 'inventory_failed', False) is True:
+            return SearchResult([], None, 0, inventory_state=InventoryState.FAILED)
+        updates, checked = self._updates(client, rows, online)
+        ignored = self._ignored_updates()
+        installed = []
+        for row in rows:
+            pkg = self._map_to_app(row, installed=True)
+            if not pkg.id:
+                pkg.update_issue = UpdateIssue.LOCAL_SNAP
+            elif online and not checked:
+                pkg.update_issue = UpdateIssue.ERROR
+            pkg.updates_ignored = pkg.name in ignored
+            available = updates.get((pkg.name, pkg.id))
+            if available:
+                pkg.update = True
+                pkg.latest_version, pkg.target_revision = available
+            installed.append(pkg)
+        state = InventoryState.CHECKED if checked and online else InventoryState.UNCHECKED
+        return SearchResult(installed, None, len(installed), inventory_state=state)
 
     def downgrade(self, pkg: SnapApplication, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         if not snap.is_installed():
@@ -693,25 +705,26 @@ class SnapManager(SoftwareManager, SettingsController):
         for candidate in candidates:
             if not isinstance(candidate, dict) or not all(isinstance(candidate.get(field), str)
                                                          for field in ('name', 'id')):
+                checked = False
                 continue
             key = candidate['name'], candidate['id']
             row = active.get(key)
             if row:
                 current = revision(row.get('revision'))
                 target = revision(candidate.get('revision'))
-                if current and target and current != target:
+                if not current or not target:
+                    checked = False
+                elif current != target:
                     version = candidate.get('version')
                     updates[key] = (version if isinstance(version, str) and version else row.get('version'), target)
         return updates, checked
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         if not snap.is_installed() or not snapd.is_running():
-            return []
-        client = SnapdClient(self.logger)
-        updates, _ = self._updates(client, client.list_all_snaps(), internet_available)
-        ignored = self._ignored_updates()
-        return [PackageUpdate(pkg_id=snap_id, name=name, version=version, pkg_type='Snap', revision=target)
-                for (name, snap_id), (version, target) in updates.items() if name not in ignored]
+            return self._checked_packages(SearchResult([], None, 0, inventory_state=InventoryState.FAILED))
+        rows = self._checked_packages(self._inventory(SnapdClient(self.logger), internet_available))
+        return [PackageUpdate(pkg_id=pkg.id, name=pkg.name, version=pkg.latest_version, pkg_type='Snap',
+                              revision=pkg.target_revision) for pkg in rows if pkg.update and not pkg.updates_ignored]
 
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:
         if not snapd.is_running():

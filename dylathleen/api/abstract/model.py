@@ -73,7 +73,45 @@ class PackageStatus(Enum):
     LOADING_DATA = 2  # when some package data is already being retrieved asynchronously
 
 
+class UpdateIssue(Enum):
+    """Reason why one installation has no confirmed update result."""
+    LOCAL_SNAP = 'local_snap'
+    LOCAL_BUNDLE = 'local_bundle'
+    NO_RECIPE = 'no_recipe'
+    NO_VALIDATOR = 'no_validator'
+    NO_SOURCE = 'no_source'
+    DISABLED = 'disabled'
+    PINNED = 'pinned'
+    ERROR = 'error'
+    REVIEW = 'review'
+
+    @property
+    def category(self):
+        if self in (self.LOCAL_SNAP, self.LOCAL_BUNDLE, self.NO_RECIPE, self.NO_VALIDATOR):
+            return 'unsupported'
+        if self in (self.NO_SOURCE, self.DISABLED):
+            return 'unconfigured'
+        return self.value
+
+    @property
+    def failed(self):
+        return self in (self.ERROR, self.REVIEW)
+
+
 class SoftwarePackage(ABC):
+    update_issue: Optional[UpdateIssue] = None
+
+    def update_check_text(self, i18n):
+        issue = self.update_issue
+        if not issue:
+            return self.get_update_check_label(), self.get_update_check_message()
+        label = i18n['check.' + issue.category]
+        reason = self.get_update_check_message()
+        if not reason and issue in (UpdateIssue.NO_SOURCE, UpdateIssue.LOCAL_BUNDLE):
+            reason = i18n['check.no_source']
+        elif not reason and issue in (UpdateIssue.DISABLED, UpdateIssue.NO_RECIPE, UpdateIssue.LOCAL_SNAP):
+            reason = i18n['check.' + issue.value]
+        return label, f'{label}. {reason}' if reason else label
 
     def __init__(self, id: str = None, version: str = None, name: str = None, description: str = None, latest_version: str = None,
                  icon_url: str = None, status: PackageStatus = PackageStatus.READY, installed: bool = False, update: bool = False,

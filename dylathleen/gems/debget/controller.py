@@ -13,7 +13,7 @@ import requests
 
 from dylathleen.api.abstract.controller import (InventoryState, SearchResult, SettingsController, SettingsView, SoftwareManager,
                                                 TransactionResult, UpgradeRequirement, UpgradeRequirements)
-from dylathleen.api.abstract.model import PackageUpdate
+from dylathleen.api.abstract.model import PackageUpdate, UpdateIssue
 from dylathleen.api.abstract.view import (UpgradePreview, FileChooserComponent, FormComponent, InputOption, MessageType, MultipleSelectComponent,
                                           PanelComponent, SelectViewType, SingleSelectComponent, TextInputComponent, TextInputType)
 from dylathleen.daemon import client as backend
@@ -125,8 +125,12 @@ class DebGetManager(SoftwareManager, SettingsController):
         for app in result:
             if app.installed and (warning or 'debget:' + app.deb_name in stale):
                 app.update_unverified = True
+                app.update_issue = UpdateIssue.ERROR
                 label = 'debget.stale' if app.update else 'debget.update_unverified'
                 app.description = '\n'.join(filter(None, (self.i18n[label], app.description)))
+            elif app.installed and 'debget:' + app.deb_name in snapshot.get('unsupported', ()):
+                app.update_issue = UpdateIssue.NO_RECIPE
+                app.update, app.latest_version = False, app.version
         installed = [app for app in result if app.installed] if read_launch else []
         if installed:
             desktops = DesktopCatalogue()
@@ -165,8 +169,11 @@ class DebGetManager(SoftwareManager, SettingsController):
         if pkg_types and DebGetApplication not in pkg_types:
             return SearchResult.empty()
         self._refresh(internet_available)
+        return self._inventory(internet_available, limit)
+
+    def _inventory(self, internet_available, limit=-1, read_launch=True):
         try:
-            apps = [p for p in self._apps() if p.installed]
+            apps = [p for p in self._apps(read_launch=read_launch) if p.installed]
         except FAILURES as error:
             self.warning = str(error)
             self.logger.warning('deb-get: %s', error)
@@ -190,16 +197,17 @@ class DebGetManager(SoftwareManager, SettingsController):
 
     def list_updates(self, internet_available):
         self._refresh(internet_available)
-        return self._available_updates()
+        return self._available_updates(internet_available)
 
     def list_updates_from_snapshot(self, internet_available, system_snapshot):
         with self.lock:
             self._set_snapshot(system_snapshot)
-            return self._available_updates()
+            return self._available_updates(internet_available)
 
-    def _available_updates(self):
+    def _available_updates(self, online):
+        result = self._inventory(online, read_launch=False)
         return [PackageUpdate(p.id, p.latest_version, p.get_type(), p.name)
-                for p in self._read_apps(read_launch=False) if p.update]
+                for p in self._checked_packages(result) if p.update]
 
     def list_warnings(self, internet_available):
         return [escape(msg) for msg in (self.warning, self.inventory_warning) if msg]
