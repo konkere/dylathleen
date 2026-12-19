@@ -1,3 +1,43 @@
+[Русская версия](CHANGELOG.ru.md)
+
+# Dylath-Leen 1.0.0 — 2026-12-19
+
+## Main window and settings
+
+- Browse all applications or filter by format in the navigator. Switch between Compact, Normal and Extended views. In Extended view, the inspector shows an overview or details and actions for the selected package.
+- See the last complete installed list while the first refresh runs. This saved list is read-only. A later refresh keeps previously loaded entries visible if a backend cannot read its inventory.
+- Sort the entire filtered list before paging. Names and versions use natural numeric order. Catalogue searches rank exact names and prefixes first without changing the saved order of installed applications. The table remembers column widths and restores the active package and scroll position when possible.
+- Search settings by name or description and open the matching control. Edit backend preferences, run backend actions and view application information from the main window. Review unsaved changes before leaving a settings page.
+- Preview fonts and choose Light, Dark or Dracula. Built-in palettes replace external stylesheets and the old system theme option. Existing Light settings carry over. Knight, Sublime and Darcula map to Dark.
+- Restore windows within the available screen area and adapt tables, dialogs and confirmation forms to the selected font, display scale and language.
+
+## Package operations and launches
+
+- Select several installed applications to review and remove them together. Mark or clear applicable updates for a selection. Update marks follow the installation across sorting, filtering and refreshes.
+- Review a single update or expand a queue in the main window. Keep the confirmed targets through execution. The operation panel distinguishes phase and queue progress, shows the available stop action and keeps results and the resizable log open through refreshes.
+- Confirm successful updates against the installed build after rereading the package list. The inspector distinguishes local confirmation from a fresh check of the source.
+- Report application startup errors, check the selected Flatpak and Snap launch targets and detach launched applications from the manager's terminal.
+- Remove the post-upgrade reboot prompt and its preference.
+
+## Update checks, CLI and tray
+
+- Show the last check attempt separately from the last complete check. Explain why an installation was excluded or could not be checked across AppImage, bin, deb-get, Flatpak and Snap.
+- Report affected installations and reasons in CLI text output and in the optional `issues` field of `dylathleen-cli updates --format json --with-status`. Flag missing or expired system inventory when reading the service snapshot.
+- Keep known updates in partial tray reports. Distinguish an incomplete check from a failed command or unreadable report. Diagnostic output no longer interferes with JSON parsing. Restarting from settings keeps the new window associated with the tray.
+- Discard obsolete update candidates for withdrawn direct-download deb-get recipes. Keep the installed package and distinguish a withdrawn recipe from a catalogue read error.
+
+## Flatpak and Snap
+
+- Install local `.flatpak` bundles and `.flatpakref` files in the user or system installation. Review the transaction, additional remotes and runtime sources when prompted.
+- Inspect what installed Flatpak and Snap components use and which packages use them. Flatpak relationships follow the installation scope. Review unused Snap content components after removal or in a separate cleanup action. Dependencies are checked again before removal.
+- Verify global Flatpak updates against full deployed commit IDs, including partial runtimes and rebuilds with unchanged version labels.
+- Show the installed size of a Snap separately from its download size.
+
+## Languages and distribution
+
+- Complete the interface, tray, About and backend strings for all ten languages. English and Russian are maintained. The other eight translations include machine-assisted text and still need manual language review.
+- Add an optional signed Cloudsmith APT repository for amd64 alongside GitHub Release downloads. Stable releases use the same DEB on both channels.
+
 # Dylath-Leen 0.7.4 — 2026-12-09
 
 - Follow package operations in the main window with a progress bar for an individual operation and separate bars for the current package and the overall queue during bulk updates. The title follows the active package or package group. The display shows transfer size and speed when available, and counts successes, failures and skipped items separately.
@@ -113,7 +153,7 @@
 * Keep the logo square in the About dialog, including on high-DPI displays.
 * Run package CI on branch pushes, pull requests and manual requests. Publishing a release or pushing a release tag does not start another build.
 
-# Dylath-Leen 0.1.0 — 2026-11-20 (local development)
+# Dylath-Leen 0.1.0 — 2026-11-20
 
 * Native DEB and isolated application identity. Four supported backends.
 * Flatpak deployment and remote version preview, including rebuilds and missing labels.

@@ -2,11 +2,12 @@ import logging
 import os
 from pathlib import Path
 
+from packaging.version import Version
+
 from dylathleen import __app_name__, __version__
 from dylathleen.api.http import HttpClient
 from dylathleen.api.paths import CACHE_DIR
 from dylathleen.commons.html import bold, link
-from dylathleen.commons.version_util import normalize_version
 from dylathleen.view.util.translation import I18n
 
 
@@ -36,7 +37,7 @@ def check_for_update(logger: logging.Logger, http_client: HttpClient, i18n: I18n
                 release_file = '{}/{}{}'.format(notifications_dir, '' if not tray else 'tray_', latest['tag_name'])
                 if os.path.exists(release_file):
                     logger.info("Release {} already notified".format(latest['tag_name']))
-                elif normalize_version(latest['tag_name']) > normalize_version(__version__):
+                elif Version(latest['tag_name']) > Version(__version__):
                     try:
                         Path(notifications_dir).mkdir(parents=True, exist_ok=True)
                         with open(release_file, 'w+') as f:

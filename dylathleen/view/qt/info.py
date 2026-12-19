@@ -13,6 +13,7 @@ from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.commons.installed_files import InstalledFiles
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.components import new_spacer
+from dylathleen.view.qt.dialog import add_dialog_buttons
 from dylathleen.view.qt.qt_utils import fit_dialog
 from dylathleen.view.util import resource
 from dylathleen.view.util.translation import I18n
@@ -130,14 +131,13 @@ class InfoDialog(QDialog):
         self.bt_copy_close.setCursor(Qt.PointingHandCursor)
         self.bt_copy_close.clicked.connect(self._copy_and_close)
         self.bt_copy_close.hide()
-        lower_container.layout().addWidget(self.bt_copy_close)
 
         self.bt_close = QPushButton(self.i18n['close'].capitalize())
         self.bt_close.setObjectName('close')
         self.bt_close.setCursor(QCursor(Qt.PointingHandCursor))
         self.bt_close.clicked.connect(self.close)
 
-        lower_container.layout().addWidget(self.bt_close)
+        add_dialog_buttons(lower_container.layout(), cancel=self.bt_close, confirm=self.bt_copy_close)
         layout.addWidget(lower_container)
         scroll.setWidget(comps_container)
         self.setMinimumWidth(min(620, int(QApplication.desktop().availableGeometry(self.cursor().pos()).width() * 0.9)))

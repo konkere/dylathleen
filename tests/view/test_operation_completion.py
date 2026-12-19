@@ -14,6 +14,8 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QPushButton
 
 from dylathleen.api.abstract.model import CustomSoftwareAction
+from dylathleen.api.progress import Outcome, package_key
+from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.systray import TrayIcon
 from dylathleen.view.qt.thread import AsyncAction, CustomAction, UpgradeSelected
@@ -36,8 +38,9 @@ class OperationCompletionTest(TestCase):
                     stopped.set()
 
         worker = Worker({})
-        window = SimpleNamespace(bt_cancel_action=QPushButton(), i18n={'cancel': 'Cancel',
+        window = SimpleNamespace(bt_cancel_action=QPushButton(), i18n={'operation.cancel': 'Cancel',
                                                                      'operation.stop_requested': 'Stop requested'})
+        window._set_stop_button = lambda key: ManageWindow._set_stop_button(window, key)
         worker.start()
         try:
             self.assertTrue(started.wait(1))
@@ -64,15 +67,33 @@ class OperationCompletionTest(TestCase):
         self.assertIsNone(worker.root_pwd)
         self.assertIsNone(worker.custom_action)
 
+    def test_custom_upgrade_preserves_only_successful_targets(self):
+        packages = [DebGetApplication(name, None, ('1', 'installed'), 'github', '2', {}) for name in ('a', 'b')]
+
+        def execute(watcher, **kwargs):
+            watcher.set_operation_queue(iter(packages))
+            watcher.finish_items(packages[:1], Outcome.SUCCESS)
+            watcher.finish_items(packages[1:], Outcome.UNKNOWN)
+            return False
+
+        manager = Mock()
+        manager.execute_custom_action.side_effect = execute
+        action = CustomSoftwareAction('label', 'status', None, 'bulk_upgrade', True)
+        worker = CustomAction(manager, {}, action)
+        results = []
+        worker.signal_finished.connect(results.append)
+        worker.run()
+        self.assertEqual({package_key(packages[0]): '2'}, results[0]['upgraded'])
+
     def test_upgrade_preflight_exception_always_notifies(self):
         internet = Mock()
         internet.is_available.side_effect = RuntimeError('preflight failed')
-        worker = UpgradeSelected(Mock(), internet, {'operation.unexpected_error': 'Error'}, None, [])
+        worker = UpgradeSelected(Mock(), internet, {'operation.unexpected_error': 'Error'}, None)
         results = []
         worker.signal_finished.connect(results.append)
         worker.run()
         self.assertEqual(results, [{'success': False, 'updated': 0, 'types': set(), 'id': None, 'cancelled': False}])
-        self.assertIsNone(worker.pkgs)
+        self.assertEqual((), worker._targets)
 
     def test_tray_reaps_both_closed_windows_without_another_click(self):
         app = QApplication.instance() or QApplication([])
@@ -92,4 +113,32 @@ class OperationCompletionTest(TestCase):
                     os.waitpid(child.pid, os.WNOHANG)
             tray.child_timer.stop()
             tray.deleteLater()
+            app.processEvents()
+
+    def test_tray_keeps_tracking_the_restarted_window_until_close(self):
+        app = QApplication.instance() or QApplication([])
+        config = CoreConfigManager().get_default_config()
+        script = """
+import os, sys
+from dylathleen.view.util.util import relaunch
+sys.argv = ['-c', 'import os; print(os.getpid(), flush=True); input()']
+os.environ.pop('APPIMAGE', None)
+relaunch()
+"""
+        with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as child, patch('dylathleen.view.qt.systray.UpdateCheck.start'), \
+                patch('dylathleen.view.qt.systray.AppUpdateCheck.start'), \
+                patch('dylathleen.view.qt.systray.Popen') as launch:
+            tray = TrayIcon(config, QSize(800, 600), Mock(), child)
+            try:
+                self.assertEqual(str(child.pid), child.stdout.readline().strip())
+                for _ in range(3):
+                    tray.show_manage_window()
+                launch.assert_not_called()
+            finally:
+                child.communicate('\n', timeout=5)
+                tray.child_timer.stop()
+                tray.deleteLater()
+            tray.show_manage_window()
+            launch.assert_called_once()
             app.processEvents()

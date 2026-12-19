@@ -1,0 +1,134 @@
+/* Shared controls. The workspace sheet only specializes the denser desktop view. */
+QWidget { font-family: "$font_family"; font-size: $font_size; font-style: $font_slant; font-weight: $regular; }
+QDialog, QMainWindow, QMenuBar, QToolBar { background: $background; color: $text; }
+QToolBar { border: none; spacing: ${gap}px; }
+QToolTip {
+    background: $surface; color: $text; border: 1px solid $accent;
+    padding: 4px ${inset}px; border-radius: ${radius}px;
+}
+QMenu { background: $surface; color: $text; border: 1px solid $line; padding: 4px; }
+QMenu::item { padding: 5px 25px 5px 24px; border-radius: 3px; }
+QMenu::item:selected, QMenu QPushButton:hover { background: $selected; color: $text; }
+QMenu::item:disabled, QMenu QPushButton:disabled { color: $disabled; }
+QMenu::right-arrow { image: url("$icons/chevron-right.svg"); width: 11px; height: 11px; }
+QMenu::separator { height: 1px; background: $line; margin: 4px ${gap}px; }
+QMenu QPushButton { text-align: left; border: 0; background: transparent; padding: 5px; }
+QMenu QPushButton[current="true"] { font-weight: $strong; }
+
+QPushButton, QToolButton, QComboBox, QLineEdit, QSpinBox, QTextEdit, QPlainTextEdit {
+    background: $surface; color: $text; border: 1px solid $line; border-radius: ${radius}px;
+    selection-background-color: $selected; selection-color: $text;
+}
+QPushButton, QToolButton { padding: 5px ${inset}px; }
+QLineEdit, QSpinBox, QComboBox { padding: 4px ${gap}px; }
+QPushButton:hover, QToolButton:hover, QComboBox:hover { background: $hover; }
+QPushButton:pressed, QToolButton:pressed, QPushButton:checked, QToolButton:checked { background: $selected; }
+QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus,
+QTextEdit:focus, QPlainTextEdit:focus, QAbstractItemView:focus { border-color: $accent; }
+QPushButton#ok:enabled { color: $primary_text; background: $primary; border-color: $primary; }
+QPushButton#ok:focus:enabled, QPushButton#ok:hover:enabled { border-color: $primary_text; }
+QPushButton:disabled, QToolButton:disabled, QComboBox:disabled, QLineEdit:disabled,
+QSpinBox:disabled, QPlainTextEdit:disabled { color: $disabled; background: $soft; border-color: $line; }
+QCheckBox, QRadioButton { spacing: ${gap}px; border: 1px solid transparent; border-radius: 3px; }
+QCheckBox:hover, QRadioButton:hover { background: $hover; }
+QCheckBox:focus, QRadioButton:focus { border-color: $accent; }
+QCheckBox::indicator {
+    width: 13px; height: 13px; border: 1px solid $muted; border-radius: 3px; background: $surface;
+}
+QCheckBox::indicator:checked { background: $primary; border-color: $primary; image: url("$icons/$check.svg"); }
+QCheckBox::indicator:disabled:unchecked { background: $soft; border-color: $disabled; }
+QRadioButton::indicator { width: 12px; height: 12px; border-radius: 7px; border: 1px solid $muted; background: $surface; }
+QRadioButton::indicator:checked { background: $primary; border: 1px solid $primary; image: url("$icons/$check.svg"); }
+QTabWidget::pane, QGroupBox { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
+QGroupBox { margin-top: 1em; padding-top: 4px; }
+QGroupBox::title { subcontrol-origin: margin; left: 7px; padding: 0 4px; color: $accent; }
+QTabBar::tab { background: $soft; color: $muted; padding: ${gap}px ${inset}px; border-bottom: 2px solid transparent; }
+QTabBar::tab:hover { background: $hover; color: $text; }
+QTabBar::tab:selected { background: $surface; color: $text; border-bottom-color: $accent; }
+QTabBar::tab:disabled, QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled { color: $disabled; }
+QAbstractItemView { selection-background-color: $selected; selection-color: $text; }
+QProgressBar { background: $soft; border: 0; border-radius: 3px; max-height: 4px; }
+QProgressBar::chunk { background: $primary; border-radius: 3px; }
+QProgressBar#progress_operation_current { max-height: 7px; }
+QProgressBar#progress_operation_overall { max-height: 22px; }
+QLabel[error="true"], HistoryDialog QLabel[outdated="true"] { color: $red; }
+QCheckBox[warning="true"] { color: $warning; }
+HistoryDialog QLabel[outdated="false"] { color: $green; }
+QLabel[help_icon="true"], QLabel[warning_icon="true"], QLabel[tip_icon="true"], QLabel#confirm_dialog_icon {
+    qproperty-pixmap: url("$icons/question.svg"); qproperty-scaledContents: true;
+    min-height: 16px; max-height: 16px; min-width: 16px; max-width: 16px;
+}
+QLabel#confirm_dialog_icon { min-height: 32px; max-height: 32px; min-width: 32px; max-width: 32px; }
+QLabel[warning_icon="true"], QLabel#confirm_dialog_icon[type="warning"] { qproperty-pixmap: url("$icons/warning.svg"); }
+QLabel#confirm_dialog_icon[type="error"] { qproperty-pixmap: url("$icons/warning.svg"); }
+ConfirmationDialog QLabel#confirm_msg { color: $text; }
+ConfirmationDialog QWidget#confirm_container_bottom, RootDialog QToolBar#password_actions { border-top: 1px solid $line; }
+ConfirmationDialog[labelTone="warning"] QLabel#confirm_msg, QMessageBox[messageTone="warning"] QLabel#qt_msgbox_label { color: $warning; }
+ConfirmationDialog[labelTone="error"] QLabel#confirm_msg, QMessageBox[messageTone="error"] QLabel#qt_msgbox_label { color: $red; }
+FormQt IconButton#clean_field { qproperty-icon: url("$icons/clean.svg"); }
+/* Qt's file chooser normally stacks Open above Cancel. Use the horizontal GNOME button order. */
+QFileDialog QDialogButtonBox { qproperty-orientation: Horizontal; button-layout: 3; }
+ConfirmationDialog QPushButton, InfoDialog QPushButton { min-width: 80px; }
+RootDialog QLineEdit#password, RootDialog QLabel { qproperty-alignment: AlignCenter; }
+InfoDialog QLabel#field_name, QWidget#about_content QLabel#app_name, PreparePanel QLabel#prepare_status { font-weight: $strong; }
+AboutDialog QLabel, ScreenshotsDialog QLabel#image { qproperty-alignment: AlignCenter; }
+QWidget#about_content QLabel#app_trouble_question, QWidget#about_content QLabel#app_rate_question { font-weight: $medium; }
+QWidget#about_content QLabel#app_name { font-size: ${title}px; }
+ScreenshotsDialog QAbstractButton[control="true"] { min-width: 100px; }
+PreparePanel QLabel[status="done"] { text-decoration: line-through; }
+SettingsWindow FormMultipleSelectQt#gems QCheckBox { qproperty-iconSize: 18px 18px; }
+QScrollBar:vertical { width: 10px; }
+QScrollBar:horizontal { height: 10px; }
+QScrollBar { background: $soft; margin: 0; }
+QScrollBar::handle { background: $muted; border: 2px solid $soft; border-radius: ${radius}px; }
+QScrollBar::handle:vertical { min-height: 24px; }
+QScrollBar::handle:horizontal { min-width: 24px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+QWidget#about_page, QWidget#about_content, QWidget#form_body, QWidget#preferences, QWidget#backend_actions { background: $background; }
+QWidget#preference { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
+QWidget#form_body QLabel[detail="heading"] { font-size: ${title}px; font-weight: $strong; }
+QWidget#form_body QLabel[detail="group"] { color: $accent; font-weight: $medium; }
+QWidget#form_body QLabel[detail="field"] { font-weight: $medium; }
+QWidget#form_body QLabel[detail="hint"] { color: $muted; font-size: ${compact}px; }
+QListWidget#preferences_nav { background: $soft; border: 0; outline: 0; }
+QListWidget#preferences_nav::item { padding: 7px 8px; border: 1px solid transparent; border-radius: ${radius}px; }
+QListWidget#preferences_nav::item:hover { background: $hover; }
+QListWidget#preferences_nav::item:selected { background: $selected; color: $text; }
+QListWidget#preferences_nav::item:selected:focus { border-color: $accent; }
+QWidget#preference QSpinBox::up-button, QWidget#preference QSpinBox::down-button {
+    width: 1.4em; border: 0; background: transparent;
+}
+QWidget#preference QSpinBox::up-arrow, QWidget#preference QSpinBox::down-arrow { image: none; width: 0; height: 0; }
+QWidget#preference QComboBox::drop-down { border: 0; width: 22px; }
+QWidget#preference QComboBox::down-arrow { image: url("$icons/chevron.svg"); }
+QPushButton[page_link="true"] { text-align: left; padding: 8px; }
+QListWidget#settings_results { background: $background; border: 0; }
+QListWidget#settings_results::item { background: $surface; padding: 8px; margin: 3px; border-radius: ${radius}px; }
+QListWidget#settings_results::item:hover { background: $hover; }
+QListWidget#settings_results::item:selected { background: $selected; color: $text; }
+
+QFrame#font_popup { background: $surface; border: 1px solid $line; }
+QFrame#font_popup QListView { background: $surface; border: 0; }
+QFrame#font_popup QListView::item { padding: 3px 6px; }
+QFrame#font_popup QListView::item:hover { background: $hover; }
+QFrame#font_popup QListView::item:selected { background: $selected; color: $text; }
+
+QWidget#upgrade_confirmation { background: $background; }
+QWidget#upgrade_confirmation QLabel[detail="title"] { color: $accent; font-size: ${title}px; font-weight: $strong; }
+QWidget#upgrade_preview QLabel[detail="name"] { font-weight: $medium; }
+QWidget#upgrade_preview QLabel[detail="muted"] { color: $muted; }
+QWidget#upgrade_preview QLabel[detail="target"] { color: $green; font-weight: $medium; }
+QWidget#upgrade_preview QLabel[detail="download"] { color: $info; font-weight: $medium; }
+QWidget#upgrade_preview QLabel[detail="section"], QCheckBox#upgrade_details_toggle { color: $accent; font-weight: $medium; }
+QWidget#upgrade_preview QLabel[detail="warning"], QLabel#upgrade_warning { color: $warning; font-weight: $medium; }
+QWidget#upgrade_preview QLabel[detail="danger"], QLabel#upgrade_danger { color: $red; font-weight: $medium; }
+QFrame#upgrade_target, QFrame#upgrade_notice { background: $surface; }
+QFrame#upgrade_target[alternate="true"] { background: $stripe; }
+QFrame#upgrade_notice { border-left: 2px solid $line; }
+QGroupBox#upgrade_group { margin-top: 0; padding-top: 0; }
+QCheckBox#upgrade_details_toggle { border-top-color: $line; padding-top: 4px; }
+
+QFrame#runtime_usage { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
+QLabel#runtime_usage_title { color: $accent; font-size: ${title}px; font-weight: $strong; }

@@ -1,19 +1,23 @@
 import argparse
 from argparse import Namespace
 
-from dylathleen import __app_name__, __version__
+from dylathleen.view.core.profile import get_profile
 
 
 def read() -> Namespace:
-    parser = argparse.ArgumentParser(prog=__app_name__, description="GUI for Linux software management")
-    parser.add_argument('-v', '--version', action='version', version='%(prog)s {}'.format(__version__))
-    parser.add_argument('--logs', action="store_true", help='It activates {} logs.'.format(__app_name__))
+    profile = get_profile()
+    parser = argparse.ArgumentParser(prog=profile.command, description="GUI for Linux software management")
+    parser.add_argument('-v', '--version', action='version', version=f'%(prog)s {profile.version}')
+    parser.add_argument('--logs', action="store_true", help=f'It activates {profile.command} logs.')
     parser.add_argument('--offline', action="store_true", help='It assumes the internet connection is off')
 
     exclusive_args = parser.add_mutually_exclusive_group()
-    exclusive_args.add_argument('--tray', action="store_true", help='If {} should be attached to the system tray.'.format(__app_name__))
+    parser.set_defaults(tray=False)
+    if not profile.preview:
+        exclusive_args.add_argument('--tray', action="store_true", help=f'If {profile.command} should be attached to the system tray.')
     exclusive_args.add_argument('--settings', action="store_true", help="Display only the settings panel")
-    exclusive_args.add_argument('--reset', action="store_true", help='Remove all configuration and cache files')
+    reset_help = 'Reset Preview settings and cache' if profile.preview else 'Remove all configuration and cache files'
+    exclusive_args.add_argument('--reset', action="store_true", help=reset_help)
 
     parser.add_argument_group(exclusive_args)
 

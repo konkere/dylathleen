@@ -1,0 +1,116 @@
+#!/bin/bash
+set -euo pipefail
+if [[ ${DYLATHLEEN_TEST_CONTAINER:-} != 1 || $(id -u) == 0 || -z ${DISPLAY:-} ]]; then
+    printf '%s\n' 'Run as an ordinary user in an X11 session in a disposable container.' >&2
+    exit 2
+fi
+
+work=$(mktemp -d)
+export XDG_RUNTIME_DIR="$work/runtime"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+cleanup() {
+    if [[ $? != 0 ]]; then
+        tail -n 25 "$work"/*.log >&2
+    fi
+    jobs -pr | xargs -r kill 2>/dev/null || true
+}
+trap cleanup EXIT
+openbox > "$work/openbox.log" 2>&1 &
+sed 's/^panel_items = .*/panel_items = S/' /etc/xdg/tint2/tint2rc > "$work/tint2rc"
+tint2 -c "$work/tint2rc" > "$work/tint2.log" 2>&1 &
+
+find_window() {
+    local title=$1 pid=$2 deadline=$((SECONDS + 30)) window
+    while ((SECONDS < deadline)); do
+        # Wait for the window manager to register the client for this process.
+        window=$(wmctrl -lp 2>/dev/null | awk -v pid="$pid" -v title="$title" '
+            $3 == pid {
+                id = $1
+                for (i = 1; i <= 4; i++) sub(/^[^[:space:]]+[[:space:]]+/, "")
+                if ($0 == title) { print id; exit }
+            }
+        ') || window=
+        if [[ -n $window ]] && xprop -id "$window" _NET_WM_PID >/dev/null 2>&1; then
+            printf '%d\n' "$window"
+            return
+        fi
+        sleep .1
+    done
+    printf 'Could not find window "%s" for process %s\n' "$title" "$pid" >&2
+    return 1
+}
+
+close_window() {
+    wmctrl -i -c "$(printf '0x%x' "$1")"
+    for _ in {1..100}; do
+        if ! kill -0 "$2" 2>/dev/null; then
+            wait "$2"
+            return
+        fi
+        sleep .1
+    done
+    printf '%s\n' "Window $1 did not close" >&2
+    return 1
+}
+
+config="$HOME/.config/dylathleen"
+if [[ $1 == preview ]]; then
+    dylathleen-preview --offline --logs > "$work/preview.log" 2>&1 &
+    pid=$!
+    window=$(find_window 'Dylath-Leen Preview' "$pid")
+    wmctrl -i -r "$(printf '0x%x' "$window")" -e 0,305,185,1040,550
+    sleep .5
+    close_window "$window" "$pid"
+    grep -q '^manage_window=' "$config-preview/windows.ini"
+    exit
+fi
+
+for _ in {1..120}; do
+    grep -q "systray started" "$work/tint2.log" && break
+    sleep .1
+done
+touch "$HOME/.cache/dylathleen/notify_tray"
+dylathleen-tray > "$work/tray.log" 2>&1 &
+tray_pid=$!
+for _ in {1..120}; do
+    [[ -e "$HOME/.cache/dylathleen/notify_tray" ]] || break
+    sleep .1
+done
+test ! -e "$HOME/.cache/dylathleen/notify_tray"
+timeout 5 dylathleen --tray
+kill -0 "$tray_pid"
+for _ in {1..120}; do
+    grep -q 'add_icon:' "$work/tint2.log" && break
+    sleep .1
+done
+grep 'add_icon:' "$work/tint2.log"
+if [[ $1 == workspace-dark ]]; then
+    (cd /usr/lib/dylathleen && python3 -) <<'PYTHON'
+from dylathleen.view.qt.inventory_snapshot import load_inventory
+assert load_inventory({'flatpak'}) == [('Editor', '1', 'Flatpak')]
+PYTHON
+fi
+
+dylathleen --offline --logs > "$work/main.log" 2>&1 &
+pid=$!
+window=$(find_window 'Dylath-Leen' "$pid")
+xprop -id "$window" WM_CLASS | grep '"dylathleen", "Dylath-Leen"'
+grep -q "Built-in theme: $1" "$work/main.log"
+if [[ $1 == workspace-dark ]]; then
+    xdotool getwindowgeometry "$window" | grep 'Geometry: 1040x550'
+fi
+close_window "$window" "$pid"
+dylathleen --offline --settings > "$work/settings.log" 2>&1 &
+pid=$!
+window=$(find_window 'Settings (Dylath-Leen)' "$pid")
+close_window "$window" "$pid"
+grep -q '^settings_window=' "$config/windows.ini"
+kill -0 "$tray_pid"
+if [[ $1 == workspace-dark ]]; then
+    kill "$tray_pid"
+    wait "$tray_pid" || true
+    stdbuf -oL dunst -print > "$work/dunst.log" 2>&1 &
+    sleep .5
+    PYTHONPATH=/usr/lib/dylathleen python3 "$(dirname "$0")/check-tray.py"
+    test "$(grep -c 'summary:.*1 available update' "$work/dunst.log")" = 1
+fi

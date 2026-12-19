@@ -2,7 +2,7 @@ import os
 import pwd
 from pathlib import Path
 
-from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage
+from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage, UpdateIssue
 from dylathleen.commons.app_launch import LaunchablePackage
 from dylathleen.commons.repository import repository_publisher
 from dylathleen.gems.bin.registry import BinError, expanded_path
@@ -71,6 +71,16 @@ class BinApplication(LaunchablePackage, SoftwarePackage):
 
     def get_name_tooltip(self):
         return f'{self.name} ({self.description})\n{self.path}'
+
+    @property
+    def update_issue(self):
+        if self.pinned:
+            return UpdateIssue.PINNED
+        if self.update_error is not None:
+            return UpdateIssue.ERROR
+
+    def get_update_check_message(self):
+        return self.update_error
 
     def get_update_tip(self):
         return self.update_error

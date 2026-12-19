@@ -11,6 +11,7 @@ import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -20,6 +21,7 @@ ASSET_ROOT = f'https://github.com/{REPOSITORY}/releases/download/'
 CLOUDSMITH_API = f'https://api.cloudsmith.io/v1/packages/{REPOSITORY}/'
 CLOUDSMITH_CDN = f'https://dl.cloudsmith.io/public/{REPOSITORY}/deb/'
 DISTRIBUTION = 'any-distro/any-version'
+LICENSE = {'spdx_license': 'Zlib', 'license_url': f'https://github.com/{REPOSITORY}/blob/main/LICENSE'}
 
 
 def api_json(url, credential_header=None, credential=None):
@@ -98,8 +100,10 @@ def find_package(version, path, key):
     return matches[0] if matches else None
 
 
-def check_package(package, path, digest):
-    if package['filename'] != path.name or package['checksum_sha256'] != digest:
+def check_package(package, path, digest, version):
+    if (package['name'] != 'dylathleen' or package['format'] != 'deb'
+            or version not in (package['version'], package.get('version_orig'))
+            or package['filename'] != path.name or package['checksum_sha256'] != digest):
         raise ValueError(f'Cloudsmith already contains conflicting content for {path.name}')
     distro = (package.get('distro') or {}).get('slug')
     suite = (package.get('distro_version') or {}).get('slug')
@@ -107,6 +111,64 @@ def check_package(package, path, digest):
         raise ValueError(f'Cloudsmith already contains {path.name} for another distribution or architecture')
     if package['is_sync_failed'] or package['is_quarantined']:
         raise ValueError(f'Cloudsmith could not synchronize {path.name}; inspect its package status')
+
+
+def ready(package):
+    return package['is_sync_completed'] and package['indexed'] and package['is_downloadable']
+
+
+def verify_download(package, path, digest):
+    url = package['cdn_url']
+    if not url.startswith(CLOUDSMITH_CDN):
+        raise ValueError('Unexpected Cloudsmith public download URL')
+    with TemporaryDirectory() as directory:
+        fetched = Path(directory) / path.name
+        download(url, fetched)
+        if sha256(fetched) != digest or fetched.read_bytes() != path.read_bytes():
+            raise ValueError(f'Cloudsmith download differs from {path.name}')
+    print(f'Cloudsmith download matches {path.name} byte for byte ({digest})')
+
+
+def ensure_license(package, path, digest, version, key):
+    identifier = package['slug_perm']
+    if not isinstance(identifier, str) or not re.fullmatch(r'[-A-Za-z0-9_]+', identifier):
+        raise ValueError('Invalid Cloudsmith package identifier')
+    url = f'{CLOUDSMITH_API}{identifier}/'
+
+    def read_package():
+        current = api_json(url, 'X-Api-Key', key)
+        check_package(current, path, digest, version)
+        if current['slug_perm'] != identifier or current['cdn_url'] != package['cdn_url'] or not ready(current):
+            raise ValueError('Cloudsmith package identity or availability changed')
+        return current
+
+    current = read_package()
+    if all(current.get(field) == value for field, value in LICENSE.items()):
+        print('Cloudsmith license and URL already match')
+        return
+
+    # Package responses may omit license_url. Reapplying the same two fields also
+    # repairs a missing link after an interrupted run, without republishing the DEB.
+    request = Request(url + 'update-license/', data=json.dumps(LICENSE).encode(), method='PATCH',
+                      headers={'Content-Type': 'application/json', 'Accept': 'application/json'})
+    request.add_unredirected_header('X-Api-Key', key)
+    try:
+        with urlopen(request, timeout=30):
+            pass
+    except HTTPError as error:
+        raise ValueError(f'Cloudsmith license update failed (HTTP {error.code}). '
+                         'Check package permissions and retry the same release.') from error
+
+    current = read_package()
+    verify_download(current, path, digest)
+    if current.get('spdx_license') != LICENSE['spdx_license']:
+        raise ValueError('Cloudsmith did not confirm the Zlib SPDX license')
+    if 'license_url' not in current:
+        print('::warning::Cloudsmith confirmed Zlib but omitted license_url. Check the link in Compliance.')
+    elif current['license_url'] != LICENSE['license_url']:
+        raise ValueError('Cloudsmith did not confirm the license URL')
+    else:
+        print('Cloudsmith confirmed Zlib and the license URL')
 
 
 def publish(path, expected_digest):
@@ -117,28 +179,27 @@ def publish(path, expected_digest):
     if not key:
         raise ValueError('CLOUDSMITH_API_KEY is required for publishing')
     version = deb_field(path, 'Version')
+    if path.name != f'dylathleen_{version}_all.deb':
+        raise ValueError('Unexpected DEB filename')
+    read_only = version.startswith('0.7.4-')
     package = find_package(version, path, key)
     if package is None:
+        if read_only:
+            raise ValueError('Cloudsmith publication of 0.7.4 is read-only')
         subprocess.run(['cloudsmith', 'push', 'deb', '--no-republish', '--component', 'main',
                         f'{REPOSITORY}/{DISTRIBUTION}', path], check=True)
     else:
-        check_package(package, path, digest)
+        check_package(package, path, digest, version)
         print(f'{path.name} is already in Cloudsmith with the same SHA-256; skipping upload')
 
     deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
         if package is not None:
-            check_package(package, path, digest)
-            if package['is_sync_completed'] and package['indexed'] and package['is_downloadable']:
-                url = package['cdn_url']
-                if not url.startswith(CLOUDSMITH_CDN):
-                    raise ValueError('Unexpected Cloudsmith public download URL')
-                with TemporaryDirectory() as directory:
-                    fetched = Path(directory) / path.name
-                    download(url, fetched)
-                    if fetched.read_bytes() != path.read_bytes():
-                        raise ValueError(f'Cloudsmith download differs from {path.name}')
-                print(f'Cloudsmith download matches {path.name} byte for byte ({digest})')
+            check_package(package, path, digest, version)
+            if ready(package):
+                verify_download(package, path, digest)
+                if not read_only:
+                    ensure_license(package, path, digest, version, key)
                 return
         time.sleep(5)
         package = find_package(version, path, key)

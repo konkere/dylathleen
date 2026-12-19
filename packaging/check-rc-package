@@ -1,0 +1,89 @@
+#!/bin/bash
+# Disposable Ubuntu 22.04 with package dependencies, Xvfb, Openbox, tint2, dunst, libnotify-bin and X11 utilities.
+set -euo pipefail
+if [[ ${DYLATHLEEN_TEST_CONTAINER:-} != 1 || $(id -u) != 0 || $# != 3 ]]; then
+    echo 'Usage in a disposable container as root: check-rc-package STABLE PREVIEW RC' >&2
+    exit 2
+fi
+stable=$(realpath "$1")
+preview=$(realpath "$2")
+rc=$(realpath "$3")
+version=$(dpkg-deb -f "$rc" Version)
+test "$(dpkg-deb -f "$rc" Package)" = dylathleen
+test "$(dpkg-deb -f "$preview" Package)" = dylathleen-preview
+dpkg --compare-versions "$(dpkg-deb -f "$stable" Version)" lt "$version"
+dpkg --compare-versions "$version" lt "${version%~rc*}-1"
+export DEBIAN_FRONTEND=noninteractive
+mkdir -p /run/dbus
+dbus-uuidgen --ensure
+if [[ ! -S /run/dbus/system_bus_socket ]]; then
+    dbus-daemon --system --fork --nopidfile --nosyslog
+fi
+account=rcuser$$
+useradd -m "$account"
+home=/home/$account
+config=$home/.config/dylathleen
+cache=$home/.cache/dylathleen
+state=$home/.local/share/dylathleen/preview-migration-v1
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+as_user() { runuser -u "$account" -- "$@"; }
+gui() {
+    as_user xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- "$(dirname "$0")/check-rc-x11" "$1"
+}
+install_deb() { apt-get -qy --no-install-recommends install "$@"; }
+check_rc() {
+    test "$(dpkg-query -W -f='${Version}' dylathleen)" = "$version"
+    test ! -e /usr/bin/dylathleen-preview
+    test ! -e /usr/share/applications/dylathleen-preview.desktop
+    desktop-file-validate /usr/share/applications/dylathleen*.desktop
+    systemd-analyze verify dylathleend.service dylathleen-refresh.{timer,service}
+    as_user busctl call ru.konkere.DylathLeen1 /ru/konkere/DylathLeen1 ru.konkere.DylathLeen1 GetInventory
+    as_user dylathleen --version
+    as_user dylathleen-cli updates -f json --with-status --system-snapshot | python3 -m json.tool
+}
+
+install_deb "$rc"
+check_rc
+probe=probe$$
+useradd -m "$probe"
+runuser -u "$probe" -- env QT_QPA_PLATFORM=offscreen PYTHONPATH=/usr/lib/dylathleen python3 "$(dirname "$0")/smoke.py"
+dpkg --purge dylathleen
+install_deb "$stable"
+as_user mkdir -p "$config" "$cache" "$config-preview" "$cache-preview"
+as_user sh -c 'printf "locale: en\nui:\n  theme: light\nsystem:\n  notifications: false\n" > "$1/config.yml"' sh "$config"
+as_user touch "$config/user-data" "$cache/user-data"
+sha256sum "$config/config.yml" "$config/user-data" "$cache/user-data" > "$work/stable"
+install_deb "$rc"
+check_rc
+sha256sum -c "$work/stable"
+runuser -u "$probe" -- env QT_QPA_PLATFORM=offscreen PYTHONPATH=/usr/lib/dylathleen python3 "$(dirname "$0")/smoke.py"
+install_deb --allow-downgrades "$stable" "$preview"
+as_user sh -c 'printf "locale: ru\nui:\n  theme: knight\n" > "$1/config.yml"' sh "$config-preview"
+gui preview
+# Generate a real v1 snapshot with the former installed writer.
+as_user sh -c 'cd /usr/lib/dylathleen-preview && python3 -' <<'PYTHON'
+from dylathleen.view.core.profile import activate_preview
+activate_preview('test')
+from dylathleen.api.abstract.controller import InventoryState
+from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.view.qt.inventory_snapshot import save_inventory
+save_inventory(dict(installed=[FlatpakApplication(id='a', name='Editor', version='1', installed=True)],
+                    states={FlatpakApplication: InventoryState.CHECKED}))
+PYTHON
+sha256sum "$config-preview/"{config.yml,windows.ini} "$cache-preview/installed-v1.json" > "$work/preview"
+install_deb "$rc"
+check_rc
+gui workspace-dark
+test -s "$state/config.yml"
+grep -q 'notifications: false' "$config/config.yml"
+grep -q 'locale: en' "$config/config.yml"
+as_user sed -i 's/workspace-dark/workspace-light/' "$config/config.yml"
+gui workspace-light
+sha256sum -c "$work/preview"
+install_deb --allow-downgrades "$stable"
+test "$(as_user dylathleen --version)" = "dylathleen $(dpkg-deb -f "$stable" Version | cut -d- -f1)"
+as_user cp "$state/config.yml" "$config/config.yml"
+sha256sum -c "$work/stable"
+sha256sum -c "$work/preview"
+echo 'Clean install, upgrade, Preview migration, relaunch and rollback passed.'

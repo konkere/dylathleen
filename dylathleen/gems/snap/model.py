@@ -117,6 +117,10 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
     def has_screenshots(self) -> bool:
         return not self.installed and self.screenshots
 
+    def get_view_identity(self) -> tuple | None:
+        # snapd's name distinguishes local instances sharing the same store ID.
+        return (self.name,) if self.name else None
+
     def __eq__(self, other):
         if isinstance(other, SnapApplication):
             return self.name == other.name

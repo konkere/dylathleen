@@ -99,7 +99,7 @@ def clean_unused(i18n, watcher):
                     watcher.finish_items((package,), Outcome.FAILED if ref in remaining else Outcome.SUCCESS)
                 if remaining:
                     raise RuntimeError(', '.join(sorted(remaining)))
-                result = i18n['flatpak.cleanup.done'].format(scope, len(refs))
+                result = i18n['flatpak.cleanup.done'].format(groups[scope].label, len(refs))
                 completed.append(result)
                 watcher.print(result)
             else:

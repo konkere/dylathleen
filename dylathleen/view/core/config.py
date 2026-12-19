@@ -1,16 +1,20 @@
 from pathlib import Path
 
 from dylathleen.api.paths import CONFIG_DIR
+from dylathleen.stylesheet import DEFAULT_THEME, workspace_theme_key
 from dylathleen.commons.config import YAMLConfigManager, save_yaml_atomically
 from dylathleen.commons.update_schedule import DEFAULT_MINUTES, valid_minutes
+from dylathleen.view.core.profile import get_profile
 
 FILE_PATH = f'{CONFIG_DIR}/config.yml'
 
 
 class CoreConfigManager(YAMLConfigManager):
 
-    def __init__(self):
-        super(CoreConfigManager, self).__init__(config_file_path=FILE_PATH)
+    def __init__(self, *, stable=False):
+        profile = get_profile()
+        file_path = profile.config_dir / 'config.yml' if profile.preview and not stable else FILE_PATH
+        super(CoreConfigManager, self).__init__(config_file_path=str(file_path))
 
     @staticmethod
     def merge_config(base_config: dict, current_config: dict):
@@ -18,6 +22,10 @@ class CoreConfigManager(YAMLConfigManager):
         current_config = current_config.copy()
         current_config.pop('backup', None)
         YAMLConfigManager.merge_config(base_config, current_config)
+        ui = base_config['ui']
+        ui['theme'] = workspace_theme_key(ui.get('theme'))
+        ui.pop('system_theme', None)
+        ui.pop('qt_style', None)
 
     def save_config(self, config_obj):
         save_yaml_atomically(Path(self.file_path), config_obj)
@@ -36,7 +44,6 @@ class CoreConfigManager(YAMLConfigManager):
             'locale': None,
             'updates': {
                 'periodic_interval': DEFAULT_MINUTES,
-                'ask_for_reboot': True
             },
             'system': {
                 'notifications': True,
@@ -50,12 +57,13 @@ class CoreConfigManager(YAMLConfigManager):
                     'default_icon': None,
                     'updates_icon': None
                 },
-                'qt_style': 'fusion',
                 'hdpi': True,
                 "auto_scale": False,
                 "scale_factor": 1.0,
-                'theme': 'light',
-                'system_theme': False
+                'theme': DEFAULT_THEME,
+                'font_family': None,
+                'font_style': None,
+                'font_size': None,  # points, independent of the Qt scale factor
 
             },
             'download': {

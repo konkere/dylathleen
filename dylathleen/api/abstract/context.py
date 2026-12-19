@@ -15,7 +15,7 @@ class ApplicationContext:
                  cache_factory: MemoryCacheFactory, disk_loader_factory: DiskCacheLoaderFactory,
                  logger: logging.Logger, file_downloader: FileDownloader, distro: str, app_name: str,
                  app_version: str, internet_checker: InternetChecker, root_user: bool, screen_width: int = -1,
-                 screen_height: int = -1):
+                 screen_height: int = -1, initialize_backend_config: bool = True):
         """
         :param download_icons: if packages icons should be downloaded
         :param http_client: a shared instance of http client
@@ -31,6 +31,7 @@ class ApplicationContext:
         :param internet_checker
         :param screen_width
         :param screen_height
+        :param initialize_backend_config: create or normalize backend config during GUI preparation
         """
         self.download_icons = download_icons
         self.http_client = http_client
@@ -49,6 +50,7 @@ class ApplicationContext:
         self.internet_checker = internet_checker
         self.screen_width = screen_width
         self.screen_height = screen_height
+        self.initialize_backend_config = initialize_backend_config
 
     def is_system_x86_64(self):
         return self.arch_x86_64

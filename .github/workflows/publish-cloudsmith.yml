@@ -46,7 +46,7 @@ jobs:
             echo 'Run publishing from main in konkere/dylathleen.' >&2
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Verify the GitHub release DEB
@@ -84,7 +84,7 @@ jobs:
           PACKAGE_NAME: ${{ steps.release.outputs.package }}
           PACKAGE_SHA256: ${{ steps.release.outputs.sha256 }}
         run: python3 packaging/cloudsmith-release.py publish "$RUNNER_TEMP/cloudsmith/release/$PACKAGE_NAME" "$PACKAGE_SHA256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'workflow_dispatch' && inputs.publish
         with:
           name: ${{ steps.release.outputs.artifact }}
@@ -102,10 +102,10 @@ jobs:
         image: ['ubuntu:22.04', 'ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13']
     container: ${{ matrix.image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: inputs.publish
         with:
           name: ${{ needs.release.outputs.artifact }}

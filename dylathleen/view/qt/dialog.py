@@ -3,11 +3,11 @@ from typing import List, Optional
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon, QCursor
 from PyQt5.QtWidgets import QMessageBox, QLabel, QWidget, QHBoxLayout, QDialog, QVBoxLayout, QSizePolicy, QPushButton, \
-    QScrollArea, QFrame, QCheckBox
+    QBoxLayout, QCheckBox, QPlainTextEdit, QStyle, QStyleOptionButton, QStylePainter
 
 from dylathleen.api.abstract.view import MessageType
-from dylathleen.view.qt.components import new_spacer
-from dylathleen.view.qt.qt_utils import fit_dialog
+from dylathleen.view.qt.components import FormQt, new_spacer
+from dylathleen.view.qt import qt_utils
 from dylathleen.view.util.translation import I18n
 
 MSG_TYPE_MAP = {
@@ -22,11 +22,41 @@ def show_message(title: str, body: str, type_: MessageType, icon: Optional[QIcon
     popup.setWindowTitle(title)
     popup.setText(body)
     popup.setIcon(MSG_TYPE_MAP[type_])
+    popup.setProperty('messageTone', type_.name.lower())
 
     if icon:
         popup.setWindowIcon(icon)
 
     popup.exec_()
+
+
+class DialogButton(QPushButton):
+    """Centre a single-line caption by its visible glyphs, keeping the native button style."""
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        if not option.text or not option.icon.isNull() or '\n' in option.text or '&' in option.text:
+            return super().paintEvent(event)
+
+        painter = QStylePainter(self)
+        label, option.text = option.text, ''
+        painter.drawControl(QStyle.CE_PushButton, option)
+        option.text = label
+        option.rect = self.style().subElementRect(QStyle.SE_PushButtonContents, option, self)
+        metrics = option.fontMetrics
+        ink = metrics.tightBoundingRect(label)
+        # Qt centres the line box, whose baseline depends on the full font ascent.
+        baseline = option.rect.y() + (option.rect.height() - metrics.height()) // 2 + metrics.ascent()
+        target = (self.height() - ink.height()) / 2 - ink.y()
+        painter.translate(0, target - baseline)
+        painter.drawControl(QStyle.CE_PushButtonLabel, option)
+
+
+def add_dialog_buttons(layout, *, cancel=None, confirm=None, alternative=None):
+    """Place an optional separate action before the cancel and confirm pair."""
+    for button in (alternative, cancel, confirm):
+        if button is not None:
+            layout.addWidget(button)
 
 
 class ConfirmationDialog(QDialog):
@@ -37,7 +67,7 @@ class ConfirmationDialog(QDialog):
                  confirmation_icon: bool = True, min_width: Optional[int] = None,
                  min_height: Optional[int] = None, max_width: Optional[int] = None,
                  confirmation_icon_type: MessageType = MessageType.INFO, count_selected: bool = False,
-                 scroll_content: bool = True):
+                 scroll_content: bool = True, reverse_button_order: bool = False):
         super(ConfirmationDialog, self).__init__()
 
         if not window_cancel:
@@ -45,6 +75,7 @@ class ConfirmationDialog(QDialog):
 
         self.setLayout(QVBoxLayout())
         self.setWindowTitle(title)
+        self.setProperty('labelTone', confirmation_icon_type.name.lower())
         self.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
         self.setMinimumWidth(min_width if min_width and min_width > 0 else 250)
 
@@ -63,21 +94,8 @@ class ConfirmationDialog(QDialog):
         container_body.setObjectName('confirm_container_body')
         container_body.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
 
-        scroll = None
-        if widgets:
-            container_body.setLayout(QVBoxLayout())
-            if scroll_content:
-                scroll = QScrollArea(self)
-                scroll.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
-                scroll.setFrameShape(QFrame.NoFrame)
-                scroll.setWidgetResizable(True)
-                self.layout().addWidget(scroll, 1)
-            else:
-                self.layout().addWidget(container_body, 1)
-        else:
-            container_body.setLayout(QHBoxLayout())
-            self.layout().addWidget(container_body)
-
+        container_body.setLayout(QVBoxLayout() if widgets else QHBoxLayout())
+        if not widgets:
             if confirmation_icon:
                 lb_icon = QLabel()
                 lb_icon.setObjectName("confirm_dialog_icon")
@@ -93,8 +111,14 @@ class ConfirmationDialog(QDialog):
         if widgets:
             for w in widgets:
                 container_body.layout().addWidget(w)
+
+        # A text editor owns its scrolling. Plain forms without an editor
+        # can still need a viewport on a small screen.
+        if scroll_content or not container_body.findChild(QPlainTextEdit):
+            scroll = qt_utils.dialog_body(self, container_body)
         else:
-            container_body.layout().addWidget(new_spacer())
+            scroll = None
+            self.layout().addWidget(container_body, 1)
 
         container_bottom = QWidget()
         container_bottom.setObjectName('confirm_container_bottom')
@@ -104,8 +128,9 @@ class ConfirmationDialog(QDialog):
 
         container_bottom.layout().addWidget(new_spacer())
 
+        bt_confirm = bt_cancel = None
         if confirmation_button:
-            bt_confirm = QPushButton(confirmation_label.capitalize() if confirmation_label else i18n['popup.button.yes'])
+            bt_confirm = DialogButton(confirmation_label.capitalize() if confirmation_label else i18n['popup.button.yes'])
             bt_confirm.setObjectName('ok')
             bt_confirm.setCursor(QCursor(Qt.PointingHandCursor))
             bt_confirm.setDefault(True)
@@ -124,22 +149,35 @@ class ConfirmationDialog(QDialog):
                 update_count()
 
             bt_confirm.clicked.connect(self.confirm)
-            container_bottom.layout().addWidget(bt_confirm)
 
         if deny_button:
-            bt_cancel = QPushButton(deny_label.capitalize() if deny_label else i18n['popup.button.no'])
+            bt_cancel = DialogButton(deny_label.capitalize() if deny_label else i18n['popup.button.no'])
             bt_cancel.setObjectName('bt_cancel')
             bt_cancel.setCursor(QCursor(Qt.PointingHandCursor))
             bt_cancel.clicked.connect(self.close)
-            container_bottom.layout().addWidget(bt_cancel)
 
             if not confirmation_button:
                 bt_cancel.setDefault(True)
                 bt_cancel.setAutoDefault(True)
 
-        if scroll:
-            scroll.setWidget(container_body)
-        fit_dialog(self, scroll)
+        # A binary choice can return True for the negative answer (e.g. Flatpak scope).
+        left, right = (bt_confirm, bt_cancel) if reverse_button_order else (bt_cancel, bt_confirm)
+        add_dialog_buttons(container_bottom.layout(), cancel=left, confirm=right)
+
+        container_bottom.ensurePolished()
+        margins = self.layout().contentsMargins()
+        width = min(qt_utils.dialog_work_area(self).width(), self.maximumWidth())
+        if container_bottom.sizeHint().width() + margins.left() + margins.right() > width:
+            container_bottom.layout().setDirection(QBoxLayout.TopToBottom)
+        qt_utils.fit_dialog(self, scroll)
+        if scroll and widgets and len(widgets) == 1 and isinstance(widgets[0], FormQt):
+            self.layout().setGeometry(self.rect())
+            width = scroll.width() - scroll.verticalScrollBar().sizeHint().width()
+            if (container_body.minimumSizeHint().width() > width or
+                    container_body.heightForWidth(width) >= scroll.height() or
+                    self.height() >= qt_utils.dialog_work_area(self).height()):
+                widgets[0].fit_short_form()
+                qt_utils.fit_dialog(self, scroll)
 
     def confirm(self):
         self.confirmed = True

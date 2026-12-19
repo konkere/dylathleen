@@ -98,7 +98,9 @@ class SnapdClient:
         return self._get('find', list, {'select': 'refresh'}, STORE_TIMEOUT)
 
     def list_all_snaps(self) -> List[dict]:
-        return self._get('snaps', list) or []
+        rows = self._get('snaps', list)
+        self.inventory_failed = rows is None
+        return rows or []
 
     def list_only_apps(self) -> List[dict]:
         return self._get('apps', list) or []
@@ -111,6 +113,20 @@ class SnapdClient:
 
     def active_changes(self, name: str) -> Optional[List[dict]]:
         return self._get('changes', list, {'select': 'in-progress', 'for': name})
+
+    def cleanup_inventory(self):
+        return self._get('snaps', list, {'select': 'all'})
+
+    def cleanup_connections(self):
+        return self._get('connections', dict, {'select': 'all'})
+
+    def cleanup_changes(self):
+        return self._get('changes', list, {'select': 'in-progress'})
+
+    def mount_directory(self):
+        result = self._get('system-info', dict)
+        locations = result.get('locations') if result else None
+        return locations.get('snap-mount-dir') if isinstance(locations, dict) else None
 
 
 def is_running() -> bool:

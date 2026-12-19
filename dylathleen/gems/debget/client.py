@@ -5,7 +5,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from dylathleen.api.progress import Phase, Progress
+from dylathleen.api.progress import Phase, Progress, StopMode
 from dylathleen.gems.debget.privileged import DebGetError, MARKER, NATIVE, curl_measurement, wget_measurement
 
 ESCAPES = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
@@ -52,7 +52,8 @@ def native_progress(event):
     detail = event.get('detail')
     if not isinstance(detail, str):
         detail = ''
-    return Progress(phase, detail=detail[:512], percent=number(event.get('percent'), 100),
+    return Progress(phase, detail=detail[:512], stop_mode=StopMode.AFTER_CURRENT,
+                    percent=number(event.get('percent'), 100),
                     bytes_done=integer(event.get('bytes_done')),
                     bytes_total=integer(event.get('bytes_total')),
                     bytes_per_second=number(event.get('bytes_per_second'), 2**53))

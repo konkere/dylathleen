@@ -108,6 +108,14 @@ class ReplacementTest(TestCase):
         view.component.components[0].components[0].set_value(str(self.target))
         return view
 
+    def test_missing_image_and_exec_errors_reach_the_caller(self):
+        with patch.object(self.manager, '_launch_path', return_value=None):
+            with self.assertRaises(FileNotFoundError):
+                self.manager.launch(self.pkg)
+        self.image.chmod(0o644)
+        with self.assertRaises(PermissionError):
+            self.manager.launch(self.pkg)
+
     def test_move_preserves_installation_identity_and_launch_integrations(self):
         view = self._move_settings()
         old, = self.manager.read_installed(None).installed
@@ -134,9 +142,9 @@ class ReplacementTest(TestCase):
         self.assertIn(f'Exec="{image}" --open', self.desktop.read_text())
         self.assertIn(f'Icon={moved / self.icon.name}', self.desktop.read_text())
         self.assertIn(f'Path={moved}', self.desktop.read_text())
-        with patch.object(controller.subprocess, 'Popen') as launch:
+        with patch.object(controller, 'start_application') as launch:
             self.manager.launch(old)
-            self.assertEqual([str(image)], launch.call_args.kwargs['args'])
+            launch.assert_called_once_with([str(image)])
         self.assertTrue(self.manager.uninstall(new, None, self.watcher).success)
         self.assertFalse(image.exists())
         self.assertFalse(self.desktop.exists())
@@ -558,6 +566,45 @@ class ReplacementTest(TestCase):
                      'https://github.com/example/demo/releases/download/2/Renamed-GTK-2-x86_64.AppImage'),
         )
         return Release('2', '2', self.new_release.published_at, assets)
+
+    def test_update_alongside_import_pin_and_temporary_failure(self):
+        from dylathleen.api.abstract.controller import InventoryState
+        self.ignored.write_text('')
+        for name, source in [('Local', None), ('Pinned', UpdateSource(
+                'https', 'https://example.org/Demo.AppImage', expected_sha256='a' * 64).to_dict())]:
+            folder = self.live.parent / name
+            folder.mkdir()
+            (folder / 'data.json').write_text(json.dumps(dict(name=name, version='1', imported=True,
+                                                              update_source=source)))
+        data = self.manager.read_installed(None, internet_available=True)
+        self.assertEqual(InventoryState.CHECKED, data.inventory_state)
+        self.assertEqual(3, len(data.installed))
+        self.assertEqual(['Demo'], [u.name for u in self.manager.list_updates(True)])
+        status = self.manager.update_check_status()
+        self.assertFalse(status.incomplete)
+        self.assertEqual({'Local': 'unconfigured', 'Pinned': 'pinned'},
+                         {i['name']: i['status'] for i in status.issues})
+        self.manager.resolvers.releases.return_value = ReleaseResult((), False, problem='source_unavailable')
+        self.assertEqual([], self.manager.list_updates(True))
+        self.assertTrue(self.manager.update_check_status().incomplete)
+        self.assertEqual(InventoryState.UNCHECKED,
+                         self.manager.read_installed(None, internet_available=True).inventory_state)
+
+    def test_missing_validator_is_unsupported_but_invalid_source_is_an_error(self):
+        self.ignored.write_text('')
+        meta = dict(name='Local', version='1', imported=True, update_source={
+            'kind': 'https', 'location': 'https://example.org/demo.AppImage'})
+        self.metadata.write_text(json.dumps(meta))
+        self.manager.resolvers.releases.return_value = ReleaseResult((), True, problem='source_unversioned')
+        self.manager.list_updates(True)
+        status = self.manager.update_check_status()
+        self.assertFalse(status.incomplete)
+        self.assertEqual('unsupported', status.issues[0]['status'])
+        meta['update_source'] = {'kind': 'https'}
+        self.metadata.write_text(json.dumps(meta))
+        self.manager.list_updates(True)
+        self.assertTrue(self.manager.update_check_status().incomplete)
+        self.assertEqual('source_invalid', self.manager.update_check_status().issues[0]['reason'])
 
     def test_new_release_without_saved_variant_requires_review_and_never_falls_back(self):
         self.keep_rule('Demo-{version}-x86_64.AppImage')

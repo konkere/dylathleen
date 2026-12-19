@@ -38,7 +38,7 @@ def system_minutes():
 def current_minutes():
     from dylathleen.view.core.config import CoreConfigManager
     minutes = system_minutes()
-    return minutes if minutes is not None else CoreConfigManager().local_update_interval()
+    return minutes if minutes is not None else CoreConfigManager(stable=True).local_update_interval()
 
 
 def version_cache_seconds():

@@ -1,9 +1,9 @@
 import os
 import traceback
 from pathlib import Path
-from typing import Tuple, Dict, Optional, Set
+from typing import Tuple, Dict, Optional, Set, Union
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtGui import QIcon, QIntValidator, QCursor, QFocusEvent
 from PyQt5.QtWidgets import QRadioButton, QGroupBox, QCheckBox, QComboBox, QGridLayout, QWidget, \
     QLabel, QSizePolicy, QLineEdit, QToolButton, QHBoxLayout, QFormLayout, QFileDialog, QTabWidget, QVBoxLayout, \
@@ -24,7 +24,7 @@ class QtComponentsManager:
         self.group_of_groups = {}
         self._saved_states = {}
 
-    def register_component(self, component_id: int, instance: QWidget, action: Optional[QAction] = None):
+    def register_component(self, component_id: int, instance: Union[QWidget, QAction], action: Optional[QAction] = None):
         comp = (instance, action, {'v': True, 'e': True, 'r': False})
         self.components[component_id] = comp
         self._save_state(comp)
@@ -785,6 +785,7 @@ class FormQt(QGroupBox):
         self.model = model
         self.i18n = i18n
         self.setLayout(QFormLayout())
+        self.layout().setRowWrapPolicy(QFormLayout.WrapLongRows)
 
         if model.id:
             self.setObjectName(model.id)
@@ -837,6 +838,31 @@ class FormQt(QGroupBox):
 
         if model.spaces:
             self.layout().addRow(QLabel(), QLabel())
+
+    def fit_short_form(self):
+        """Keep short prompts usable when the screen cannot fit the preferred field widths."""
+        rows = self.model.components
+        if not 1 <= len(rows) <= 3 or not all(
+                isinstance(c, TextInputComponent) and c.type == TextInputType.SINGLE_LINE or
+                isinstance(c, SingleSelectComponent) and c.type == SelectViewType.COMBO for c in rows):
+            return
+        layout = self.layout()
+        if self.model.spaces:
+            layout.removeRow(layout.rowCount() - 1)
+            layout.removeRow(0)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setVerticalSpacing(3)
+        for row in range(len(rows)):
+            label = getattr(self, f'label_{row}')
+            label.layout().setContentsMargins(0, 0, 0, 0)
+            field = getattr(self, f'field_{row}')
+            field.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            control = field.layout().itemAt(0).widget()
+            control.setMinimumWidth(90)
+            control.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            if isinstance(control, QComboBox):
+                control.currentTextChanged.connect(control.setToolTip)
+                control.setToolTip(control.currentText())
 
     def _new_label(self, comp) -> QWidget:
         label = QWidget()
@@ -1096,6 +1122,11 @@ def new_spacer(min_width: Optional[int] = None, min_height: Optional[int] = None
 def to_widget(comp: ViewComponent, i18n: I18n, parent: QWidget = None) -> QWidget:
     from dylathleen.gems.debget.editor_model import RecipeEditorComponent
 
+    from dylathleen.api.abstract.view import UpgradePreview
+
+    if isinstance(comp, UpgradePreview):
+        from dylathleen.view.qt.upgrade_preview import UpgradePreviewQt
+        return UpgradePreviewQt(comp, i18n)
     if isinstance(comp, RecipeEditorComponent):
         from dylathleen.gems.debget.editor import RecipeEditor
         return RecipeEditor(comp)
@@ -1117,6 +1148,8 @@ def to_widget(comp: ViewComponent, i18n: I18n, parent: QWidget = None) -> QWidge
         return TwoStateButtonQt(comp)
     elif isinstance(comp, TextComponent):
         label = QLabel(comp.value)
+        if comp.id:
+            label.setObjectName(comp.id)
 
         if comp.min_width is not None and comp.min_width > 0:
             label.setMinimumWidth(comp.min_width)
@@ -1192,8 +1225,8 @@ class QSearchBar(QWidget):
 
     def __init__(self, search_callback, parent: Optional[QWidget] = None):
         super(QSearchBar, self).__init__(parent=parent)
-        self.setLayout(QHBoxLayout())
-        self.setContentsMargins(0, 0, 0, 0)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.layout().setSpacing(0)
         self.callback = search_callback
 
@@ -1238,6 +1271,22 @@ class QSearchBar(QWidget):
 
     def set_placeholder(self, placeholder: str):
         self.inp_search.setPlaceholderText(placeholder)
+        self.updateGeometry()
+
+    def _placeholder_width(self) -> int:
+        field = self.inp_search
+        text_width = field.fontMetrics().horizontalAdvance(field.placeholderText())
+        return max(0, text_width + field.minimumSizeHint().width() - field.sizeHint().width())
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(size.width() + self._placeholder_width())
+        return size
+
+    def minimumSizeHint(self):
+        # The field keeps its whole placeholder wherever the surrounding layout has room for it.
+        size = super().minimumSizeHint()
+        return QSize(max(size.width(), self.sizeHint().width()), size.height())
 
     def _set_focus_in(self):
         self.search_button.setProperty('focused', 'true')

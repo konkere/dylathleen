@@ -9,6 +9,8 @@ class ProcessWatcher:
     request any user interaction without the need of knowing any GUI code.
     """
 
+    offer_optional_cleanup = True
+
     def print(self, msg: str):
         """
         prints a given message to the user. In the current GUI implementation, the message is printed on the terminal window ("Details")
@@ -23,7 +25,7 @@ class ProcessWatcher:
                              min_width: Optional[int] = None,
                              min_height: Optional[int] = None,
                              max_width: Optional[int] = None, count_selected: bool = False,
-                             scroll_content: bool = True) -> bool:
+                             scroll_content: bool = True, reverse_button_order: bool = False) -> bool:
         """
         request a user confirmation. In the current GUI implementation, it shows a popup to the user.
         :param title: popup title
@@ -38,6 +40,7 @@ class ProcessWatcher:
         :param min_height: minimum height for the confirmation dialog
         :param max_width: maximum width for the confirmation dialog
         :param scroll_content: allow the dialog body to scroll around its widgets
+        :param reverse_button_order: place the True response first when it represents the negative answer
         :return: if the request was confirmed by the user
         """
         pass
@@ -50,7 +53,7 @@ class ProcessWatcher:
 
     def show_message(self, title: str, body: str, type_: MessageType = MessageType.INFO):
         """
-        shows a message to the user. In the current GUI implementation, it shows a popup.
+        Reports a message to the user. Package operations use the operation log.
         :param title:
         :param body:
         :param type_: determines the icon that will be displayed

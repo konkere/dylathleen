@@ -2,11 +2,14 @@
 import logging
 import os
 import re
+from html import escape
 from threading import Event, Thread
 from time import monotonic
 
+from dylathleen.api.abstract.view import InputOption, SelectViewType, SingleSelectComponent, TextComponent
 from dylathleen.api.progress import Phase, Progress, StopMode
 from dylathleen.commons.system import ProcessHandler
+from dylathleen.daemon.client import UpgradeCancelled
 
 _ESCAPE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 _CLI_BAR = re.compile(r'^(?P<detail>.*?)\s+[█▏▎▍▌▋▊▉][█▏▎▍▌▋▊▉ ]*\s+(?P<percent>\d{1,3})%(?:\s+(?P<tail>.*))?$')
@@ -78,19 +81,72 @@ def run_user(scope, verb, refs, watcher, *, origin=None, commit=None, names=None
         logging.getLogger(__name__).debug('Flatpak transaction setup: %s', error)
         return None
 
+    return _run(transaction, cancellable, GLib, verb, watcher, commit=commit, names=names)
+
+
+def install_file(scope, path, watcher, tr):
+    import gi
+    gi.require_version('Flatpak', '1.0')
+    from gi.repository import Flatpak, Gio, GLib
+
+    cancellable = Gio.Cancellable()
+    try:
+        constructor = Flatpak.Installation.new_user if scope == 'user' else Flatpak.Installation.new_system
+        installation = constructor(cancellable)
+        transaction = Flatpak.Transaction.new_for_installation(installation, cancellable)
+        transaction.add_default_dependency_sources()
+        if path.suffix.casefold() == '.flatpakref':
+            with path.open('rb') as stream:
+                data = stream.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024:
+                watcher.print(tr['flatpak.file.invalid'])
+                return False
+            transaction.add_install_flatpakref(GLib.Bytes.new(data))
+        else:
+            transaction.add_install_bundle(Gio.File.new_for_path(str(path)), None)
+    except (GLib.Error, OSError) as error:
+        watcher.print(str(error))
+        return False
+
+    return _run(transaction, cancellable, GLib, 'install', watcher, tr=tr)
+
+
+def _run(transaction, cancellable, GLib, verb, watcher, *, commit=None, names=None, tr=None):
     started = False
     needs_cli = False
     failed = False
+    declined = False
     names = names or {}
+
+    def confirm(title, body=None, components=None):
+        nonlocal declined
+        accepted = not declined and not watcher.should_stop() and watcher.request_confirmation(
+            tr[title], body, components=components, confirmation_label=tr['proceed'].capitalize(),
+            deny_label=tr['cancel'].capitalize(), window_cancel=True, min_width=460)
+        declined = not accepted
+        return accepted
 
     def fall_back(*args):
         nonlocal needs_cli
         needs_cli = True
         return False
 
-    def choose_remote(*args):
-        fall_back()
-        return -1
+    def choose_remote(tx, for_ref, runtime, remotes):
+        if tr is None:
+            fall_back()
+            return -1
+        options = [InputOption(remote, index) for index, remote in enumerate(remotes)]
+        if not options:
+            return -1
+        chooser = SingleSelectComponent(SelectViewType.COMBO, '', options, options[0])
+        body = tr['flatpak.file.runtime_remote'].format(escape(runtime), escape(for_ref))
+        return chooser.get_selected() if confirm('flatpak.file.title', body, [chooser]) else -1
+
+    def add_remote(tx, reason, ref, name, url):
+        if tr is None:
+            return fall_back()
+        body = tr['flatpak.file.add_remote'].format(escape(name), escape(url), escape(ref or ''))
+        return confirm('flatpak.file.title', body)
 
     def ready(tx):
         nonlocal needs_cli
@@ -99,6 +155,12 @@ def run_user(scope, verb, refs, watcher, *, origin=None, commit=None, names=None
         if any(op.get_requires_authentication() for op in tx.get_operations()):
             needs_cli = True
         return not needs_cli
+
+    def review(tx):
+        if not ready(tx) or declined:
+            return False
+        lines = [escape(op.get_ref()) for op in tx.get_operations()]
+        return not lines or confirm('flatpak.file.plan', None, [TextComponent('<br>'.join(lines), word_wrap=True)])
 
     def on_operation(tx, operation, progress):
         nonlocal started
@@ -141,12 +203,12 @@ def run_user(scope, verb, refs, watcher, *, origin=None, commit=None, names=None
         # Continue independent operations, as flatpak update does.
         return verb == 'update' or non_fatal
 
-    transaction.connect('add-new-remote', fall_back)
+    transaction.connect('add-new-remote', add_remote)
     transaction.connect('choose-remote-for-ref', choose_remote)
     transaction.connect('end-of-lifed-with-rebase', fall_back)
     transaction.connect('end-of-lifed', lambda tx, ref, reason, rebase: watcher.print(f'{ref}: {reason or rebase}'))
     transaction.connect('ready-pre-auth', ready)
-    transaction.connect('ready', ready)
+    transaction.connect('ready', review if tr else ready)
     transaction.connect('basic-auth-start', fall_back)
     transaction.connect('webflow-start', fall_back)
     transaction.connect('new-operation', on_operation)
@@ -166,7 +228,9 @@ def run_user(scope, verb, refs, watcher, *, origin=None, commit=None, names=None
     try:
         success = transaction.run(cancellable)
     except GLib.Error as error:
-        if needs_cli and not started and not cancellable.is_cancelled():
+        if tr and (declined or cancellable.is_cancelled()):
+            raise UpgradeCancelled() from None
+        if tr is None and needs_cli and not started and not cancellable.is_cancelled():
             return None
         if not cancellable.is_cancelled():
             watcher.print(error.message)
@@ -174,7 +238,9 @@ def run_user(scope, verb, refs, watcher, *, origin=None, commit=None, names=None
     finally:
         finished.set()
         cancel.join()
-    if needs_cli and not started:
+    if tr and (declined or cancellable.is_cancelled()):
+        raise UpgradeCancelled()
+    if tr is None and needs_cli and not started:
         return None
     watcher.report_progress(Progress(Phase.FINALIZING))
     return success and not failed

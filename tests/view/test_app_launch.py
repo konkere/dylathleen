@@ -3,9 +3,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from PyQt5.QtCore import QPoint
+from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtGui import QContextMenuEvent
 from PyQt5.QtWidgets import QApplication, QComboBox, QToolButton, QWidget
 
@@ -13,7 +13,11 @@ from dylathleen.commons.app_launch import ApplicationLauncher, LaunchProfile, La
 from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.bin.model import BinApplication
 from dylathleen.gems.debget.model import DebGetApplication
+from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.core.controller import GenericSoftwareManager
+from dylathleen.view.qt.thread import LaunchPackage
 from dylathleen.view.qt.apps_table import PackagesTable
+from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.components import FormQt
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.util.translation import I18n, get_locale_keys
@@ -37,6 +41,25 @@ class LaunchViewTest(TestCase):
         program.write_text('#!/bin/sh\nexit 0\n')
         program.chmod(0o755)
         return str(program)
+
+    def test_launch_failure_is_logged_and_reported_to_the_gui_once(self):
+        logger = logging.getLogger(__name__)
+        backend = Mock()
+        backend.get_managed_types.return_value = {BinApplication}
+        backend.can_work.return_value = (True, None)
+        backend.launch.side_effect = PermissionError('denied <app>')
+        context = Mock(logger=logger, i18n=self.i18n)
+        manager = GenericSoftwareManager([backend], context, CoreConfigManager().get_default_config())
+        pkg = BinApplication('/usr/bin/example', {}, False, self.i18n)
+        worker = LaunchPackage(self.i18n, manager, PackageView(pkg, self.i18n))
+        messages, finished = [], []
+        worker.signal_message.connect(messages.append)
+        worker.signal_finished.connect(finished.append)
+        with self.assertLogs(logger, level='ERROR') as log:
+            worker.run()
+        self.assertIn('denied <app>', log.output[0])
+        self.assertEqual(['denied &lt;app&gt;'], [msg['body'] for msg in messages])
+        self.assertEqual([False], finished)
 
     def test_configure_prefills_bin_absolute_path_and_stores_mode(self):
         program = self.program('bin-example')
@@ -114,20 +137,18 @@ class LaunchViewTest(TestCase):
         pkg = BinApplication(program, {'version': '1'}, False, self.i18n)
         self.launcher.populate(pkg, DesktopCatalogue(()), {}, managed_path=program)
         view = PackageView(pkg, self.i18n)
-        view.table_index = 0
-        table.setRowCount(1)
-        column = table.ACTIONS_COLUMN
-        table._set_col_actions(column, view)
-        button = table.cellWidget(0, column).findChild(QToolButton, 'app_run')
-        self.assertFalse(button.isEnabled())
-        self.assertEqual(button.toolTip(), self.i18n['launch.unknown'])
+        table.update_packages([view])
+        index = table.model().index(0, PackageColumn.LAUNCH)
+        self.assertIsNone(table.indexWidget(index))
+        self.assertEqual(index.data(Qt.ToolTipRole), self.i18n['launch.unknown'])
         local = QPoint(0, 0)
         event = QContextMenuEvent(QContextMenuEvent.Mouse, local, QPoint(10, 10))
         with patch.object(table, 'show_pkg_actions') as menu:
             self.qt.sendEvent(table.viewport(), event)
-        menu.assert_called_once_with(view, QPoint(10, 10))
+        menu.assert_called_once_with(view, QPoint(10, 10), batch=((), False), context=True)
         self.launcher.profiles.save(self.launcher.key(pkg), LaunchProfile(mode='gui'))
         self.launcher.populate(pkg, DesktopCatalogue(()), self.launcher.profiles.read(), managed_path=program)
-        table._set_col_actions(column, view)
-        button = table.cellWidget(0, column).findChild(QToolButton, 'app_run')
+        table.update_package(view)
+        button = table.indexWidget(index).findChild(QToolButton, 'app_run')
         self.assertTrue(button.isEnabled())
+        self.assertIsNone(index.data(Qt.ToolTipRole))

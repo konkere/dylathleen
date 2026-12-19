@@ -12,7 +12,7 @@ import yaml
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
-from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, CustomSoftwareAction
+from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, CustomSoftwareAction, UpdateIssue
 from dylathleen.api.abstract.view import ViewComponent
 
 P = TypeVar('P', bound=SoftwarePackage)
@@ -22,19 +22,48 @@ P = TypeVar('P', bound=SoftwarePackage)
 class UpdateCheckStatus:
     incomplete: bool = False
     review_required: bool = False
+    issues: tuple[dict, ...] = ()
+
+    @classmethod
+    def from_inventory(cls, result):
+        issues = []
+        review = False
+        for pkg in result.installed or ():
+            issue = pkg.update_issue
+            if issue:
+                review |= issue == UpdateIssue.REVIEW
+                issues.append(dict(backend=pkg.get_type(), name=pkg.name, id=getattr(pkg, 'ref', None) or pkg.id,
+                                   scope=getattr(pkg, 'installation', None) or getattr(pkg, 'scope', None),
+                                   status=issue.category, reason=getattr(pkg, 'source_problem', None) or issue.value))
+        return cls(result.inventory_state != InventoryState.CHECKED, review, tuple(issues))
+
+
+class InventoryState(Enum):
+    """Quality of an installed list and its update candidates, including valid caches."""
+    CHECKED = 'checked'
+    UNCHECKED = 'unchecked'
+    INCOMPLETE = 'incomplete'
+    FAILED = 'failed'
+    UNAVAILABLE = 'unavailable'
 
 
 class SearchResult:
 
-    def __init__(self, installed: Optional[List[P]], new: Optional[List[P]], total: int):
+    def __init__(self, installed: Optional[List[P]], new: Optional[List[P]], total: int,
+                 *, inventory_state: InventoryState = InventoryState.UNCHECKED,
+                 refreshed_types: Optional[Set[Type[SoftwarePackage]]] = None):
         """
         :param installed: already installed packages
         :param new: new packages found
         :param total: total number of applications actually found
+        :param refreshed_types: types read successfully in an incomplete inventory refresh
         """
         self.installed = installed
         self.new = new
         self.total = total
+        self.refreshed_types = refreshed_types
+        self.inventory_state = inventory_state
+        self.inventory_states: dict[type, InventoryState] = {}
 
     def update_total(self):
         total = 0
@@ -115,8 +144,8 @@ class UpgradeRequirements:
 
 class TransactionResult:
     """
-    The result of a given operation. Installation returns the requested package
-    first, followed by any additional packages installed with it.
+    The confirmed changes from an operation, including changes made before a partial failure.
+    Successful installation returns the requested package first.
     """
 
     def __init__(self, success: bool, installed: Optional[List[SoftwarePackage]], removed: Optional[List[SoftwarePackage]]):
@@ -175,6 +204,7 @@ class SoftwareManager(ABC):
         :param context:
         """
         self.context = context
+        self._update_check_status = UpdateCheckStatus()
 
     @abstractmethod
     def search(self, words: str, disk_loader: Optional[DiskCacheLoader], limit: int) -> SearchResult:
@@ -386,8 +416,12 @@ class SoftwareManager(ABC):
     def system_upgrade_targets(self, requirements: UpgradeRequirements) -> dict:
         return {}
 
+    def _checked_packages(self, result: SearchResult):
+        self._update_check_status = UpdateCheckStatus.from_inventory(result)
+        return result.installed or []
+
     def update_check_status(self) -> UpdateCheckStatus:
-        return UpdateCheckStatus()
+        return self._update_check_status
 
     @abstractmethod
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:

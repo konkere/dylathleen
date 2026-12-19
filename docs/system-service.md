@@ -2,6 +2,8 @@
 
 The DEB installs dylathleend and its activation, policy and timer files. Launch the desktop application as your regular user. Opening or refreshing the installed list reads both bin registries and the native deb-get registrations. User bin commands and release downloads run in the desktop account. The system service commits the selected artifact. AppImage, Flatpak and Snap continue to use their own managers.
 
+The snapshot lists withdrawn direct-download recipes in `unsupported`. A package without an active recipe stays installed and its old candidate is discarded. APT and PPA entries still use the APT candidate. Missing candidates, failed recipe queries and missing Published versions remain unverified in `stale`. The tray treats expired results for checkable entries as stale and reports missing inventory sections.
+
 The system snapshot lives in `/var/lib/dylathleen/inventory.json`. Readers can open it when the service is offline. The daemon replaces it atomically after inventory and after transactions. Each refresh rereads local state. Network results can be reused for five minutes when the installed versions, system bin entries and selected recipes match. A failed source keeps the last candidate for the same installation and marks the row stale. A changed installation invalidates its old candidate. The interactive native catalogue refresh remains available for fetching new recipe definitions.
 
 ## Authorization over SSH
@@ -20,11 +22,11 @@ Snap uses its own sudo check. The GUI uses the password during the current upgra
 
 ## Periodic checks
 
-Choose **Settings → General → Update check interval**. The default is 60 minutes. Zero disables periodic checks, and positive values can range from 5 through 10080 minutes. On a systemd host with the DEB installed, the configured system timer determines the interval for every desktop account. Changing it requires Polkit authorization. The running tray reads the new value within five seconds, or after the check already in progress. Source installs without the system timer use the local setting. Older tray-only settings yield to the shared default or the configured system timer.
+Choose **Settings → Updates → Update check interval**. The default is 60 minutes. Zero disables periodic checks, and positive values can range from 5 through 10080 minutes. On a systemd host with the DEB installed, the configured system timer determines the interval for every desktop account. Changing it requires Polkit authorization. The running tray reads the new value within five seconds, or after the check already in progress. Source installs without the system timer use the local setting. Older tray-only settings yield to the shared default or the configured system timer.
 
 The `dylathleen-refresh.timer` unit checks system bin and deb-get even when the GUI and tray are closed. The default hourly calendar timer catches up after downtime. The tray checks user bin, AppImage, Flatpak and Snap and reads the service snapshot for system bin and deb-get. The bin, GitHub release and Snap update caches use the configured interval. The tray and main window share Snap candidates from snapd. A changed installation revision or tracking channel clears the associated cache match. The AppImageHub catalogue keeps its separate 60-minute lifetime. Manual operations, including successive deb-get checks, remain available.
 
-Dylath-Leen applies selected Snap updates on the snaps' existing tracking channels and follows each change ID until snapd reports a result. It reconnects when snapd becomes unavailable and checks for overlapping changes before submitting another refresh. **Cancel** stops observation. The Snap change can continue, and **Observe pending Snap changes** reconnects to its saved ID. Snap's automatic refresh schedule remains under snapd control.
+Dylath-Leen applies selected Snap updates on the snaps' existing tracking channels and follows each change ID until snapd reports a result. It reconnects when snapd becomes unavailable and checks for overlapping changes before submitting another refresh. **Stop observing** disconnects Dylath-Leen from the change. The Snap change can continue, and **Observe pending Snap changes** reconnects to its saved ID. Snap's automatic refresh schedule remains under snapd control.
 
 The same interval can be set via D-Bus. The reply contains the operation number.
 ```sh

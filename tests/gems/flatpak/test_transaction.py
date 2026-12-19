@@ -31,6 +31,44 @@ class FlatpakTransactionTest(TestCase):
         self.assertIsNone(transaction.run_user('user', 'install', ('org.example.Fixture',), watcher, origin='test'))
         watcher.should_stop.assert_not_called()
 
+    def test_global_update_matches_partial_runtime_and_verifies_full_commits(self):
+        from dylathleen.api.progress import Outcome, package_key
+        from dylathleen.gems.flatpak.controller import FlatpakManager
+        from dylathleen.gems.flatpak.model import FlatpakApplication
+        from dylathleen.view.qt.package_actions import upgrade_build
+        from dylathleen.view.qt.thread import CustomAction
+
+        manager = FlatpakManager(Mock())
+        manager.i18n = {'flatpak.progress.unchanged': '{}', 'flatpak.progress.unverified': '{}'}
+        ref = Mock()
+        ref.format_ref.return_value = 'runtime/org.example.Locale/x86_64/stable'
+        ref.get_name.return_value = 'org.example.Locale'
+        ref.get_origin.return_value = 'fixture'
+        ref.get_subpaths.return_value = ['/en']
+        ref.get_commit.return_value = 'a' * 64
+        ref.get_latest_commit.return_value = 'a' * 64
+        queued = manager._queued_update('user', ref)
+        actual = FlatpakApplication(id='org.example.Locale', installation='user', origin='fixture',
+                                    runtime=True, partial=True, arch='x86_64', branch='stable', commit='b' * 12)
+        self.assertEqual(package_key(queued), package_key(actual))
+        self.assertIsNone(queued.target_commit)
+        for full, short, expected in [('a', 'a', Outcome.SKIPPED), ('b', 'b', Outcome.SUCCESS),
+                                      ('c', 'b', Outcome.UNKNOWN), (None, 'b', Outcome.UNKNOWN)]:
+            watcher = Mock(should_stop=lambda: False)
+            rows = [{'ref': queued.ref, 'origin': 'fixture', 'commit': short * 12}]
+            with (patch('dylathleen.gems.flatpak.controller.inventory', return_value=rows),
+                  patch('dylathleen.gems.flatpak.controller.flatpak.get_commit', return_value=full and full * 64)):
+                manager._upgrade_outcomes('user', [queued], True, watcher)
+            watcher.finish_items.assert_called_once_with((queued,), expected)
+
+        worker = CustomAction(manager, {}, Mock(manager_method='full_update'))
+        worker.set_operation_queue([queued])
+        with (patch('dylathleen.gems.flatpak.controller.inventory', return_value=[
+                {'ref': queued.ref, 'origin': 'fixture', 'commit': 'b' * 12}]),
+              patch('dylathleen.gems.flatpak.controller.flatpak.get_commit', return_value='b' * 64)):
+            self.assertTrue(manager._upgrade_outcomes('user', [queued], True, worker, global_update=True))
+        self.assertEqual({package_key(actual): upgrade_build(actual, target=False)}, worker.successful_upgrades(worker._builds))
+
     def test_global_update_keeps_native_command_and_counts_verified_scopes(self):
         from dylathleen.api.progress import Outcome
         from dylathleen.gems.flatpak.controller import FlatpakManager

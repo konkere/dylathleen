@@ -1,10 +1,12 @@
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from threading import Thread
 from typing import List, Set, Type, Tuple, Dict, Optional, Generator
 
 from dylathleen.api.abstract.controller import SoftwareManager, SearchResult, ApplicationContext, UpgradeRequirements, \
-    UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus
+    UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController, UpdateCheckStatus, InventoryState
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import SoftwarePackage, PackageUpdate, PackageHistory, CustomSoftwareAction
@@ -17,6 +19,7 @@ from dylathleen.commons.regex import RE_URL
 from dylathleen.commons.util import sanitize_command_input
 from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled, upgrade_session
 from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.settings import GenericSettingsManager
 from dylathleen.view.core.update import check_for_update
 from dylathleen.view.util import resource
@@ -73,6 +76,15 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
     def reset_cache(self):
         if self._available_cache is not None:
             self._available_cache = {}
+        self.working_managers.clear()
+
+    def apply_config(self, config):
+        self.config.update(config)
+        self.context.download_icons = bool(config['download']['icons'])
+        self.context.cache_factory.set_expiration(int(config['memory_cache']['data_expiration']))
+        check_once = config['system']['single_dependency_checking']
+        if (self._available_cache is not None) != check_once:
+            self._available_cache = {} if check_once else None
             self.working_managers.clear()
 
     def _can_work(self, man: SoftwareManager):
@@ -160,8 +172,8 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
     def _get_package_lower_name(self, pkg: SoftwarePackage):
         return pkg.name.lower()
 
-    def _fill_read_installed(self, man: SoftwareManager, disk_loader: DiskCacheLoader, internet_available: bool,
-                             output: List[SearchResult], after_transaction: bool):
+    def _read_manager_inventory(self, man: SoftwareManager, disk_loader: DiskCacheLoader,
+                                internet_available: bool, after_transaction: bool) -> SearchResult:
         mti = time.time()
         if after_transaction:
             man_res = man.read_installed_after_transaction(disk_loader, internet_available)
@@ -170,7 +182,7 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                                          limit=-1, only_apps=False)
         mtf = time.time()
         self.logger.info(f'{man.__class__.__name__} took {mtf - mti:.4f} seconds')
-        output.append(man_res)
+        return man_res
 
     def read_installed(self, disk_loader: DiskCacheLoader = None, limit: int = -1, only_apps: bool = False,
                        pkg_types: Set[Type[SoftwarePackage]] = None, internet_available: bool = None,
@@ -178,61 +190,58 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         ti = time.time()
         self._wait_to_be_ready()
 
-        res = SearchResult([], None, 0)
+        requested = {self.map.get(pkg_type) for pkg_type in pkg_types} if pkg_types else None
+        managers = [man for man in self.managers if (requested is None or man in requested) and self._can_work(man)]
+        states = {t: InventoryState.FAILED if man in managers else InventoryState.UNAVAILABLE
+                  for t, man in self.map.items() if not requested or man in requested}
 
-        disk_loader = None
+        def inventory_result(packages, count, refreshed=None):
+            result = SearchResult(packages, None, count, refreshed_types=refreshed)
+            result.inventory_states = states
+            return result
+
+        if not managers:
+            return inventory_result([], 0)
 
         net_available = self.context.is_internet_available()
-        read_threads = list()
-        results = list()
+        disk_loader = self.disk_loader_factory.new()
+        disk_loader.start()
+        installed, completed = [], set()
+        total = 0
+        try:
+            with ThreadPoolExecutor(max_workers=len(managers)) as pool:
+                reads = {man: pool.submit(self._read_manager_inventory, man, disk_loader,
+                                          net_available, after_transaction) for man in managers}
+                for man, read in reads.items():
+                    try:
+                        result = read.result()
+                    except Exception:
+                        self.logger.exception('Could not read the inventory from %s', type(man).__name__)
+                        continue
 
-        if not pkg_types:  # any type
-            for man in self.managers:
-                if self._can_work(man):
-                    if not disk_loader:
-                        disk_loader = self.disk_loader_factory.new()
-                        disk_loader.start()
-
-                    t = Thread(target=self._fill_read_installed,
-                               args=(man, disk_loader, net_available, results, after_transaction),
-                               daemon=True)
-                    t.start()
-                    read_threads.append(t)
-        else:
-            man_already_used = []
-
-            for t in pkg_types:
-                man = self.map.get(t)
-                if man and (man not in man_already_used) and self._can_work(man):
-
-                    if not disk_loader:
-                        disk_loader = self.disk_loader_factory.new()
-                        disk_loader.start()
-
-                    t = Thread(target=self._fill_read_installed,
-                               args=(man, disk_loader, net_available, results, after_transaction),
-                               daemon=True)
-                    t.start()
-                    read_threads.append(t)
-
-        for t in read_threads:
-            t.join()
-
-        if disk_loader:
+                    if result is not None and result.installed is not None and result.inventory_state != InventoryState.FAILED:
+                        completed.add(man)
+                        for model_type in states:
+                            if self.map[model_type] is man:
+                                states[model_type] = result.inventory_state
+                        installed.extend(result.installed)
+                        total += result.total
+        finally:
             disk_loader.stop_working()
             disk_loader.join()
 
-        for result in results:
-            if result.installed:
-                res.installed.extend(result.installed)
-                res.total += result.total
-
-        if res.installed:
-            res.installed.sort(key=self._get_package_lower_name)
+        refreshed_types = None
+        if len(completed) != len(managers):
+            refreshed_types = {pkg_type for pkg_type, man in self.map.items()
+                               if man in completed and (not pkg_types or pkg_type in pkg_types)}
+            refreshed_types.update(map(type, installed))
+            if not refreshed_types:
+                return inventory_result(None, 0, refreshed_types)
 
         tf = time.time()
         self.logger.info(f'Took {tf - ti:.2f} seconds')
-        return res
+        installed.sort(key=self._get_package_lower_name)
+        return inventory_result(installed, total, refreshed_types)
 
     def downgrade(self, app: SoftwarePackage, root_password: Optional[str], handler: ProcessWatcher) -> bool:
         man = self._get_manager_for(app)
@@ -253,6 +262,8 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             return man.clean_cache_for(app)
 
     def upgrade(self, requirements: GenericUpgradeRequirements, root_password: Optional[str], handler: ProcessWatcher) -> bool:
+        if handler.should_stop():
+            raise UpgradeCancelled()
         targets = self.system_upgrade_targets(requirements)
         success = True
         if any(targets.values()):
@@ -299,13 +310,10 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             pkg.version = pkg.latest_version
 
     def _update_post_transaction_status(self, res: TransactionResult):
-        if res.success:
-            if res.installed:
-                for p in res.installed:
-                    self._fill_post_transaction_status(p, True)
-            if res.removed:
-                for p in res.removed:
-                    self._fill_post_transaction_status(p, False)
+        for pkg in res.removed or ():
+            self._fill_post_transaction_status(pkg, False)
+        for pkg in res.installed or ():
+            self._fill_post_transaction_status(pkg, True)
 
     def uninstall(self, pkg: SoftwarePackage, root_password: Optional[str], handler: ProcessWatcher, disk_loader: DiskCacheLoader = None) -> TransactionResult:
         man = self._get_manager_for(pkg)
@@ -368,6 +376,10 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
             mtf = time.time()
             self.logger.info(f'{man.__class__.__name__} took {mtf - mti:.2f} seconds')
             return history
+
+    def get_enabled_types(self) -> Set[Type[SoftwarePackage]]:
+        """Registered types selected in preferences, before any dependency probes."""
+        return {cls for cls, manager in self.map.items() if manager.is_enabled()}
 
     def get_managed_types(self) -> Set[Type[SoftwarePackage]]:
         available_types = set()
@@ -439,33 +451,34 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
     def list_updates(self, internet_available: bool = None, system_snapshot=None) -> List[PackageUpdate]:
         self._wait_to_be_ready()
 
-        updates = []
+        updates, statuses = [], []
+        online = self.context.is_internet_available() if internet_available is None else internet_available
+        for man in self.managers or ():
+            try:
+                if not self._can_work(man):
+                    continue
+                if system_snapshot is None:
+                    found = man.list_updates(internet_available=online)
+                else:
+                    found = man.list_updates_from_snapshot(online, system_snapshot)
+                updates.extend(found or ())
+                statuses.append(man.update_check_status())
+            except Exception:
+                self.logger.exception('Update check failed for %s', type(man).__name__)
+                statuses.append(UpdateCheckStatus(incomplete=True))
 
-        if self.managers:
-            net_available = self.context.is_internet_available()
-
-            for man in self.managers:
-                if self._can_work(man):
-                    if system_snapshot is None:
-                        man_updates = man.list_updates(internet_available=net_available)
-                    else:
-                        man_updates = man.list_updates_from_snapshot(net_available, system_snapshot)
-                    if man_updates:
-                        updates.extend(man_updates)
-
+        self._update_check_status = UpdateCheckStatus(
+            incomplete=any(status.incomplete for status in statuses),
+            review_required=any(status.review_required for status in statuses),
+            issues=tuple(issue for status in statuses for issue in status.issues))
         return updates
-
-    def update_check_status(self) -> UpdateCheckStatus:
-        statuses = [manager.update_check_status() for manager in self.working_managers]
-        return UpdateCheckStatus(incomplete=any(status.incomplete for status in statuses),
-                                 review_required=any(status.review_required for status in statuses))
 
     def list_warnings(self, internet_available: bool = None) -> List[str]:
         warnings = []
 
         int_available = self.context.is_internet_available()
 
-        if int_available:
+        if int_available and not get_profile().preview:
             updates_msg = check_for_update(self.logger, self.http_client, self.i18n)
 
             if updates_msg:
@@ -494,13 +507,16 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         return True
 
     def launch(self, pkg: SoftwarePackage):
-        self._wait_to_be_ready()
-
-        man = self._get_manager_for(pkg)
-
-        if man:
-            self.logger.info(f'Launching {pkg}')
+        try:
+            self._wait_to_be_ready()
+            man = self._get_manager_for(pkg)
+            if not man:
+                raise RuntimeError(self.i18n['launch.backend_unavailable'].format(pkg.get_type()))
+            self.logger.info('Launching %s', pkg)
             man.launch(pkg)
+        except Exception as error:
+            self.logger.error('Could not launch %s: %s', pkg, error)
+            raise
 
     def get_screenshots(self, pkg: SoftwarePackage) -> Generator[str, None, None]:
         man = self._get_manager_for(pkg)
@@ -559,25 +575,21 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
                 if not man_reqs:
                     return  # it means the process should be stopped
 
-                if man_reqs:
-                    res.sub_requirements[man] = man_reqs
-                    res.related_downloads.extend(man_reqs.related_downloads)
-                    if man_reqs.to_install:
-                        res.to_install.extend(man_reqs.to_install)
-
-                    if man_reqs.to_remove:
-                        res.to_remove.extend(man_reqs.to_remove)
-
-                    if man_reqs.to_upgrade:
-                        res.to_upgrade.extend(man_reqs.to_upgrade)
-
-                    if man_reqs.cannot_upgrade:
-                        res.cannot_upgrade.extend(man_reqs.cannot_upgrade)
+                # The summary and execution use the same requirements, with membership
+                # independent of the lists and requirement objects owned by the backend.
+                planned = copy(man_reqs)
+                for field in ('to_install', 'to_remove', 'to_upgrade', 'cannot_upgrade', 'related_downloads'):
+                    items = tuple(copy(item) for item in (getattr(man_reqs, field) or ()))
+                    setattr(planned, field, items)
+                    getattr(res, field).extend(items)
+                res.sub_requirements[man] = planned
 
         return res
 
     def reset(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
-        body = f"<p>{self.i18n['action.reset.body_1'].format(bold(self.context.app_name))}</p>" \
+        profile = get_profile()
+        name = profile.title if profile.preview else self.context.app_name
+        body = f"<p>{self.i18n['action.reset.body_1'].format(bold(name))}</p>" \
                f"<p>{self.i18n['action.reset.body_2']}</p>"
 
         if watcher.request_confirmation(title=self.i18n['action.reset'],

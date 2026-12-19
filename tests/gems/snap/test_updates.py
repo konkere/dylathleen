@@ -8,10 +8,12 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from dylathleen.api.abstract.controller import InventoryState
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.api.progress import Outcome, Phase
 from dylathleen.cli.controller import CLIManager
+from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.snap import ROOT_DIR
 from dylathleen.gems.snap.controller import SnapManager
@@ -60,6 +62,46 @@ class SnapUpdatesTest(TestCase):
         snap.configman.file_path = str(self.root / 'snap.yml')
         snap.update_cache.path = self.root / 'snap-updates.json'
         return snap
+
+    def test_installed_info_reports_installed_size_even_with_an_update(self):
+        manager = self.manager()
+        self.chromium.update({'installed-size': 2048, 'download-size': 1024})
+        packages = manager.read_installed(None, internet_available=True).installed
+        info = manager.get_info(next(pkg for pkg in packages if pkg.name == 'chromium'))
+        self.assertEqual(get_human_size_str(2048), info['installed_size'])
+        self.assertNotIn('download_size', info)
+
+    def test_available_info_reports_only_download_size(self):
+        manager = self.manager()
+        record = {**self.chromium, 'installed-size': 2048, 'download-size': 1024}
+        info = manager.get_info(manager._map_to_app(record, installed=False))
+        self.assertEqual(get_human_size_str(1024), info['download_size'])
+        self.assertNotIn('installed_size', info)
+
+    def test_local_snap_does_not_hide_a_store_update_or_a_failed_store_request(self):
+        manager = self.manager()
+        local = dict(name='local', id='', revision='x1', version='1', status='active')
+        self.snapd.list_all_snaps.return_value = [local]
+        self.assertEqual([], manager.list_updates(True))
+        self.snapd.available_updates.assert_not_called()
+        self.assertFalse(manager.update_check_status().incomplete)
+        self.assertEqual('unsupported', manager.update_check_status().issues[0]['status'])
+        self.snapd.list_all_snaps.return_value.append(self.chromium)
+        self.assertEqual(['chromium'], [u.name for u in manager.list_updates(True)])
+        self.assertEqual(InventoryState.CHECKED, manager.read_installed(None, internet_available=True).inventory_state)
+        manager.update_cache.path.unlink()
+        self.snapd.available_updates.return_value = None
+        self.assertEqual([], manager.list_updates(True))
+        self.assertTrue(manager.update_check_status().incomplete)
+        self.assertEqual(['unsupported', 'error'], [i['status'] for i in manager.update_check_status().issues])
+
+    def test_failed_check_is_distinct_from_an_empty_update_list(self):
+        manager = GenericSoftwareManager([self.manager()], self.context, self.config)
+        for response, expected in ((None, InventoryState.UNCHECKED), ([], InventoryState.CHECKED)):
+            self.snapd.available_updates.return_value = response
+            result = manager.read_installed()
+            self.assertFalse(any(pkg.update for pkg in result.installed))
+            self.assertEqual({type(result.installed[0]): expected}, result.inventory_states)
 
     def test_tray_and_installed_view_share_version_and_revision_updates_with_both_settings(self):
         for select_channel in (False, True):
@@ -284,13 +326,13 @@ class SnapUpdatesTest(TestCase):
             manager._refresh(('chromium',), None, watcher)
         watcher.print.assert_called_once_with('Stopped observing Snap change 72. snapd may still be running it.')
         new_manager = self.manager()
-        action, = list(new_manager.gen_custom_actions())
-        self.assertEqual('observe_refreshes', action.manager_method)
+        self.assertEqual(['clean_unused', 'observe_refreshes'],
+                         [action.manager_method for action in new_manager.gen_custom_actions()])
 
         self.snapd.change.side_effect = None
         self.snapd.change.return_value = {'ready': True, 'status': 'Done'}
         self.assertTrue(new_manager.observe_refreshes(None, Mock(should_stop=lambda: False)))
-        self.assertEqual([], list(manager.gen_custom_actions()))
+        self.assertEqual(['clean_unused'], [action.manager_method for action in manager.gen_custom_actions()])
         self.assertEqual([('72',), ('72',)], [entry.args for entry in self.snapd.change.call_args_list])
         start.assert_called_once()
 
@@ -302,7 +344,7 @@ class SnapUpdatesTest(TestCase):
         with self.assertRaises(UpgradeCancelled):
             manager._refresh(('chromium',), None, watcher)
         watcher.print.assert_called_once_with('Snap change 72 was cancelled in snapd.')
-        self.assertEqual([], list(manager.gen_custom_actions()))
+        self.assertEqual(['clean_unused'], [action.manager_method for action in manager.gen_custom_actions()])
 
     def test_overlapping_saved_change_is_observed_without_claiming_the_new_selection_completed(self):
         manager = self.manager()
@@ -379,7 +421,7 @@ class SnapUpdatesTest(TestCase):
                 self.assertEqual(2, self.snapd.change.call_count)
                 phases = [call.args[0] for call in watcher.report_progress.call_args_list]
                 self.assertTrue(all(phase.fraction is None for phase in phases))
-                self.assertEqual([], list(manager.gen_custom_actions()))
+                self.assertEqual(['clean_unused'], [action.manager_method for action in manager.gen_custom_actions()])
 
     def test_partial_group_success_is_verified_by_revision(self):
         manager = self.manager()

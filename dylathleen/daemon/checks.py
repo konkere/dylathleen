@@ -82,10 +82,16 @@ def snapshot(data, folder):
     manifests = {}
     github = {}
     check_native_paths()
-    sources = catalogue.read_catalogue()
+    read_errors, unsupported = set(), set()
+    sources = catalogue.read_catalogue(read_errors=read_errors)
     installed = data.get('debget', {})
     for name in installed:
         recipe = next((r for r in sources.get(name, ()) if not r.deprecated), None)
+        # APT can supply a candidate independently of a deb-get recipe.
+        # An unreadable manifest is not evidence that a recipe was withdrawn.
+        if (not recipe and installed[name][1] == 'installed' and installed[name][2] not in ('apt', 'ppa')
+                and not read_errors.intersection({'*', name})):
+            unsupported.add('debget:' + name)
         if recipe and recipe.repo != '00-builtin':
             directory = recipes / (recipe.repo + '.d')
             directory.mkdir(exist_ok=True)
@@ -103,11 +109,11 @@ def snapshot(data, folder):
     (recipes / 'installed').write_text(''.join(row + '\n' for row in selected))
     for repo, names in manifests.items():
         (recipes / (repo + '.repo')).write_text('unused\n' + '\n'.join(names) + '\n')
-    digest = hashlib.sha256(json.dumps([data.get('bins'), installed], sort_keys=True).encode())
+    digest = hashlib.sha256(json.dumps([data.get('bins'), installed, sorted(unsupported), sorted(read_errors)], sort_keys=True).encode())
     for path in sorted(recipes.rglob('*')):
         if path.is_file():
             digest.update(str(path.relative_to(recipes)).encode() + b'\0' + path.read_bytes() + b'\0')
-    return digest.hexdigest(), github
+    return digest.hexdigest(), github, unsupported
 
 
 def release_cache():
@@ -206,7 +212,8 @@ def refresh(data):
     keys = {'bin:' + k for k in data.get('bins', {})} | {'debget:' + n for n in data.get('debget', {})}
     with TemporaryDirectory(dir='/run', prefix='dylathleen-check-') as temp:
         folder = Path(temp)
-        fingerprint, projects = snapshot(data, folder)
+        fingerprint, projects, unsupported = snapshot(data, folder)
+        keys -= unsupported
         now = time.time()
         same_fingerprint = data.get('fingerprint') == fingerprint
         if same_fingerprint and 0 <= now - data.get('checked', 0) < CHECK_TTL:
@@ -216,8 +223,9 @@ def refresh(data):
         stale = keys.copy()
         try:
             unavailable, fallback = seed(folder / 'cache', projects)
+            excluded = unavailable | unsupported
             work = {'bins': data.get('bins', {}), 'debget': {k: v for k, v in data.get('debget', {}).items()
-                                                            if 'debget:' + k not in unavailable}}
+                                                            if 'debget:' + k not in excluded}}
             result = isolated_checks(work, folder) if any(work.values()) else {'updates': {}, 'stale': []}
             if not isinstance(result, dict) or not isinstance(result.get('updates'), dict) or not isinstance(result.get('stale'), list):
                 raise ValueError('Malformed worker report')
@@ -239,7 +247,8 @@ def refresh(data):
                 current.pop('fingerprint', None)
                 persist(current)
                 return
-        data.update(updates=versions, stale=sorted(stale), checked=time.time(), fingerprint=fingerprint)
+        data.update(updates=versions, stale=sorted(stale), unsupported=sorted(unsupported),
+                    checked=time.time(), fingerprint=fingerprint)
         persist(data)
 
 

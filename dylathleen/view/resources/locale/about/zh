@@ -1,0 +1,9 @@
+about.title=关于
+about.info.desc=用于管理 Linux 应用的图形界面
+about.info.link=更多信息请参阅
+about.info.license=自由软件许可证
+about.info.rate.question=喜欢这个工具吗？
+about.info.rate.answer=欢迎在 GitHub 上为项目加星，支持项目发展
+about.info.trouble.question=遇到问题了吗？
+about.info.trouble.answer=请在 GitHub 上提交问题，以便开发者提供帮助
+about.version=版本

@@ -5,6 +5,7 @@ import subprocess
 from collections import defaultdict
 from html import escape
 
+from dylathleen.api.abstract.model import DependencyLink
 from dylathleen.api.abstract.view import MessageType, TextComponent
 from dylathleen.gems.flatpak.inventory import _read
 
@@ -71,6 +72,15 @@ def annotate_runtimes(rows, complete=True):
     children = defaultdict(set)
     parents = defaultdict(set)
     applications = defaultdict(set)
+    outgoing, incoming = defaultdict(dict), defaultdict(dict)
+
+    def link(owner, target, kind):
+        if owner == target:
+            return
+        children[owner].add(target)
+        outgoing[owner].setdefault(target, set()).add(kind)
+        incoming[target].setdefault(owner, set()).add(kind)
+
     for scope, constructor in [('user', Flatpak.Installation.new_user),
                                ('system', Flatpak.Installation.new_system)]:
         scoped = [r for r in rows if r['installation'] == scope]
@@ -91,16 +101,16 @@ def annotate_runtimes(rows, complete=True):
                 for rel in related:
                     child = (scope, rel.format_ref())
                     if child in by_key:
-                        children[key].add(child)
+                        link(key, child, 'extension')
                         parents[child].add(key)
                 runtime = row.get('required_runtime')
-                if not row['runtime'] and runtime:
+                if runtime and '/' in runtime:
                     runtime = 'runtime/' + runtime.removeprefix('runtime/')
                     target = (scope, runtime)
                     if target not in by_key and scope == 'user':
                         target = ('system', runtime)
                     if target in by_key:
-                        children[key].add(target)
+                        link(key, target, 'runtime')
         except GLib.Error as exc:
             complete = False
             logging.getLogger(__name__).warning('Flatpak related refs (%s): %s', scope, exc)
@@ -117,7 +127,14 @@ def annotate_runtimes(rows, complete=True):
                     seen.add(child)
                     applications[child].add((row['name'], app[1], app[0]))
                     pending.extend(children[child] - seen)
+
+        def display(neighbors):
+            return tuple(sorted(DependencyLink(by_key[key]['name'], key[1], key[0], tuple(sorted(kinds)))
+                                for key, kinds in neighbors.items()))
+
         for key, row in by_key.items():
+            row['dependencies'] = display(outgoing[key])
+            row['dependents'] = display(incoming[key])
             if row['runtime']:
                 row['runtime_apps'] = sorted(applications[key])
                 row['extension_parents'] = sorted(ref for _, ref in parents[key])

@@ -3,7 +3,7 @@ from io import StringIO
 from re import Pattern
 from typing import Optional, Iterable, Tuple
 
-from dylathleen.api.abstract.model import SoftwarePackage, CustomSoftwareAction
+from dylathleen.api.abstract.model import UpdateIssue, SoftwarePackage, CustomSoftwareAction
 from dylathleen.commons import resource
 from dylathleen.commons.html import description_text
 from dylathleen.gems.appimage import ROOT_DIR, INSTALLATION_DIR
@@ -199,6 +199,14 @@ class AppImage(SoftwarePackage):
             labels.append(self.i18n[f'appimage.source.{self.source_problem}'])
         return ' · '.join(label for label in labels if label)
 
+    @property
+    def update_issue(self):
+        if self.installed and self.source_problem:
+            return {'source_missing': UpdateIssue.NO_SOURCE, 'source_pinned': UpdateIssue.PINNED,
+                    'source_unversioned': UpdateIssue.NO_VALIDATOR, 'source_review': UpdateIssue.REVIEW,
+                    'source_republished': UpdateIssue.REVIEW,
+                    'source_publisher_changed': UpdateIssue.REVIEW}.get(self.source_problem, UpdateIssue.ERROR)
+
     def get_update_check_message(self) -> Optional[str]:
         if self.source_problem:
             return self.i18n[f'appimage.source.{self.source_problem}']
@@ -222,6 +230,14 @@ class AppImage(SoftwarePackage):
 
     def is_update_ignored(self) -> bool:
         return self.updates_ignored
+
+    def get_view_identity(self) -> tuple | None:
+        if self.install_id:
+            return 'installation', self.install_id
+        if self.install_dir:
+            return 'directory', self.install_dir
+        if self.catalogue_id:
+            return 'catalogue', self.catalogue_id
 
     def __eq__(self, other):
         if isinstance(other, AppImage):

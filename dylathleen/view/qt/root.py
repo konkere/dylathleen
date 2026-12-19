@@ -6,11 +6,13 @@ from typing import Tuple, Optional
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QCursor
 from PyQt5.QtWidgets import QLineEdit, QApplication, QDialog, QPushButton, QVBoxLayout, \
-    QSizePolicy, QToolBar, QLabel
+    QSizePolicy, QToolBar, QLabel, QWidget
 
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.components import QtComponentsManager, new_spacer
+from dylathleen.view.qt.dialog import add_dialog_buttons
+from dylathleen.view.qt.qt_utils import dialog_body, fit_dialog
 from dylathleen.view.util import util
 from dylathleen.view.util.translation import I18n
 
@@ -49,20 +51,28 @@ class RootDialog(QDialog):
         self.setLayout(QVBoxLayout())
         self.setMinimumWidth(300)
 
+        body = QWidget()
+        fields = QVBoxLayout(body)
+        fields.setContentsMargins(0, 0, 0, 0)
+        self.scroll = dialog_body(self, body)
         self.label_msg = QLabel(i18n['popup.root.msg'])
         self.label_msg.setObjectName('message')
-        self.layout().addWidget(self.label_msg)
+        self.label_msg.setWordWrap(True)
+        fields.addWidget(self.label_msg)
 
         self.input_password = QLineEdit()
         self.input_password.setObjectName('password')
-        self.layout().addWidget(self.input_password)
+        self.input_password.setEchoMode(QLineEdit.Password)
+        fields.addWidget(self.input_password)
 
         self.label_error = QLabel()
         self.label_error.setProperty('error', 'true')
-        self.layout().addWidget(self.label_error)
+        self.label_error.setWordWrap(True)
+        fields.addWidget(self.label_error)
         self.label_error.hide()
 
         self.lower_bar = QToolBar()
+        self.lower_bar.setObjectName('password_actions')
         self.layout().addWidget(self.lower_bar)
 
         self.lower_bar.addWidget(new_spacer())
@@ -73,7 +83,6 @@ class RootDialog(QDialog):
         self.bt_ok.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum)
         self.bt_ok.setObjectName('ok')
         self.bt_ok.clicked.connect(self._validate_password)
-        self.lower_bar.addWidget(self.bt_ok)
 
         self.bt_cancel = QPushButton()
         self.bt_cancel.setText(i18n['popup.button.cancel'])
@@ -82,13 +91,14 @@ class RootDialog(QDialog):
         self.bt_cancel.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum)
         self.bt_cancel.setObjectName('bt_cancel')
         self.bt_cancel.clicked.connect(self.close)
-        self.lower_bar.addWidget(self.bt_cancel)
+        add_dialog_buttons(self.lower_bar, cancel=self.bt_cancel, confirm=self.bt_ok)
         self.lower_bar.addWidget(new_spacer())
 
         self.valid = False
         self.password = None
         self.validate_password = ValidatePassword()
         self.validate_password.signal_valid.connect(self._handle_password_validated)
+        fit_dialog(self, self.scroll)
 
     def _validate_password(self):
         password = self.input_password.text()
@@ -124,6 +134,8 @@ class RootDialog(QDialog):
                 self.bt_ok.setEnabled(True)
                 self.input_password.setEnabled(True)
                 self.input_password.setFocus()
+            fit_dialog(self, self.scroll)
+            self.scroll.ensureWidgetVisible(self.label_error)
         else:
             self.close()
 

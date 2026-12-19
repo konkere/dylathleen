@@ -13,10 +13,12 @@ class FlatpakApplication(SoftwarePackage):
                  runtime: bool = False, ref: str = None, commit: str = None, installation: str = None,
                  i18n: I18n = None, partial: bool = False, updates_ignored: bool = False, installed: bool = False,
                  update: bool = False, update_component: bool = False, target_commit: str = None,
-                 required_runtime=None, pin_rules=None, runtime_apps=None, extension_parents=None):
+                 required_runtime=None, pin_rules=None, runtime_apps=None, extension_parents=None,
+                 dependencies=None, dependents=None, update_issue=None):
         super(FlatpakApplication, self).__init__(id=id, name=name, version=version, latest_version=latest_version,
                                                  description=description, installed=installed, update=update)
         self.ref = ref
+        self.update_issue = update_issue
         self.branch = branch
         self.arch = arch
         self.origin = origin
@@ -25,6 +27,8 @@ class FlatpakApplication(SoftwarePackage):
         self.pin_rules = pin_rules
         self.runtime_apps = runtime_apps
         self.extension_parents = extension_parents or []
+        self.dependencies = dependencies
+        self.dependents = dependents
         self.commit = commit
         self.target_commit = target_commit
         self.partial = partial
@@ -143,6 +147,11 @@ class FlatpakApplication(SoftwarePackage):
 
     def get_update_ignore_key(self) -> str:
         return '{}:{}:{}'.format(self.installation, self.id, self.branch)
+
+    def get_view_identity(self) -> tuple | None:
+        if self.id:
+            return (self.id, self.installation, self.branch, self.arch, self.origin,
+                    self.runtime, self.partial, self.update_component, self.base_id)
 
     def __eq__(self, other):
         if isinstance(other, FlatpakApplication):

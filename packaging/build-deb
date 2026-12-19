@@ -6,10 +6,18 @@ umask 022
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1795132800}
+version=$(sed -n "s/^Version: //p" packaging/control)
+upstream=$(printf "%s" "${version%-*}" | sed "s/~rc/rc/")
+if ! grep -Fxq "__version__ = '$upstream'" dylathleen/__init__.py; then
+    echo "DEB $version does not match the application version" >&2
+    exit 1
+fi
 install -Dm644 packaging/control "$stage/DEBIAN/control"
 lib="$stage/usr/lib/dylathleen"
 mkdir -p "$lib" "$stage/usr/bin" "$output_dir"
-tar --exclude='__pycache__' --exclude='*.pyc' -cf "$stage/code.tar" dylathleen
+find dylathleen -name __pycache__ -prune -o -type f ! -name '*.pyc' -print0 > "$stage/files"
+tar -cf "$stage/code.tar" --null -T "$stage/files"
+rm "$stage/files"
 tar -xf "$stage/code.tar" -C "$lib"
 rm "$stage/code.tar"
 for command in dylathleen dylathleen-tray dylathleen-cli dylathleend; do
@@ -43,7 +51,7 @@ for size in 16 24 32 48 128; do
 done
 doc="$stage/usr/share/doc/dylathleen"
 install -Dm644 LICENSE "$doc/copyright"
-install -m644 README.md README.ru.md CHANGELOG.md "$doc/"
+install -m644 README.md README.ru.md CHANGELOG.md CHANGELOG.ru.md "$doc/"
 install -m644 docs/system-service.md docs/deb-get.md "$doc/"
 find "$stage" -type d -exec chmod 755 {} +
 find "$lib" -type f -exec chmod 644 {} +

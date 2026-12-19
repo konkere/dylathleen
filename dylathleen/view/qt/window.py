@@ -1,53 +1,63 @@
 import logging
-import operator
 import os.path
 import shutil
 import time
+from html import escape
+from itertools import chain
 from pathlib import Path
-from typing import List, Type, Set, Tuple, Optional, Dict, Any
+from typing import List, Type, Set, Tuple, Optional
 
-from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QRect
-from PyQt5.QtGui import QIcon, QWindowStateChangeEvent, QCursor, QCloseEvent, QShowEvent
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QHeaderView, QToolBar, \
-    QLabel, QPlainTextEdit, QPushButton, QComboBox, QApplication, QListView, QSizePolicy, \
-    QMenu, QHBoxLayout, QToolButton
+from PyQt5.QtCore import Qt, pyqtSignal, QEvent, QRect, QSize, QTimer
+from PyQt5.QtGui import QIcon, QPainter, QCursor, QCloseEvent, QShowEvent
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QCheckBox, QAction, QActionGroup, \
+    QLabel, QGridLayout, QPushButton, QApplication, QSizePolicy, \
+    QMenu, QHBoxLayout, QSpacerItem, QToolButton, QStackedLayout, QStyle, QStyleOptionButton
 
 from dylathleen.api import user
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.context import ApplicationContext
-from dylathleen.api.abstract.controller import SoftwareManager, SoftwareAction
+from dylathleen.api.abstract.controller import SoftwareManager, SoftwareAction, InventoryState
 from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
-from dylathleen.api.paths import LOGS_DIR
-from dylathleen.api.progress import StopMode
-from dylathleen.commons.html import bold
-from dylathleen.context import set_theme
-from dylathleen.stylesheet import read_all_themes_metadata, ThemeMetadata
+from dylathleen.commons.html import bold, description_text
 from dylathleen.view.core.config import CoreConfigManager
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.tray_client import notify_tray
-from dylathleen.view.qt import dialog, commons, qt_utils
-from dylathleen.view.qt.about import AboutDialog
+from dylathleen.view.qt import dialog, qt_utils
+from dylathleen.view.qt.about import AboutPage
 from dylathleen.view.qt.apps_table import PackagesTable
-from dylathleen.view.qt.commons import sum_updates_displayed, PackageFilters
-from dylathleen.view.qt.components import new_spacer, IconButton, QtComponentsManager, to_widget, QSearchBar, \
-    QCustomMenuAction, QCustomToolbar
+from dylathleen.view.qt.components import QtComponentsManager, to_widget, QSearchBar, QCustomToolbar
 from dylathleen.view.qt.dialog import ConfirmationDialog
+from dylathleen.view.qt.upgrade_preview import UpgradeConfirmation, UpgradePreviewQt
+from dylathleen.view.qt.flow_layout import FlowLayout
 from dylathleen.view.qt.history import HistoryDialog
 from dylathleen.view.qt.info import InfoDialog
-from dylathleen.view.qt.progress import OperationProgressPanel
-from dylathleen.view.qt.qt_utils import get_current_screen_geometry
+from dylathleen.view.qt.inspector import BACKENDS, PackageInspector, NAMES
+from dylathleen.view.qt.inventory_snapshot import SnapshotTable, load_inventory, save_inventory
+from dylathleen.view.qt.package_actions import package_cancel_label
+from dylathleen.view.qt.package_list import (ALL_PACKAGE_TYPES, PackageFilters, PackageSelection, apply_installed_changes,
+                                             apply_search_changes, merge_installed_packages, paginate_packages,
+                                             select_packages, summarize_packages)
+from dylathleen.view.qt.package_sort import FIELDS, PackageSort, ordered_packages
+from dylathleen.view.qt.package_table_model import PackageColumn
+from dylathleen.view.qt.package_table_delegate import ElidedLabel
+from dylathleen.view.qt.package_type_list import PackageTypeList
+from dylathleen.view.qt.progress import LogDivider, OperationLog, OperationProgressPanel
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.screenshots import ScreenshotsDialog
-from dylathleen.view.qt.settings import SettingsWindow
+from dylathleen.view.qt.settings import SettingsPage
+from dylathleen.view.qt.backend_actions import BackendActionsPage
 from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPackage, DowngradePackage, ShowPackageInfo, \
     ShowPackageHistory, SearchPackages, InstallPackage, NotifyPackagesReady, \
     ListWarnings, \
     AsyncAction, LaunchPackage, ApplyFilters, CustomSoftwareAction, ShowScreenshots, CustomAction, \
     NotifyInstalledLoaded, \
-    IgnorePackageUpdates, SaveTheme, StartAsyncAction
-from dylathleen.view.qt.view_index import add_to_index, new_package_index
-from dylathleen.view.qt.view_model import PackageView, PackageViewStatus
+    IgnorePackageUpdates, UninstallSelected
+from dylathleen.view.qt.table_state import load_table_state, restored_position, save_table_state
+from dylathleen.view.qt.view_model import PackageKey, PackageView, PackageViewStatus
+from dylathleen.view.qt.workspace_icons import glyph_icon
+from dylathleen.view.qt.workspace_style import apply_workspace_style
 from dylathleen.view.util import util, resource
 from dylathleen.view.util.translation import I18n
 
@@ -67,6 +77,8 @@ ACTION_LAUNCH = 9
 ACTION_CUSTOM_ACTION = 10
 ACTION_SCREENSHOTS = 11
 ACTION_IGNORE_UPDATES = 12
+ACTION_REFRESH = 13
+ACTION_UNINSTALL_SELECTED = 14
 
 # components ids
 SEARCH_BAR = 1
@@ -76,14 +88,13 @@ BT_UPGRADE = 5
 CHECK_INSTALLED = 6
 CHECK_UPDATES = 7
 CHECK_APPS = 8
-COMBO_TYPES = 9
+TYPE_NAVIGATOR = 9
 CHECK_VERIFIED = 10
 INP_NAME = 12
 CHECK_DETAILS = 13
 BT_SETTINGS = 14
 BT_CUSTOM_ACTIONS = 15
 BT_ABOUT = 16
-BT_THEMES = 17
 
 # component groups ids
 GROUP_FILTERS = 1
@@ -93,26 +104,111 @@ GROUP_UPPER_BAR = 4
 GROUP_LOWER_BTS = 5
 
 
+class ViewButton(QPushButton):
+    # The stylesheet reserves the chevron in the right padding. Qt 5 also
+    # subtracts a menu indicator from the icon + text label when painting it.
+    GAP = 6
+
+    def _label_width(self):
+        metrics = self.fontMetrics()
+        return self.iconSize().width() + self.GAP + max(metrics.horizontalAdvance(self.text()),
+                                                        metrics.boundingRect(self.text()).width())
+
+    def _label_rect(self, option):
+        # With a styled menu indicator, newer Qt 5 versions return native
+        # margins instead of QSS padding for the button contents.
+        label_option = QStyleOptionButton(option)
+        label_option.features &= ~QStyleOptionButton.HasMenu
+        return self.style().subElementRect(QStyle.SE_PushButtonContents, label_option, self)
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.rect = QRect(option.rect.topLeft(), size)
+        contents = self._label_rect(option)
+        size.setWidth(max(size.width(), option.rect.width() - contents.width() + self._label_width()))
+        return size
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        contents = self._label_rect(option)
+        option.icon, option.text = QIcon(), ''
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.CE_PushButton, option, painter, self)
+        x = contents.x() + (contents.width() - self._label_width()) // 2
+        icon = QRect(x, contents.y(), self.iconSize().width(), contents.height())
+        self.icon().paint(painter, icon, Qt.AlignCenter, QIcon.Normal if self.isEnabled() else QIcon.Disabled)
+        contents.setLeft(x + self.iconSize().width() + self.GAP)
+        painter.setPen(self.palette().buttonText().color())
+        painter.drawText(contents, Qt.AlignLeft | Qt.AlignVCenter, self.text())
+
+
+class WorkspaceGrid(QGridLayout):
+    """Leave room for wrapped controls before assigning spare height to the log."""
+
+    def setGeometry(self, rect):
+        window = self.parentWidget()
+        if hasattr(window, 'operation_area'):
+            width = rect.width() - window.navigator.width()
+            minimum = window.operation_area.minimumSizeHint().height()
+            # At narrow widths the filter and command rows wrap. Consume vertical
+            # padding before letting those rows overlap the table or pagination.
+            content = window.table_container.parentWidget().layout()
+            gaps = 2 if window.pager.isHidden() else 3
+            _, top, _, bottom = content.getContentsMargins()
+            padding = top + bottom + gaps * content.spacing()
+            content_width = width if window.inspector.isHidden() else width - window.inspector.width()
+            required = content.heightForWidth(content_width) - padding
+            room = max(0, rect.height() - minimum - required)
+            scale = min(1, room / (14 + 9 + gaps * 10))
+            margins = (15, int(14 * scale), 15, int(9 * scale))
+            spacing = int(10 * scale)
+            if content.getContentsMargins() != margins:
+                content.setContentsMargins(*margins)
+            if content.spacing() != spacing:
+                content.setSpacing(spacing)
+            available = rect.height() - window.workspace.heightForWidth(width)
+            maximum = max(minimum, available)
+            if window.operation_area.maximumHeight() != maximum:
+                window.operation_area.setMaximumHeight(maximum)
+        super().setGeometry(rect)
+
+
 class ManageWindow(QWidget):
+    NAVIGATOR_WIDTH = 200
+    COMPACT_NAVIGATOR_WIDTH = 52
+    PREFERRED_SIZE = QSize(1120, 650)
+    MIN_WORKSPACE_HEIGHT = 420
+    VIEW_MODE_KEY = 'manage_window_view'
+
     signal_user_res = pyqtSignal(bool)
-    signal_table_update = pyqtSignal()
     signal_stop_notifying = pyqtSignal()
 
     def __init__(self, i18n: I18n, icon_cache: MemoryCache, manager: SoftwareManager, config: dict,
                  context: ApplicationContext, http_client: HttpClient, logger: logging.Logger, icon: QIcon):
         super(ManageWindow, self).__init__()
         self.setObjectName('manage_window')
-        self.setWindowTitle('Dylath-Leen')
+        self.setWindowTitle(get_profile().title)
+        self._geometry_pending = True
+        self._launch_position = QCursor.pos()
+        self._screen = None
+        self._work_area: Optional[QRect] = None
+        window_settings = qt_utils.window_settings()
+        saved_mode = window_settings.value(self.VIEW_MODE_KEY)
+        self._view_mode = saved_mode if saved_mode in ('compact', 'full') else 'normal'
         self.comp_manager = QtComponentsManager()
         self.i18n = i18n
         self.logger = logger
         self.manager = manager
         self.working = False  # restrict the number of threaded actions
+        self._search_types = None
         self.installed_loaded = False  # used to control the state when the interface is set to not load the apps on startup
         self.pkgs = []  # packages current loaded in the table
         self.pkgs_available = []  # all packages loaded in memory
         self.pkgs_installed = []  # cached installed packages
-        self.pkg_idx: Optional[Dict[str, Any]] = None  # all packages available indexed by the available filters
+        self._excluded_updates: Set[PackageKey] = set()
         self.page_index = 0
         self.matched_packages = []
         self.display_limit = config['ui']['table']['max_displayed'] or 0
@@ -124,40 +220,112 @@ class ManageWindow(QWidget):
         self.icon_app = icon
         self.setWindowIcon(self.icon_app)
 
-        self.layout = QVBoxLayout()
-        self.setLayout(self.layout)
+        layout = WorkspaceGrid(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.setRowStretch(0, 1)
+        layout.setColumnStretch(1, 1)
+        # One minimum across both rows keeps opening the log from growing the window.
+        # It reserves no space for the panel while the log is closed.
+        # Reserve the extra line height of the heading, controls, status and
+        # progress labels up front when a larger desktop font is in use.
+        self._workspace_height = self.MIN_WORKSPACE_HEIGHT
+        self._workspace_minimum = QSpacerItem(0, self._workspace_height, QSizePolicy.Minimum, QSizePolicy.Minimum)
+        layout.addItem(self._workspace_minimum, 0, 1, 2, 1)
+        self.navigator = QWidget(self)
+        self.navigator.setObjectName('navigator')
+        navigation = QVBoxLayout(self.navigator)
+        navigation.setContentsMargins(10, 14, 11, 10)
+        navigation.setSpacing(3)
 
-        self.toolbar_status = QToolBar()
-        self.toolbar_status.setObjectName('toolbar_status')
-        self.toolbar_status.addWidget(new_spacer())
+        self.workspace = QWidget()
+        self.workspace.setObjectName('workspace')
+        workspace = QVBoxLayout(self.workspace)
+        workspace.setContentsMargins(0, 0, 0, 0)
+        workspace.setSpacing(0)
+        layout.addWidget(self.workspace, 0, 1)
 
-        self.label_status = QLabel()
-        self.label_status.setObjectName('label_status')
-        self.label_status.setText('')
-        self.toolbar_status.addWidget(self.label_status)
+        overview = QLabel(i18n['manage_window.navigator.overview'].upper())
+        overview.setProperty('nav_heading', True)
+        navigation.addWidget(overview)
+        navigation.addSpacing(3)
 
+        self.installed_button = QPushButton(i18n['manage_window.bt.installed.text'].capitalize())
+        self.installed_button.setObjectName('bt_installed')
+        self.installed_button.setAccessibleName(self.installed_button.text())
+        self.installed_button.setCursor(Qt.PointingHandCursor)
+        self.installed_button.setToolTip(i18n['manage_window.bt.installed.tooltip'])
+        self.installed_button.clicked.connect(self._open_applications)
+        self.installed_button.setCheckable(True)
+        self.installed_button.setChecked(True)
+        self.installed_button.setEnabled(False)
+        navigation.addWidget(self.installed_button)
+        self.comp_manager.register_component(BT_INSTALLED, self.installed_button)
+
+        content = QWidget()
+        content.setObjectName('workspace_content')
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(15, 14, 15, 9)
+        content_layout.setSpacing(10)
+        panes = QHBoxLayout()
+        panes.setSpacing(0)
+        panes.addWidget(content, 1)
+        workspace.addLayout(panes, 1)
+
+        heading_row = QHBoxLayout()
+        heading_row.setSpacing(16)
+        content_layout.addLayout(heading_row)
+        heading = ElidedLabel(i18n['manage_window.workspace.heading'])
+        heading.setObjectName('workspace_heading')
+        # The search field keeps its placeholder first. The heading yields its width and elides.
+        heading.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        heading_row.addWidget(heading, 3)
         self.search_bar = QSearchBar(search_callback=self.search)
-        self.search_bar.set_placeholder(i18n['window_manage.search_bar.placeholder'] + "...")
+        self.search_bar.setObjectName('catalogue_search')
+        self.search_bar.search_left_corner.hide()
+        self.search_bar.set_placeholder(i18n['manage_window.catalogue_search'])
         self.search_bar.set_tooltip(i18n['window_manage.search_bar.tooltip'])
         self.search_bar.set_button_tooltip(i18n['window_manage.search_bar.button_tooltip'])
-        self.comp_manager.register_component(SEARCH_BAR, self.search_bar, self.toolbar_status.addWidget(self.search_bar))
+        self.search_bar.inp_search.setAccessibleName(i18n['manage_window.catalogue_search'])
+        self.search_bar.search_button.setAccessibleName(i18n['window_manage.search_bar.button_tooltip'])
+        self.search_bar.setMaximumWidth(360)
+        heading_row.addWidget(self.search_bar, 2, Qt.AlignVCenter)
+        self.comp_manager.register_component(SEARCH_BAR, self.search_bar)
 
-        self.toolbar_status.addWidget(new_spacer())
-        self.layout.addWidget(self.toolbar_status)
+        self.view_button = ViewButton(i18n['manage_window.view'])
+        self.view_button.setObjectName('view_mode')
+        self.view_button.setCursor(Qt.PointingHandCursor)
+        view_menu = QMenu(self.view_button)
+        view_menu.setObjectName('view_mode_menu')
+        self.view_button.setMenu(view_menu)
+        view_modes = QActionGroup(view_menu)
+        self.view_actions = {}
+        for mode in ('normal', 'compact', 'full'):
+            title = i18n[f'manage_window.view.{mode}']
+            action = view_menu.addAction(title)
+            action.setCheckable(True)
+            self.view_actions[mode] = action
+            view_modes.addAction(action)
+            # Qt uses the icon slot for the mode glyph. Put the check in the shortcut column.
+            action.toggled.connect(lambda checked, item=action, label=title:
+                                   item.setText(f'{label}\t✓' if checked else label))
+            action.triggered.connect(lambda _checked, selected=mode: self._change_view(selected))
+        heading_row.addWidget(self.view_button)
 
+        controls = QWidget()
+        controls.setObjectName('workspace_controls')
+        controls_layout = FlowLayout(controls, spacing=8)
+        content_layout.addWidget(controls)
         self.toolbar_filters = QWidget()
         self.toolbar_filters.setObjectName('table_filters')
-        self.toolbar_filters.setLayout(QHBoxLayout())
-        self.toolbar_filters.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.toolbar_filters.setContentsMargins(0, 0, 0, 0)
+        filters = FlowLayout(self.toolbar_filters)
+        controls_layout.addWidget(self.toolbar_filters)
 
         self.check_updates = QCheckBox()
         self.check_updates.setObjectName('check_updates')
         self.check_updates.setCursor(QCursor(Qt.PointingHandCursor))
         self.check_updates.setText(self.i18n['updates'].capitalize())
         self.check_updates.stateChanged.connect(self._handle_updates_filter)
-        self.check_updates.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.check_updates)
         self.comp_manager.register_component(CHECK_UPDATES, self.check_updates)
 
         self.check_installed = QCheckBox()
@@ -166,8 +334,6 @@ class ManageWindow(QWidget):
         self.check_installed.setText(self.i18n['manage_window.checkbox.only_installed'])
         self.check_installed.setChecked(False)
         self.check_installed.stateChanged.connect(self._handle_filter_only_installed)
-        self.check_installed.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.check_installed)
         self.comp_manager.register_component(CHECK_INSTALLED, self.check_installed)
 
         self.check_apps = QCheckBox()
@@ -176,8 +342,6 @@ class ManageWindow(QWidget):
         self.check_apps.setText(self.i18n['manage_window.checkbox.only_apps'])
         self.check_apps.setChecked(True)
         self.check_apps.stateChanged.connect(self._handle_filter_only_apps)
-        self.check_apps.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.check_apps)
         self.comp_manager.register_component(CHECK_APPS, self.check_apps)
 
         self.check_verified = QCheckBox()
@@ -186,125 +350,107 @@ class ManageWindow(QWidget):
         self.check_verified.setText(self.i18n['manage_window.checkbox.only_verified'])
         self.check_verified.setChecked(False)
         self.check_verified.stateChanged.connect(self._handle_filter_only_verified)
-        self.check_verified.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.check_verified)
         self.comp_manager.register_component(CHECK_VERIFIED, self.check_verified)
 
-        self.any_type_filter = 'any'
-        self.cache_type_filter_icons = {}
-        self.combo_filter_type = QComboBox()
-        self.combo_filter_type.setObjectName('combo_types')
-        self.combo_filter_type.setCursor(QCursor(Qt.PointingHandCursor))
-        self.combo_filter_type.setView(QListView())
-        self.combo_filter_type.view().setCursor(QCursor(Qt.PointingHandCursor))
-        self.combo_filter_type.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.combo_filter_type.setEditable(True)
-        self.combo_filter_type.lineEdit().setReadOnly(True)
-        self.combo_filter_type.lineEdit().setAlignment(Qt.AlignCenter)
-        self.combo_filter_type.activated.connect(self._handle_type_filter)
-        self.combo_filter_type.addItem('--- {} ---'.format(self.i18n['type'].capitalize()), self.any_type_filter)
-        self.combo_filter_type.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.combo_filter_type)
-        self.comp_manager.register_component(COMBO_TYPES, self.combo_filter_type)
+        self.type_navigator = PackageTypeList(i18n['manage_window.navigator.all_types'],
+                                              i18n['manage_window.navigator.formats'])
+        self.type_navigator.currentItemChanged.connect(self._handle_type_filter)
+        formats = QWidget()
+        formats.setObjectName('navigator_formats')
+        formats_layout = QVBoxLayout(formats)
+        formats_layout.setContentsMargins(0, 8, 0, 0)
+        formats_layout.setSpacing(7)
+        formats_heading = QLabel(i18n['manage_window.navigator.formats'].upper())
+        formats_heading.setProperty('nav_heading', True)
+        formats_heading.setBuddy(self.type_navigator)
+        formats_layout.addWidget(formats_heading)
+        formats_layout.addWidget(self.type_navigator)
+        navigation.addWidget(formats)
+        formats.hide()
+        navigation.addStretch()
+        self.comp_manager.register_component(TYPE_NAVIGATOR, formats)
 
         self.input_name = QSearchBar(search_callback=self.begin_apply_filters)
         self.input_name.setObjectName('name_filter')
-        self.input_name.set_placeholder(self.i18n['manage_window.name_filter.placeholder'] + '...')
+        self.input_name.search_left_corner.hide()
+        self.input_name.set_placeholder(self.i18n['manage_window.name_filter.placeholder'])
         self.input_name.set_tooltip(self.i18n['manage_window.name_filter.tooltip'])
         self.input_name.set_button_tooltip(self.i18n['manage_window.name_filter.button_tooltip'])
-        self.input_name.sizePolicy().setRetainSizeWhenHidden(True)
-        self.toolbar_filters.layout().addWidget(self.input_name)
+        self.input_name.inp_search.setAccessibleName(i18n['manage_window.name_filter.placeholder'])
+        self.input_name.search_button.setAccessibleName(i18n['manage_window.name_filter.button_tooltip'])
         self.comp_manager.register_component(INP_NAME, self.input_name)
 
-        self.toolbar_filters.layout().addWidget(new_spacer())
+        for control in (self.input_name, self.check_updates, self.check_installed,
+                        self.check_apps, self.check_verified):
+            filters.addWidget(control)
 
-        toolbar_bts = []
-
-        bt_inst = QPushButton()
-        bt_inst.setObjectName('bt_installed')
-        bt_inst.setProperty('root', 'true')
-        bt_inst.setCursor(QCursor(Qt.PointingHandCursor))
-        bt_inst.setToolTip(self.i18n['manage_window.bt.installed.tooltip'])
-        bt_inst.setText(self.i18n['manage_window.bt.installed.text'].capitalize())
-        bt_inst.clicked.connect(self._begin_loading_installed)
-        bt_inst.sizePolicy().setRetainSizeWhenHidden(True)
-        toolbar_bts.append(bt_inst)
-        self.toolbar_filters.layout().addWidget(bt_inst)
-        self.comp_manager.register_component(BT_INSTALLED, bt_inst)
+        commands = QWidget()
+        commands.setObjectName('workspace_commands')
+        commands_layout = FlowLayout(commands)
+        controls_layout.addWidget(commands)
+        controls_layout.setAlignment(commands, Qt.AlignRight)
 
         bt_ref = QPushButton()
         bt_ref.setObjectName('bt_refresh')
-        bt_ref.setProperty('root', 'true')
         bt_ref.setCursor(QCursor(Qt.PointingHandCursor))
         bt_ref.setToolTip(i18n['manage_window.bt.refresh.tooltip'])
         bt_ref.setText(self.i18n['manage_window.bt.refresh.text'])
         bt_ref.clicked.connect(self.begin_refresh_packages)
-        bt_ref.sizePolicy().setRetainSizeWhenHidden(True)
-        toolbar_bts.append(bt_ref)
-        self.toolbar_filters.layout().addWidget(bt_ref)
+        commands_layout.addWidget(bt_ref)
         self.comp_manager.register_component(BT_REFRESH, bt_ref)
 
         self.bt_upgrade = QPushButton()
-        self.bt_upgrade.setProperty('root', 'true')
         self.bt_upgrade.setObjectName('bt_upgrade')
         self.bt_upgrade.setCursor(QCursor(Qt.PointingHandCursor))
         self.bt_upgrade.setToolTip(i18n['manage_window.bt.upgrade.tooltip'])
         self.bt_upgrade.setText(i18n['manage_window.bt.upgrade.text'])
         self.bt_upgrade.clicked.connect(self.upgrade_selected)
-        self.bt_upgrade.sizePolicy().setRetainSizeWhenHidden(True)
-        toolbar_bts.append(self.bt_upgrade)
-        self.toolbar_filters.layout().addWidget(self.bt_upgrade)
+        commands_layout.addWidget(self.bt_upgrade)
         self.comp_manager.register_component(BT_UPGRADE, self.bt_upgrade)
-
-        # setting all buttons to the same size:
-        bt_biggest_size = 0
-        for bt in toolbar_bts:
-            bt_width = bt.sizeHint().width()
-            if bt_width > bt_biggest_size:
-                bt_biggest_size = bt_width
-
-        for bt in toolbar_bts:
-            bt_width = bt.sizeHint().width()
-            if bt_biggest_size > bt_width:
-                bt.setFixedWidth(bt_biggest_size)
-
-        self.layout.addWidget(self.toolbar_filters)
 
         self.table_container = QWidget()
         self.table_container.setObjectName('table_container')
         self.table_container.setContentsMargins(0, 0, 0, 0)
-        self.table_container.setLayout(QVBoxLayout())
+        self._upgrade_confirmation = None
+        self._action_scroll = self._plan_scroll = None
+        self.table_container.setLayout(QStackedLayout())
         self.table_container.layout().setContentsMargins(0, 0, 0, 0)
 
         self.table_apps = PackagesTable(parent=self,
                                         icon_cache=self.icon_cache,
                                         download_icons=bool(self.config['download']['icons']),
                                         logger=logger)
-        self.table_apps.change_headers_policy()
+        self._normal_sort = PackageSort.load(window_settings)
+        self._sort = self._normal_sort
+        self._catalogue_query = ''
+        self._settings_refresh = False
+        self._after_refresh = None
+        self._queries = ('', '')
+        self._saved_table = load_table_state(window_settings)
+        header = self.table_apps.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.sectionClicked.connect(self._sort_by_column)
+        self._show_sort_indicator()
+        self._pending_metadata = []
+        self._order_dirty = False
+        self._metadata_sort = QTimer(self, singleShot=True)
+        self._metadata_sort.timeout.connect(self._resort_metadata)
+        self.table_apps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.table_container.layout().addWidget(self.table_apps)
 
-        self.layout.addWidget(self.table_container)
-
-        self.toolbar_console = QWidget()
-        self.toolbar_console.setObjectName('console_toolbar')
-        self.toolbar_console.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.toolbar_console.setLayout(QHBoxLayout())
-        self.toolbar_console.setContentsMargins(0, 0, 0, 0)
-
-        self.check_details = QCheckBox()
-        self.check_details.setObjectName('check_details')
-        self.check_details.setCursor(QCursor(Qt.PointingHandCursor))
-        self.check_details.setText(self.i18n['manage_window.checkbox.show_details'])
-        self.check_details.stateChanged.connect(self._handle_console)
-        self.toolbar_console.layout().addWidget(self.check_details)
-        self.comp_manager.register_component(CHECK_DETAILS, self.check_details)
-
-        self.toolbar_console.layout().addWidget(new_spacer())
+        content_layout.addWidget(self.table_container, 1)
+        self.inspector = PackageInspector(self.table_apps, i18n)
+        self.inspector.summary.configure(self.manager)
+        panes.addWidget(self.inspector)
+        self.inspector.shortcut.connect(self._open_inventory)
+        self.table_apps.activePackageChanged.connect(self.inspector.render)
+        self.table_apps.activePackageUpdated.connect(lambda: self.inspector.render(force=True))
 
         self.pager = QWidget()
+        self.pager.setObjectName('pager')
         pager_layout = QHBoxLayout(self.pager)
         pager_layout.setContentsMargins(0, 0, 0, 0)
-        self.toolbar_console.layout().addWidget(self.pager)
+        content_layout.addWidget(self.pager, alignment=Qt.AlignRight)
         self.previous_page = QToolButton()
         self.previous_page.setArrowType(Qt.LeftArrow)
         self.previous_page.setToolTip(self.i18n['pagination.previous'])
@@ -324,27 +470,45 @@ class ManageWindow(QWidget):
         pager_layout.addWidget(self.next_page)
         self.pager.hide()
 
-        self.layout.addWidget(self.toolbar_console)
+        self.operation_area = QWidget(self)
+        self.operation_area.setObjectName('operation_area')
+        self.operation_area.setAttribute(Qt.WA_StyledBackground)
+        operation_layout = QVBoxLayout(self.operation_area)
+        operation_layout.setContentsMargins(15, 4, 15, 4)
+        operation_layout.setSpacing(3)
 
-        self.textarea_details = QPlainTextEdit(self)
-        self.textarea_details.setObjectName('textarea_details')
-        self.textarea_details.setProperty('console', 'true')
-        self.textarea_details.resize(self.table_apps.size())
-        self.layout.addWidget(self.textarea_details)
-        self.textarea_details.setVisible(False)
-        self.textarea_details.setReadOnly(True)
+        status_row = QHBoxLayout()
+        self.label_status = ElidedLabel()
+        self.label_status.setObjectName('label_status')
+        self.label_status.setTextFormat(Qt.PlainText)
+        self.label_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._operation_notice = None
+        self._operation_result = None
+        self._change_status()
+        status_row.addWidget(self.label_status, 1)
 
-        self.toolbar_substatus = QToolBar()
-        self.toolbar_substatus.setObjectName('toolbar_substatus')
-        self.toolbar_substatus.addWidget(new_spacer())
+        self.check_details = QCheckBox()
+        self.check_details.setObjectName('check_details')
+        self.check_details.setCursor(QCursor(Qt.PointingHandCursor))
+        self.check_details.setText(i18n['manage_window.checkbox.show_details'])
+        self.check_details.stateChanged.connect(self._handle_console)
+        self.check_details.hide()
+        status_row.addWidget(self.check_details)
+        self.comp_manager.register_component(CHECK_DETAILS, self.check_details)
+
+        self.textarea_details = OperationLog(window_settings)
+        self.log_divider = LogDivider(self.textarea_details)
+        operation_layout.addWidget(self.log_divider)
+        self.log_divider.hide()
+        self.textarea_details.hide()
 
         self.label_substatus = QLabel()
         self.label_substatus.setObjectName('label_substatus')
         self.label_substatus.setCursor(QCursor(Qt.WaitCursor))
-        self.toolbar_substatus.addWidget(self.label_substatus)
-        self.toolbar_substatus.addWidget(new_spacer())
-        self.layout.addWidget(self.toolbar_substatus)
-        self._change_label_substatus('')
+        self.label_substatus.setWordWrap(True)
+        self.label_substatus.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.label_substatus.hide()
+        operation_layout.addWidget(self.label_substatus)
 
         self.thread_update = self._bind_async_action(UpgradeSelected(manager=self.manager, i18n=self.i18n,
                                                                      internet_checker=context.internet_checker,
@@ -352,6 +516,8 @@ class ManageWindow(QWidget):
                                                      finished_call=self._finish_upgrade_selected)
         self.thread_refresh = self._bind_async_action(RefreshApps(i18n, self.manager), finished_call=self._finish_refresh_packages, only_finished=True)
         self.thread_uninstall = self._bind_async_action(UninstallPackage(self.manager, self.icon_cache, self.i18n), finished_call=self._finish_uninstall)
+        self.thread_uninstall_selected = self._bind_async_action(
+            UninstallSelected(self.manager, self.icon_cache, self.i18n), finished_call=self._finish_uninstall_selected)
         self.thread_show_info = self._bind_async_action(ShowPackageInfo(i18n, self.manager), finished_call=self._finish_show_info)
         self.thread_show_history = self._bind_async_action(ShowPackageHistory(self.manager, self.i18n), finished_call=self._finish_show_history)
         self.thread_search = self._bind_async_action(SearchPackages(i18n, self.manager), finished_call=self._finish_search, only_finished=True)
@@ -362,63 +528,45 @@ class ManageWindow(QWidget):
 
         self.thread_apply_filters = ApplyFilters(i18n=i18n, logger=logger)
         self.thread_apply_filters.signal_finished.connect(self._finish_apply_filters)
-        self.thread_apply_filters.signal_table.connect(self._update_table_and_upgrades)
-        self.signal_table_update.connect(self.thread_apply_filters.stop_waiting)
 
         self.thread_install = InstallPackage(manager=self.manager, icon_cache=self.icon_cache, i18n=self.i18n)
         self._bind_async_action(self.thread_install, finished_call=self._finish_install)
 
         self.thread_notify_pkgs_ready = NotifyPackagesReady()
         self.thread_notify_pkgs_ready.signal_changed.connect(self._update_package_data)
-        self.thread_notify_pkgs_ready.signal_finished.connect(self._update_state_when_pkgs_ready)
         self.signal_stop_notifying.connect(self.thread_notify_pkgs_ready.stop_working)
 
         self.thread_ignore_updates = IgnorePackageUpdates(i18n=i18n, manager=self.manager)
         self._bind_async_action(self.thread_ignore_updates, finished_call=self.finish_ignore_updates)
 
-        self.thread_reload = StartAsyncAction(delay_in_milis=5)
-        self.thread_reload.signal_start.connect(self._reload)
+        self.custom_actions = list(manager.gen_custom_actions())
+        backend = QPushButton(i18n['manage_window.backend_actions_menu'])
+        backend.setObjectName('backend_button')
+        backend.setAccessibleName(backend.text())
+        backend.setToolTip(backend.text())
+        backend.setCursor(Qt.PointingHandCursor)
+        backend.clicked.connect(self.show_backend_actions)
+        backend.setVisible(bool(self.custom_actions))
+        navigation.addWidget(backend)
+        self.comp_manager.register_component(BT_CUSTOM_ACTIONS, backend)
 
-        self.container_bottom = QWidget()
-        self.container_bottom.setObjectName('container_bottom')
-        self.container_bottom.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.container_bottom.setLayout(QHBoxLayout())
-        self.container_bottom.layout().setContentsMargins(0, 0, 0, 0)
+        settings = QPushButton(i18n['settings'].capitalize())
+        settings.setObjectName('settings')
+        settings.setAccessibleName(settings.text())
+        settings.setCursor(Qt.PointingHandCursor)
+        settings.setToolTip(i18n['manage_window.bt_settings.tooltip'])
+        settings.clicked.connect(self.show_settings)
+        navigation.addWidget(settings)
+        self.comp_manager.register_component(BT_SETTINGS, settings)
 
-        self.container_bottom.layout().addWidget(new_spacer())
-
-        bt_themes = IconButton(self.show_themes,
-                               i18n=self.i18n,
-                               tooltip=self.i18n['manage_window.bt_themes.tip'])
-        bt_themes.setObjectName('themes')
-        self.container_bottom.layout().addWidget(bt_themes)
-        self.comp_manager.register_component(BT_THEMES, bt_themes)
-
-        self.custom_actions = [a for a in manager.gen_custom_actions()]
-        bt_custom_actions = IconButton(action=self.show_custom_actions,
-                                       i18n=self.i18n,
-                                       tooltip=self.i18n['manage_window.bt_custom_actions.tip'])
-        bt_custom_actions.setObjectName('custom_actions')
-
-        bt_custom_actions.setVisible(bool(self.custom_actions))
-        self.container_bottom.layout().addWidget(bt_custom_actions)
-        self.comp_manager.register_component(BT_CUSTOM_ACTIONS, bt_custom_actions)
-
-        bt_settings = IconButton(action=self.show_settings,
-                                 i18n=self.i18n,
-                                 tooltip=self.i18n['manage_window.bt_settings.tooltip'])
-        bt_settings.setObjectName('settings')
-        self.container_bottom.layout().addWidget(bt_settings)
-        self.comp_manager.register_component(BT_SETTINGS, bt_settings)
-
-        bt_about = IconButton(action=self._show_about,
-                              i18n=self.i18n,
-                              tooltip=self.i18n['manage_window.settings.about'])
-        bt_about.setObjectName('about')
-        self.container_bottom.layout().addWidget(bt_about)
-        self.comp_manager.register_component(BT_ABOUT, bt_about)
-
-        self.layout.addWidget(self.container_bottom)
+        self.about_button = QPushButton(i18n['manage_window.settings.about'])
+        self.about_button.setObjectName('about')
+        self.about_button.setAccessibleName(self.about_button.text())
+        self.about_button.setToolTip(self.about_button.text())
+        self.about_button.setCursor(Qt.PointingHandCursor)
+        navigation.addWidget(self.about_button)
+        self.comp_manager.register_component(BT_ABOUT, self.about_button)
+        self.about_button.clicked.connect(lambda: self.open_page(AboutPage))
 
         self.operation_progress = OperationProgressPanel(self.i18n, self)
         self.bt_cancel_action = self.operation_progress.cancel
@@ -428,43 +576,123 @@ class ManageWindow(QWidget):
         self._progress_sequence = 0
         self._bulk_progress = False
         self._action_label = ''
-        self._cancel_label_key = 'cancel'
-        self.layout.addWidget(self.operation_progress)
+        self._cancel_label_key = None
+        self._stop_requested = None
+        operation_layout.addWidget(self.operation_progress)
+        operation_layout.addWidget(self.textarea_details, 1)
+        operation_layout.addLayout(status_row)
 
         self.filter_only_apps = True
         self.filter_only_verified = False
-        self.type_filter = self.any_type_filter
+        self.type_filter = ALL_PACKAGE_TYPES
+        self._focus_after_filter = None
         self.filter_updates = False
         self.filter_installed = False
-        self._maximized = False
-        self._post_upgrade_failed = None
+        self._post_transaction_failed = None
         self.recent_uninstall = False
 
-        self.dialog_about = None
         self.first_refresh = True
+        self._snapshot = None
 
         self.thread_warnings = ListWarnings(man=manager, i18n=i18n)
         self.thread_warnings.signal_warnings.connect(self._show_warnings)
-        self.settings_window = None
+        self.current_page = None
         self.search_performed = False
-
-        self.thread_save_theme = SaveTheme(theme_key='')
 
         self.thread_load_installed = NotifyInstalledLoaded()
         self.thread_load_installed.signal_loaded.connect(self._finish_loading_installed)
         self._register_groups()
-        self._screen_geometry: Optional[QRect] = None
-        self.searched_term: Optional[str] = None  # last searched term
+        self._navigator_buttons = (self.installed_button, backend, settings, self.about_button)
+        self._navigator_headings = (overview, formats_heading)
+        focus_order = (
+            self.installed_button, self.type_navigator, backend, settings, self.about_button,
+            self.search_bar.inp_search, self.search_bar.search_button, self.view_button, self.input_name.inp_search,
+            self.input_name.search_button, self.check_updates, self.check_installed, self.check_apps,
+            self.check_verified, bt_ref, self.bt_upgrade, self.table_apps,
+        )
+        for before, after in zip(focus_order, focus_order[1:]):
+            QWidget.setTabOrder(before, after)
+        apply_workspace_style(self, config['ui']['theme'])
+        self.fit_workspace_font()
         self._can_open_urls: Optional[bool] = None  # whether URLs can be opened in the browser
 
-        qt_utils.centralize(self)
+    def update_navigation_icons(self, colors):
+        for mode, action in self.view_actions.items():
+            action.setIcon(glyph_icon('view-' + mode, colors['text'], 20))
+        self.view_button.setIconSize(QSize(20, 20))
+        self.view_button.setIcon(self.view_actions[self._view_mode].icon())
+        self.about_button.setIcon(glyph_icon('info', colors['muted']))
+
+    def fit_workspace_font(self):
+        # Recompute after a live font change as well as on first display.
+        self._workspace_height = self.MIN_WORKSPACE_HEIGHT + 6 * max(0, self.fontMetrics().height() - 17)
+        table = self.table_apps
+        table.setMinimumHeight(table.horizontalHeader().sizeHint().height()
+                               + table.verticalHeader().defaultSectionSize()
+                               + table.horizontalScrollBar().sizeHint().height() + 2 * table.frameWidth())
+        table._schedule_layout()
+        self._apply_view()
+
+    def _change_view(self, mode: str):
+        if mode == self._view_mode:
+            return
+        self._view_mode = mode
+        self._apply_view()
+        settings = qt_utils.window_settings()
+        if settings is not None:
+            settings.setValue(self.VIEW_MODE_KEY, self._view_mode)
+            settings.sync()
+
+    def _apply_view(self):
+        compact = self._view_mode == 'compact'
+        full = self._view_mode == 'full'
+        self.view_actions[self._view_mode].setChecked(True)
+        self.view_button.setIcon(self.view_actions[self._view_mode].icon())
+        self.table_container.setMinimumWidth(self.table_apps.MIN_FULL_WIDTH if full else 0)
+        # The inspector offers the row operations in the full view. Launch and update marks stay in the table.
+        self.table_apps.set_row_actions_visible(not full)
+        if getattr(self, '_snapshot', None) is not None:
+            self._snapshot.set_mode(not full)
+        self.inspector.setVisible(full)
+        if full:
+            self.inspector.render(force=True)
+        else:
+            self.inspector.active = None
+        layout = self.navigator.layout()
+        margins = (6, 14, 7, 10) if compact else (10, 14, 11, 10)
+        layout.setContentsMargins(*margins)
+        for heading in self._navigator_headings:
+            heading.setVisible(not compact)
+        for button in self._navigator_buttons:
+            button.setProperty('compact', compact)
+            button.setText('' if compact else button.accessibleName())
+            button.style().unpolish(button)
+            button.style().polish(button)
+        self.type_navigator.set_compact(compact)
+        width = self.COMPACT_NAVIGATOR_WIDTH
+        if not compact:
+            labels = self._navigator_buttons + self._navigator_headings
+            width = max(self.NAVIGATOR_WIDTH,
+                        max(widget.sizeHint().width() for widget in labels) + margins[0] + margins[2])
+        self.navigator.setFixedWidth(width)
+        grid = self.layout()
+        grid.removeWidget(self.navigator)
+        grid.removeWidget(self.operation_area)
+        grid.addWidget(self.navigator, 0, 0, 1 if compact else 2, 1)
+        grid.addWidget(self.operation_area, 1, 0 if compact else 1, 1, -1)
+        # Propagate pane minimums before fitting the outer frame to a new screen.
+        self.table_container.parentWidget().layout().activate()
+        self.workspace.layout().activate()
+        self.layout().invalidate()
+        self.layout().activate()
+        self._fit_to_work_area()
 
     def _register_groups(self):
-        common_filters = (CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, COMBO_TYPES, INP_NAME)
+        common_filters = (CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, TYPE_NAVIGATOR, INP_NAME)
         self.comp_manager.register_group(GROUP_FILTERS, False, CHECK_INSTALLED, *common_filters)
 
         self.comp_manager.register_group(GROUP_VIEW_SEARCH, False,
-                                         CHECK_INSTALLED, CHECK_VERIFIED, COMBO_TYPES, INP_NAME,
+                                         CHECK_INSTALLED, CHECK_VERIFIED, TYPE_NAVIGATOR, INP_NAME,
                                          BT_INSTALLED)
 
         self.comp_manager.register_group(GROUP_VIEW_INSTALLED, False,
@@ -473,9 +701,9 @@ class ManageWindow(QWidget):
 
         self.comp_manager.register_group(GROUP_UPPER_BAR, False,
                                          CHECK_APPS, CHECK_VERIFIED, CHECK_UPDATES, CHECK_INSTALLED,
-                                         COMBO_TYPES, INP_NAME, BT_INSTALLED, BT_REFRESH, BT_UPGRADE)
+                                         TYPE_NAVIGATOR, INP_NAME, BT_INSTALLED, BT_REFRESH, BT_UPGRADE)
 
-        self.comp_manager.register_group(GROUP_LOWER_BTS, False, BT_THEMES, BT_CUSTOM_ACTIONS,
+        self.comp_manager.register_group(GROUP_LOWER_BTS, False, BT_CUSTOM_ACTIONS,
                                          BT_SETTINGS, BT_ABOUT)
 
     def update_custom_actions(self):
@@ -488,34 +716,65 @@ class ManageWindow(QWidget):
         self.operation_progress.render(event.current, event.queue)
         if event.queue is not None and event.queue.total > 1:
             self._bulk_progress = True
-            title = ' '.join(filter(None, (self._action_label, event.current.label)))
+            title = self._action_label
+            if event.current.label and event.current.label != title:
+                title += ' ' + event.current.label
             if self.label_status.text() != title + '...':
                 self._change_status(title)
-        if self._cancellable_action and self.bt_cancel_action.isEnabled():
-            labels = {StopMode.AFTER_CURRENT: 'operation.stop_after_current', StopMode.OBSERVATION: 'operation.stop_observing'}
-            label = labels.get(event.current.stop_mode, self._cancel_label_key)
-            self.bt_cancel_action.setText(self.i18n[label].capitalize())
+        if self._cancellable_action and not self._stop_requested:
+            key = self.operation_progress.stop_action(event.current, event.queue, self._cancel_label_key)
+            self._set_stop_button(key)
+
+    def _set_stop_button(self, key):
+        self._stop_key = key
+        button = self.bt_cancel_action
+        button.setEnabled(bool(key))
+        button.setText(self.i18n[key or 'operation.cancel'])
+        hint = '' if key else self.i18n['operation.unavailable']
+        button.setToolTip(hint)
+        button.setAccessibleDescription(hint)
+        button.show()
 
     def _change_status(self, status: str = None):
+        result = self._operation_result if not status else None
+        if status:
+            tone = 'active'
+        elif not result or result[1] == 'success':
+            tone = 'success'
+        else:
+            tone = {'failed': 'error', 'cancelled': 'neutral'}.get(result[1], 'warning')
+        if self.label_status.property('tone') != tone:
+            self.label_status.setProperty('tone', tone)
+            self.label_status.style().unpolish(self.label_status)
+            self.label_status.style().polish(self.label_status)
         if status:
             self.label_status.setText(status + '...')
             self.label_status.setCursor(QCursor(Qt.WaitCursor))
         else:
-            self.label_status.setText('')
+            self.label_status.setText(result[0] if result else '● ' + self.i18n['manage_window.status.ready'])
             self.label_status.unsetCursor()
+        self.label_status.setToolTip(f'<qt>{escape(result[0])}</qt>' if result else '')
 
     def _set_table_enabled(self, enabled: bool):
+        self.inspector.setEnabled(enabled)
         self.pager.setEnabled(enabled)
         self.table_apps.setEnabled(enabled)
         if enabled:
             self.table_container.unsetCursor()
+            pending, self._pending_metadata = self._pending_metadata, []
+            for pkg in pending:
+                self._update_package_data(pkg)
+            if self._order_dirty:
+                self._metadata_sort.start(100)
         else:
             self.table_container.setCursor(QCursor(Qt.WaitCursor))
 
-    def begin_apply_filters(self, keep_page=False):
+    def begin_apply_filters(self, keep_page=False, *, focus_after=None):
+        self._keep_filter_page = keep_page
         if not keep_page:
             self.page_index = 0
         self.stop_notifying_package_states()
+        self._focus_after_filter = focus_after
 
         self._begin_action(action_label=self.i18n['manage_window.status.filtering'],
                            action_id=ACTION_APPLY_FILTERS)
@@ -523,36 +782,24 @@ class ManageWindow(QWidget):
         self.comp_manager.set_component_read_only(INP_NAME, True)
 
         self.thread_apply_filters.pkgs = self.pkgs_available
-        self.thread_apply_filters.index = self.pkg_idx
         self.thread_apply_filters.filters = self._gen_filters()
         self.thread_apply_filters.start()
         self.setFocus(Qt.NoFocusReason)
-
-    def _finish_apply_filters(self):
-        self._finish_action(ACTION_APPLY_FILTERS)
-        self.update_bt_upgrade()
-        self._resize()
 
     def stop_notifying_package_states(self):
         if self.thread_notify_pkgs_ready.isRunning():
             self.signal_stop_notifying.emit()
             self.thread_notify_pkgs_ready.wait(1000)
 
-    def _update_table_and_upgrades(self, packages_displayed: List[PackageView]):
-        # generating a mocked info to keep compatibility with '_update_table' inputs.
-        # 'not_installed' is only used for a quick check and does not require an exact number (only 0 or 1)
-        info = {"pkgs_displayed": packages_displayed,
-                "not_installed": 1 if len(self.pkgs_installed) != len(self.pkgs_available) else 0}
+    def _finish_apply_filters(self, selection: PackageSelection):
+        self.thread_apply_filters.wait()
+        self._update_table(selection, self.thread_apply_filters.filters.name, self._keep_filter_page)
 
-        self._update_table(pkgs_info=info, signal=True)
-
-        if self.pkgs:
-            self._update_state_when_pkgs_ready()
-
-            self.stop_notifying_package_states()
-            self.thread_notify_pkgs_ready.pkgs = self.pkgs
-            self.thread_notify_pkgs_ready.work = True
-            self.thread_notify_pkgs_ready.start()
+        self._finish_action(ACTION_APPLY_FILTERS)
+        self.update_bt_upgrade(selection.installed_only)
+        focus, self._focus_after_filter = self._focus_after_filter, None
+        if focus is not None and focus.isVisible() and focus.isEnabled() and QApplication.focusWidget() in (self, None):
+            focus.setFocus()
 
     def _bind_async_action(self, action: AsyncAction, finished_call, only_finished: bool = False) -> AsyncAction:
         action.signal_finished.connect(finished_call)
@@ -560,7 +807,11 @@ class ManageWindow(QWidget):
         if not only_finished:
             action.signal_confirmation.connect(self._ask_confirmation)
             action.signal_output.connect(self._update_action_output)
-            action.signal_message.connect(self._show_message)
+            if isinstance(action, (UpgradeSelected, InstallPackage, UninstallPackage, UninstallSelected, DowngradePackage,
+                                   CustomAction, LaunchPackage, IgnorePackageUpdates)):
+                action.signal_message.connect(self._operation_message)
+            else:
+                action.signal_message.connect(self._show_message)
             action.signal_status.connect(self._change_label_status)
             action.signal_substatus.connect(self._change_label_substatus)
             action.signal_operation_progress.connect(self._update_process_progress)
@@ -572,8 +823,32 @@ class ManageWindow(QWidget):
 
     def _ask_confirmation(self, msg: dict):
         extra_widgets = [to_widget(comp=c, i18n=self.i18n) for c in msg['components']] if msg.get('components') else None
+        body = msg['body']
+        tone = MessageType.INFO
+        if self._operation_notice:
+            # Keep validation feedback visible when a worker reopens its form.
+            notice, tone = self._operation_notice
+            notice = escape(notice).replace('\n', '<br>')
+            body = f'<p>{notice}</p>' + (body or '')
+            self._operation_notice = None
+        if any(isinstance(widget, UpgradePreviewQt) for widget in extra_widgets or ()):
+            worker = self.sender()
+            if worker.should_stop():
+                worker.confirm(False)
+                return
+            page = UpgradeConfirmation(msg, body, extra_widgets, self.i18n)
+            self._plan_scroll = self._action_scroll
+            self._upgrade_confirmation = page
+            stack = self.table_container.layout()
+            stack.addWidget(page)
+            stack.setCurrentWidget(page)
+            self.bt_cancel_action.hide()
+            page.answered.connect(lambda accepted: self._answer_upgrade(page, worker, accepted))
+            page.setFocus()
+            return
+
         diag = ConfirmationDialog(title=msg['title'],
-                                  body=msg['body'],
+                                  body=body,
                                   i18n=self.i18n,
                                   widgets=extra_widgets,
                                   confirmation_label=msg['confirmation_label'],
@@ -581,14 +856,26 @@ class ManageWindow(QWidget):
                                   deny_button=msg['deny_button'],
                                   window_cancel=msg['window_cancel'],
                                   confirmation_button=msg.get('confirmation_button', True),
+                                  confirmation_icon_type=tone,
                                   min_width=msg.get('min_width'),
                                   min_height=msg.get('min_height'),
                                   max_width=msg.get('max_width'),
                                   count_selected=msg.get('count_selected', False),
-                                  scroll_content=msg.get('scroll_content', True))
+                                  scroll_content=msg.get('scroll_content', True),
+                                  reverse_button_order=msg.get('reverse_button_order', False))
         diag.ask()
         res = diag.confirmed
         self.signal_user_res.emit(res)
+
+    def _answer_upgrade(self, page, worker, accepted):
+        if self._upgrade_confirmation is not page:
+            return
+        self._upgrade_confirmation = None
+        stack = self.table_container.layout()
+        stack.setCurrentWidget(self.table_apps)
+        stack.removeWidget(page)
+        page.deleteLater()
+        worker.confirm(accepted)
 
     def _pause_and_ask_root_password(self):
         action = self.sender()
@@ -596,6 +883,16 @@ class ManageWindow(QWidget):
                                                   cache_password=not isinstance(action, UpgradeSelected))
 
         action.set_root_password(valid, password)
+
+    def _operation_message(self, msg):
+        text = description_text(msg['body'] or '') or msg['title']
+        self._operation_notice = (text, msg['type']) if msg['type'] != MessageType.INFO else None
+        self._log_diagnostic(text)
+
+    def _log_diagnostic(self, text):
+        # Some backends also print the same diagnostic just before show_message.
+        if self.textarea_details.document().lastBlock().text() != text:
+            self._update_action_output(text)
 
     def _show_message(self, msg: dict):
         dialog.show_message(title=msg['title'], body=msg['body'], type_=msg['type'])
@@ -605,13 +902,52 @@ class ManageWindow(QWidget):
             dialog.show_message(title=self.i18n['warning'].capitalize(), body='<p>{}</p>'.format('<br/><br/>'.join(warnings)), type_=MessageType.WARNING)
 
     def showEvent(self, event: Optional[QShowEvent]) -> None:
+        if self._geometry_pending:
+            self._place_on_launch_screen()
+            self._geometry_pending = False
         super().showEvent(event)
         if not self.thread_warnings.isFinished():
             self.thread_warnings.start()
 
-        self._screen_geometry = get_current_screen_geometry()
-        self._update_size_limits()
-        qt_utils.centralize(self)
+    def _place_on_launch_screen(self):
+        screen = QApplication.screenAt(self._launch_position) or QApplication.primaryScreen()
+        self._work_area = screen.availableGeometry()
+        restored = qt_utils.restore_window_geometry(self)
+        saved_frame = self.frameGeometry()
+        saved_size = self.normalGeometry().size() if restored else self.PREFERRED_SIZE
+        state = self.windowState()
+        normal_state = state & ~(Qt.WindowMaximized | Qt.WindowFullScreen)
+        if state != normal_state:
+            self.setWindowState(normal_state)
+
+        handle = self.windowHandle()
+        if handle is not None and handle.screen() != screen:
+            handle.setScreen(screen)
+        self.resize(saved_size.boundedTo(self._work_area.size()))
+        if restored and screen.geometry().contains(saved_frame.center()):
+            self.move(saved_frame.topLeft())
+        else:
+            frame = self.frameGeometry()
+            frame.moveCenter(self._work_area.center())
+            self.move(frame.topLeft())
+        self._fit_to_work_area()
+        if state != normal_state:
+            self.setWindowState(state)
+        self._on_screen_changed(screen)
+        if handle is not None:
+            # X11 can report the initial and restored screens while mapping the
+            # window. Fitting to either would undo the requested launch position.
+            self._launch_size = self.size()
+            handle.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Expose and watched is self.windowHandle() and watched.isExposed():
+            watched.removeEventFilter(self)
+            # Account for the new frame without undoing an explicit resize after show().
+            if self.size() == self._launch_size or watched.screen() != self._screen:
+                self._fit_to_work_area()
+            watched.screenChanged.connect(self._on_screen_changed)
+        return super().eventFilter(watched, event)
 
     def verify_warnings(self):
         self.thread_warnings.start()
@@ -636,21 +972,17 @@ class ManageWindow(QWidget):
         self._hide_filters_no_packages()
         self._update_installed_button()
         self._set_lower_buttons_visible(True)
-        self._reorganize()
 
     def _update_installed_button(self):
-        available_types = len(self.manager.get_managed_types())
-        self.comp_manager.set_component_visible(BT_INSTALLED, available_types > 0 and self.search_performed)
+        can_return = self.search_performed and bool(self._search_types)
+        self.installed_button.setChecked(not self.search_performed)
+        self.comp_manager.set_component_visible(BT_INSTALLED, True)
+        self.comp_manager.set_component_enabled(BT_INSTALLED, can_return)
 
     def _hide_filters_no_packages(self):
         if not self.pkgs:
             self.comp_manager.set_group_visible(GROUP_FILTERS, False)
-
-    def _show_about(self):
-        if self.dialog_about is None:
-            self.dialog_about = AboutDialog(self.config)
-
-        self.dialog_about.show()
+            self.comp_manager.set_component_visible(TYPE_NAVIGATOR, True)
 
     def _handle_updates_filter(self, status: int):
         self.filter_updates = status == 2
@@ -668,101 +1000,188 @@ class ManageWindow(QWidget):
         self.filter_installed = status == 2
         self.begin_apply_filters()
 
-    def _handle_type_filter(self, idx: int):
-        self.type_filter = self.combo_filter_type.itemData(idx)
-        self.combo_filter_type.adjustSize()
-        self.begin_apply_filters()
-
-    def _update_state_when_pkgs_ready(self):
-        if self.operation_progress.isVisible():
-            return
-
-        self._reorganize()
+    def _handle_type_filter(self, item, _previous):
+        if item is not None:
+            self.type_filter = item.data(Qt.UserRole)
+            self.begin_apply_filters(focus_after=self.type_navigator if self.type_navigator.hasFocus() else None)
 
     def _update_package_data(self, pkg: PackageView):
-        idx = pkg.table_index
-        if self.table_apps.isEnabled() and 0 <= idx < len(self.pkgs) and self.pkgs[idx] is pkg:
-            pkg.status = PackageViewStatus.READY
-            screen_width = get_current_screen_geometry(self).width()
-            self.table_apps.update_package(pkg, screen_width=screen_width)
+        if not self.table_apps.isEnabled():
+            self._pending_metadata.append(pkg)
+            return
+        if not any(row is pkg for row in self.matched_packages):
+            return
+        pkg.status = PackageViewStatus.READY
+        self._order_dirty = True
+        self._metadata_sort.start(100)
+        if any(row is pkg for row in self.pkgs):
+            self.table_apps.update_package(pkg)
+            if self.table_apps.active_package() is pkg:
+                self.inspector.render(force=True)
 
-    def _update_size_limits(self):
-        self.setMinimumHeight(int(self._screen_geometry.height() * 0.5))
-        self.setMinimumWidth(int(self._screen_geometry.width() * 0.5))
-        self.setMaximumWidth(int(self._screen_geometry.width()))
+    def _fit_to_work_area(self):
+        area = self._work_area
+        if area is None or area.isEmpty():
+            return
+        frame = self.frameGeometry().size() - self.size()
+        available = area.size() - frame
+        height = min(self._workspace_height, available.height())
+        if self._workspace_minimum.sizeHint().height() != height:
+            self._workspace_minimum.changeSize(0, height, QSizePolicy.Minimum, QSizePolicy.Minimum)
+            self.layout().invalidate()
+            self.layout().activate()
+        if self._view_mode == 'full':
+            minimum = self.minimumSizeHint()
+            if minimum.width() > available.width() or minimum.height() > available.height():
+                self._view_mode = 'normal'
+                self._apply_view()
+                return
+        if self.isMaximized() or self.isFullScreen() or self.isMinimized():
+            return
 
-    def changeEvent(self, e: QEvent):
-        if isinstance(e, QWindowStateChangeEvent):
-            self._maximized = self.isMaximized()
-            self.table_apps.change_headers_policy(maximized=self._maximized)
+        size = self.size().boundedTo(available)
+        if size != self.size():
+            self.resize(size)
+        frame = self.frameGeometry()
+        x = max(area.left(), min(frame.left(), area.right() - frame.width() + 1))
+        y = max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1))
+        if (x, y) != (frame.x(), frame.y()):
+            self.move(x, y)
 
-            if not self._maximized:
-                self._reorganize()
-                self.adjustSize()
+    def _on_screen_changed(self, screen):
+        if screen is None:
+            return
+        if screen != self._screen:
+            if self._screen is not None:
+                try:
+                    self._screen.availableGeometryChanged.disconnect(self._on_work_area_changed)
+                except RuntimeError:
+                    # The prior screen can be destroyed when a display is disconnected.
+                    pass
+            self._screen = screen
+            screen.availableGeometryChanged.connect(self._on_work_area_changed)
+        self._on_work_area_changed(screen.availableGeometry())
 
-    def event(self, e: QEvent) -> bool:
-        res = super(ManageWindow, self).event(e)
+    def _on_work_area_changed(self, area: QRect):
+        self._work_area = area
+        self._fit_to_work_area()
 
-        if self.isVisible() and e.type() == 216:  # drop event
-            current_geometry = get_current_screen_geometry()
-            if current_geometry != self._screen_geometry:  # only if the display device has changed
-                self._screen_geometry = current_geometry
-                self._update_size_limits()
-                self._reorganize()
-                self.adjustSize()
-
-        return res
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            QTimer.singleShot(0, self._fit_to_work_area)
 
     def _handle_console(self, checked: bool):
-        if checked:
-            self.textarea_details.show()
-        else:
-            self.textarea_details.hide()
+        self.log_divider.setVisible(bool(checked))
+        self.textarea_details.setVisible(bool(checked))
 
     def _handle_console_option(self, enable: bool):
         if enable:
             self.textarea_details.clear()
 
         self.comp_manager.set_component_visible(CHECK_DETAILS, enable)
-        self.check_details.setChecked(False)
-        self.textarea_details.hide()
+        if not enable:
+            self.check_details.setChecked(False)
+        self._handle_console(self.check_details.isChecked())
+
+    def _show_pending_types(self):
+        types = {name: {'label': NAMES[name], 'icon': ''} for name in self.inspector.summary.enabled}
+        self.type_navigator.set_types(types, ALL_PACKAGE_TYPES)
+        self.type_navigator.setEnabled(False)
+        self.comp_manager.set_component_visible(TYPE_NAVIGATOR, bool(types))
+
+    def _show_snapshot(self):
+        rows = load_inventory(self.inspector.summary.enabled, prune=True)
+        if rows:
+            self._snapshot = SnapshotTable(rows, self.table_apps, self._saved_table.get('widths'), self.display_limit)
+            stack = self.table_container.layout()
+            stack.addWidget(self._snapshot)
+            stack.setCurrentWidget(self._snapshot)
+            self.previous_page.hide()
+            self.next_page.hide()
+            self.pager.show()
+
+    def _hide_snapshot(self):
+        if self._snapshot is not None:
+            stack = self.table_container.layout()
+            stack.setCurrentWidget(self.table_apps)
+            stack.removeWidget(self._snapshot)
+            self._snapshot.deleteLater()
+            self._snapshot = None
 
     def begin_refresh_packages(self, pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
                                after_transaction: bool = False):
         self.table_apps.stop_file_downloader()
-        self.search_bar.clear()
+        if not self._settings_refresh:
+            self.search_bar.clear()
 
-        self._begin_action(self.i18n['manage_window.status.refreshing'])
-        self.comp_manager.set_components_visible(False)
-        self._handle_console_option(False)
+        if self._post_transaction_failed is None:
+            self._operation_result = None
+            self._handle_console_option(False)
+        elif not self.check_details.isChecked():
+            self.comp_manager.set_component_visible(CHECK_DETAILS, False)
+        self._begin_action(self.i18n['manage_window.status.refreshing'], action_id=ACTION_REFRESH)
+        self.comp_manager.disable_visible()
 
         self.search_performed = False
 
+        if self._snapshot is not None:
+            self._hide_snapshot()
+            self.pager.hide()
+        self.inspector.summary.configure(self.manager)
+        starting = not self.installed_loaded and not self.pkgs_available
+        if not pkg_types and (starting or self._settings_refresh):
+            self._show_pending_types()
+            if starting:
+                self._show_snapshot()
+        if self._snapshot is not None:
+            self.label_displayed.setText(self.i18n['inspector.saved'])
+        self.inspector.summary.checking = True
+        self.inspector.render(force=True)
         self.thread_refresh.pkg_types = pkg_types
         self.thread_refresh.after_transaction = after_transaction
         self.thread_refresh.start()
 
     def _finish_refresh_packages(self, res: dict, as_installed: bool = True):
-        self._finish_action()
+        self._finish_action(ACTION_REFRESH)
         self._set_lower_buttons_visible(True)
-        self.comp_manager.set_component_visible(SEARCH_BAR, True)
 
         self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
-        self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'])
+        if as_installed:
+            self.inspector.summary.record(res)
+        failed = res['installed'] is None or (not res['installed'] and any(
+            state in (InventoryState.FAILED, InventoryState.INCOMPLETE) for state in res.get('states', {}).values()))
+        unavailable = res.get('states') and all(state == InventoryState.UNAVAILABLE
+                                                 for state in res['states'].values())
+        pending = not self.installed_loaded and (failed or unavailable or not as_installed)
+        if self._snapshot is not None and (failed or unavailable):
+            self.label_displayed.setText(self.i18n['inventory.stale'])
+            self.comp_manager.set_component_visible(BT_UPGRADE, False)
+        else:
+            self.update_pkgs(res['installed'], as_installed=as_installed, types=res['types'],
+                             keep_filters=self._settings_refresh)
+            if as_installed:
+                save_inventory(res)
+        self._settings_refresh = False
+        if as_installed:
+            self.inspector.summary.save_checked(res)
+            self.inspector.render(force=True)
         self._hide_filters_no_packages()
+        if pending:
+            self.installed_loaded = False
+            self._show_pending_types()
         self._update_installed_button()
-        self._reorganize()
 
-        if self._post_upgrade_failed is not None:
-            failed = self._post_upgrade_failed
-            self._post_upgrade_failed = None
+        if self._post_transaction_failed is not None:
+            failed = self._post_transaction_failed
+            self._post_transaction_failed = None
             self._show_console_checkbox_if_output()
             if failed:
                 self._show_console_errors()
 
         if self.first_refresh:
             self.first_refresh = False
-            qt_utils.centralize(self)
+        self._resume_navigation()
 
     def load_without_packages(self):
         self._handle_console_option(False)
@@ -782,100 +1201,51 @@ class ManageWindow(QWidget):
 
         self.thread_uninstall.pkg = pkg
         self.thread_uninstall.root_pwd = pwd
-        if pkg.model.gem_name == 'snap':
-            label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
+        if label_key := package_cancel_label(pkg.model, uninstall=True):
             self._enable_cancel_action(self.thread_uninstall, label_key)
         self.thread_uninstall.start()
 
     def _finish_uninstall(self, res: dict):
-        self._finish_action(action_id=ACTION_UNINSTALL)
+        self._finish_action(action_id=ACTION_UNINSTALL, result=res)
+        pkg = res['pkg']
+        self._write_operation_logs('uninstall', pkg)
+        if res['success'] and self._can_notify_user():
+            util.notify_user('{} ({}) {}'.format(pkg.model.name, pkg.model.get_type(), self.i18n['uninstalled']))
 
-        self._write_operation_logs('uninstall', res['pkg'])
+        self._finish_installation_change(pkg, res, installing=False)
 
-        if res['success']:
-            src_pkg = res['pkg']
-            if self._can_notify_user():
-                util.notify_user('{} ({}) {}'.format(src_pkg.model.name, src_pkg.model.get_type(), self.i18n['uninstalled']))
+    def begin_uninstall_selected(self, targets):
+        worker = self.thread_uninstall_selected
+        worker.targets = targets
+        self._begin_action(self.i18n['batch.removing'], ACTION_UNINSTALL_SELECTED, worker=worker)
+        self.comp_manager.set_components_visible(False)
+        self._handle_console_option(True)
+        self._enable_cancel_action(worker)
+        worker.start()
 
-            if self._refresh_runtime_usage(src_pkg):
-                notify_tray()
-                return
-
-            if res['removed']:
-                screen_width = get_current_screen_geometry(self).width()
-                for list_idx, pkg_list in enumerate((self.pkgs_available, self.pkgs, self.pkgs_installed)):
-                    if pkg_list:
-                        removed_idxs = []
-                        for pkgv_idx, pkgv in enumerate(pkg_list):
-                            if len(removed_idxs) == len(res['removed']):
-                                break
-
-                            for model in res['removed']:
-                                if pkgv.model == model:
-                                    if list_idx == 0:  # updates the model
-                                        pkgv.update_model(model)
-
-                                    if not self.search_performed or list_idx == 2:  # always from the installed packages
-                                        removed_idxs.append(pkgv_idx)
-
-                                    if self.search_performed and list_idx == 1:  # only for displayed
-                                        self.table_apps.update_package(pkgv,
-                                                                       screen_width=screen_width,
-                                                                       change_update_col=True)
-
-                                    break  # as the model has been found, stops the loop
-
-                        if removed_idxs:
-                            # updating the list
-                            removed_idxs.sort()
-                            for decrement, pkg_idx in enumerate(removed_idxs):
-                                del pkg_list[pkg_idx - decrement]
-
-                            if list_idx == 1:  # updates the rows if the current list represents the displayed packages:
-                                for decrement, idx in enumerate(removed_idxs):
-                                    self.table_apps.removeRow(idx - decrement)
-
-                                self._update_table_indexes()
-
-                        self.update_bt_upgrade()
-
+    def _finish_uninstall_selected(self, result):
+        self._finish_action(ACTION_UNINSTALL_SELECTED, result=result)
+        if result['types']:
+            self._write_operation_logs('uninstall')
+            self._post_transaction_failed = not result['success']
+            self.begin_refresh_packages(pkg_types=result['types'], after_transaction=True)
             self.update_custom_actions()
-            self._show_console_checkbox_if_output()
-            self._update_installed_filter()
-            self._update_index()
-            self.begin_apply_filters(keep_page=True)
-            self.table_apps.change_headers_policy(policy=QHeaderView.Stretch, maximized=self._maximized)
-            self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
-            self._resize(accept_lower_width=True)
             notify_tray()
-        else:
-            self.update_custom_actions()
+        elif not result.get('cancelled'):
             self._show_console_errors()
-
-            if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
-                util.notify_user('{}: {}'.format(res['pkg'].model.name, self.i18n['notification.uninstall.failed']))
-
-    def _update_table_indexes(self):
-        if self.pkgs:
-            for new_idx, pkgv in enumerate(self.pkgs):  # updating the package indexes
-                pkgv.table_index = new_idx
-
-    def _update_index(self):
-        if self.pkgs_available:
-            idx = new_package_index()
-            for pkgv in self.pkgs_available:
-                add_to_index(pkgv, idx)
-            self.pkg_idx = idx
 
     def begin_launch_package(self, pkg: PackageView):
         self._begin_action(action_label=self.i18n['manage_window.status.running_app'].format(pkg.model.name),
-                           action_id=ACTION_LAUNCH)
+                           action_id=ACTION_LAUNCH, worker=self.thread_launch, package=pkg)
+        self._handle_console_option(True)
         self.comp_manager.disable_visible()
         self.thread_launch.pkg = pkg
         self.thread_launch.start()
 
     def _finish_launch_package(self, success: bool):
-        self._finish_action(action_id=ACTION_LAUNCH)
+        self._finish_action(action_id=ACTION_LAUNCH, result=dict(success=success))
+        if not success:
+            self._show_console_errors()
 
     def _can_notify_user(self):
         return bool(self.config['system']['notifications']) and (self.isHidden() or self.isMinimized())
@@ -886,176 +1256,209 @@ class ManageWindow(QWidget):
 
     def _change_label_substatus(self, substatus: str):
         self.label_substatus.setText('<p>{}</p>'.format(substatus))
-        if not substatus:
-            self.toolbar_substatus.hide()
-        elif not self.toolbar_substatus.isVisible() and self.operation_progress.isVisible():
-            self.toolbar_substatus.show()
+        self.label_substatus.setVisible(bool(substatus) and self.operation_progress.isVisible())
 
-    def _reorganize(self):
-        if not self._maximized:
-            self.table_apps.change_headers_policy(QHeaderView.Stretch)
-            self.table_apps.change_headers_policy()
-            self._resize(accept_lower_width=len(self.pkgs) > 0)
+    def _show_sort_indicator(self):
+        header = self.table_apps.horizontalHeader()
+        header.setSortIndicatorShown(self._sort is not None)
+        if self._sort is not None:
+            header.setSortIndicator(self._sort.column, Qt.DescendingOrder if self._sort.descending else Qt.AscendingOrder)
 
-    def _update_table(self, pkgs_info: dict, signal: bool = False):
-        self.matched_packages = pkgs_info["pkgs_displayed"]
+    def _sort_by_column(self, section):
+        if section not in FIELDS or not self.table_apps.isEnabled():
+            # QHeaderView moves its indicator even for non-sortable sections.
+            self._show_sort_indicator()
+            return
+        descending = self._sort is not None and self._sort.column == section and not self._sort.descending
+        self._sort = PackageSort(PackageColumn(section), descending)
+        if not any(self._queries):
+            self._normal_sort = self._sort
+            self._sort.save(qt_utils.window_settings())
+        self._show_sort_indicator()
+        self._reorder_matches()
 
-        if pkgs_info["not_installed"] == 0:
-            update_check = sum_updates_displayed(pkgs_info) > 0
-        else:
-            update_check = False
+    def _ordered(self, rows):
+        self._metadata_sort.stop()
+        self._order_dirty = False
+        catalogue, name = self._queries
+        return ordered_packages(rows, self._sort, name or catalogue)
 
-        self._page_update_check = update_check
+    def _resort_metadata(self):
+        if self.table_apps.isEnabled():
+            self._reorder_matches(only_if_changed=True)
+
+    def _reorder_matches(self, only_if_changed=False):
+        ordered = self._ordered(self.matched_packages)
+        if only_if_changed and all(a is b for a, b in zip(ordered, self.matched_packages)):
+            return
+        self.matched_packages = ordered
+        if not only_if_changed:
+            self.page_index = 0
+        self._follow_active_package()
         self._render_page()
-        if signal:
-            self.signal_table_update.emit()
 
-    def _change_page(self, step: int):
-        self.stop_notifying_package_states()
-        self.page_index += step
-        self._render_page()
-        self.thread_notify_pkgs_ready.pkgs = self.pkgs
-        self.thread_notify_pkgs_ready.work = True
-        self.thread_notify_pkgs_ready.start()
-
-    def _render_page(self):
-        total = len(self.matched_packages)
-        size = self.display_limit if self.display_limit > 0 else max(total, 1)
-        last_page = max(0, (total - 1) // size)
-        self.page_index = max(0, min(self.page_index, last_page))
-        start = self.page_index * size
-        self.pkgs = self.matched_packages[start:start + size]
-        self.table_apps.stop_file_downloader()
-        self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check)
-        self.pager.show()
-        self.previous_page.setVisible(last_page > 0)
-        self.next_page.setVisible(last_page > 0)
-        self.previous_page.setEnabled(self.page_index > 0)
-        self.next_page.setEnabled(self.page_index < last_page)
-        label = self.i18n['pagination.range'].format(start + 1, start + len(self.pkgs), total) if total else '0'
-        self.label_displayed.setText(label)
-        if not self._maximized:
-            self.table_apps.change_headers_policy(QHeaderView.Stretch)
-            self.table_apps.change_headers_policy()
-            self._resize(accept_lower_width=len(self.pkgs) > 0)
-
-    def update_bt_upgrade(self, pkgs_info: dict = None):
-        show_bt_upgrade = False
-
-        if not self.search_performed and (not pkgs_info or pkgs_info['not_installed'] == 0):
-            for pkg in (pkgs_info['pkgs_displayed'] if pkgs_info else self.matched_packages):
-                if not pkg.model.is_update_ignored() and pkg.update_checked:
-                    show_bt_upgrade = True
+    def _follow_active_package(self):
+        active = self.table_apps.active_package()
+        if active is not None and self.display_limit > 0:
+            for index, row in enumerate(self.matched_packages):
+                if row.key == active.key:
+                    self.page_index = index // self.display_limit
                     break
 
+    def _update_table(self, selection: PackageSelection, name: str, follow_active: bool):
+        queries = (self._catalogue_query if self.search_performed else '', name.strip())
+        if self._queries != queries:
+            if not any(self._queries):
+                save_table_state(qt_utils.window_settings(), self.table_apps)
+            self._queries = queries
+            self._sort = None if any(queries) else self._normal_sort
+            self._show_sort_indicator()
+        self.table_apps.retain_active_package(chain(self.pkgs_available, self.pkgs_installed))
+        self.matched_packages = self._ordered(selection.packages)
+        self._page_update_check = selection.show_update_checks
+        context = (queries[0], self._gen_filters()._replace(name=queries[1]))
+        table = self.table_apps
+        previous = table.scroll_anchor() if follow_active else None
+        table.prepare_columns(self.matched_packages, context, self.display_limit)
+        anchor = None
+        if self._saved_table and not any(queries) and self.matched_packages:
+            state, self._saved_table = self._saved_table, {}
+            table.restore_column_preferences(state.get('widths'))
+            active, anchor = restored_position(state, self.matched_packages)
+            if active is not None:
+                table.restore_active_package(self.matched_packages[active], state.get('column'))
+            index = active if active is not None else anchor
+            if index is not None and self.display_limit > 0:
+                self.page_index = index // self.display_limit
+        elif follow_active:
+            if previous is not None:
+                anchor = next((i for i, row in enumerate(self.matched_packages) if row.key == previous.key), None)
+                if anchor is not None and self.display_limit > 0:
+                    self.page_index = anchor // self.display_limit
+            self._follow_active_package()
+        top = self.matched_packages[anchor] if anchor is not None else None
+        self._render_page(top)
+
+        # Late metadata can move a result from another page into the current one.
+        self.stop_notifying_package_states()
+        if self.matched_packages:
+            self.thread_notify_pkgs_ready.pkgs = self.matched_packages
+            self.thread_notify_pkgs_ready.work = True
+            self.thread_notify_pkgs_ready.start()
+
+    def _change_page(self, step: int):
+        self.page_index += step
+        self._render_page()
+
+    def _render_page(self, top=None):
+        page = paginate_packages(self.matched_packages, self.page_index, self.display_limit)
+        self.page_index = page.index
+        self.pkgs = page.packages
+        self.table_apps.stop_file_downloader()
+        self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check, page=page.index, top=top)
+        self.inspector.render(force=True)
+        self.pager.show()
+        self.previous_page.setVisible(page.last_index > 0)
+        self.next_page.setVisible(page.last_index > 0)
+        self.previous_page.setEnabled(page.index > 0)
+        self.next_page.setEnabled(page.index < page.last_index)
+        label = self.i18n['pagination.range'].format(page.first_item, page.last_item, page.total) if page.total else '0'
+        self.label_displayed.setText(label)
+
+    def update_bt_upgrade(self, installed_only: bool = True):
+        show_bt_upgrade = not self.search_performed and installed_only and any(
+            not pkg.model.is_update_ignored() and pkg.update_checked for pkg in self.matched_packages)
         self.comp_manager.set_component_visible(BT_UPGRADE, show_bt_upgrade)
 
-        if show_bt_upgrade:
-            self._reorganize()
+    def _update_updates_filter(self, pkgs_info: dict, keep_selected: bool, ignore_updates: bool):
+        available = pkgs_info['updates'] > 0 and pkgs_info['not_installed'] == 0
+        self.comp_manager.set_component_visible(CHECK_UPDATES, available)
 
-    def change_update_state(self, pkgs_info: dict, trigger_filters: bool = True, keep_selected: bool = False):
-        self.update_bt_upgrade(pkgs_info)
+        if not available or ignore_updates:
+            self._set_filter_checkbox(self.check_updates, False, 'filter_updates')
+        elif not keep_selected:
+            self._set_filter_checkbox(self.check_updates, True, 'filter_updates')
 
-        if pkgs_info['updates'] > 0:
-            if pkgs_info['not_installed'] == 0:
-                if not self.comp_manager.is_visible(CHECK_UPDATES):
-                    self.comp_manager.set_component_visible(CHECK_UPDATES, True)
+        if pkgs_info['napp_updates'] > 0 and self.filter_only_apps and not keep_selected:
+            self._set_filter_checkbox(self.check_apps, False, 'filter_only_apps')
 
-                if not self.filter_updates and not keep_selected:
-                    self._change_checkbox(self.check_updates, True, 'filter_updates', trigger_filters)
-
-            if pkgs_info['napp_updates'] > 0 and self.filter_only_apps and not keep_selected:
-                self._change_checkbox(self.check_apps, False, 'filter_only_apps', trigger_filters)
-        else:
-            if not keep_selected:
-                self._change_checkbox(self.check_updates, False, 'filter_updates', trigger_filters)
-
-            self.comp_manager.set_component_visible(CHECK_UPDATES, False)
-
-    def _change_checkbox(self, checkbox: QCheckBox, checked: bool, attr: str = None, trigger: bool = True):
-        if not trigger:
-            checkbox.blockSignals(True)
-
+    def _set_filter_checkbox(self, checkbox: QCheckBox, checked: bool, attr: str):
+        was_blocked = checkbox.blockSignals(True)
         checkbox.setChecked(checked)
-
-        if not trigger:
-            setattr(self, attr, checked)
-            checkbox.blockSignals(False)
+        setattr(self, attr, checked)
+        checkbox.blockSignals(was_blocked)
 
     def _gen_filters(self, ignore_updates: bool = False) -> PackageFilters:
-        return PackageFilters(name=self.input_name.text().strip(),
+        return PackageFilters(name=self.input_name.text(),
                               only_apps=False if self.search_performed else self.filter_only_apps,
                               only_verified=self.filter_only_verified,
                               only_updates=False if ignore_updates else self.filter_updates,
                               only_installed=self.filter_installed,
-                              search=self.searched_term,
                               type=self.type_filter)
 
-    def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool, types: Optional[Set[type]] = None, ignore_updates: bool = False, keep_filters: bool = False):
-        self.input_name.set_text('')
-        pkgs_info = commons.new_pkgs_info()
-        pkg_idx = new_package_index()
-        filters = self._gen_filters(ignore_updates=ignore_updates)
+    def _open_inventory(self, backend: str, updates: bool):
+        if self._snapshot is not None or not self.inspector.isEnabled():
+            return
+        self.stop_notifying_package_states()
+        self.search_bar.clear()
+        self.search_performed = False
+        self.comp_manager.set_group_visible(GROUP_VIEW_INSTALLED, True)
+        self.update_pkgs(None, as_installed=True, shortcut=(backend, updates))
+        self._update_installed_button()
 
-        if new_pkgs is not None:
-            old_installed = None
-
+    def update_pkgs(self, new_pkgs: Optional[List[SoftwarePackage]], as_installed: bool,
+                    types: Optional[Set[type]] = None, ignore_updates: bool = False,
+                    keep_filters: bool = False, shortcut: Optional[Tuple[str, bool]] = None):
+        self._hide_snapshot()
+        if not self._settings_refresh:
+            self.input_name.set_text('')
+        if new_pkgs is None:
+            packages = self.pkgs_installed
+        else:
+            packages = [PackageView(pkg, self.i18n, self._excluded_updates) for pkg in new_pkgs]
             if as_installed:
-                old_installed = self.pkgs_installed
-                self.pkgs_installed = []
+                packages = merge_installed_packages(self.pkgs_installed, packages, types)
+                if self._excluded_updates:
+                    installed_keys = {pkg.key for pkg in packages if pkg.model.installed}
+                    missing_keys = self._excluded_updates - installed_keys
+                    self._excluded_updates.difference_update(key for key in missing_keys
+                                                             if not types or key.model_type in types)
 
-            for pkg in new_pkgs:
-                pkgv = PackageView(model=pkg, i18n=self.i18n)
-                commons.update_info(pkgv, pkgs_info)
-                add_to_index(pkgv, pkg_idx)
-                commons.apply_filters(pkgv, filters, pkgs_info)
-
-            if old_installed and types:
-                for pkgv in old_installed:
-                    if pkgv.model.__class__ not in types:
-                        commons.update_info(pkgv, pkgs_info)
-                        add_to_index(pkgv, pkg_idx)
-                        commons.apply_filters(pkgv, filters, pkgs_info)
-
-        else:  # use installed
-            for pkgv in self.pkgs_installed:
-                commons.update_info(pkgv, pkgs_info)
-                add_to_index(pkgv, pkg_idx)
-                commons.apply_filters(pkgv, filters, pkgs_info)
+        pkgs_info = summarize_packages(packages)
+        keep_selected = keep_filters and bool(select_packages(
+            packages, self._gen_filters(ignore_updates=ignore_updates)).packages)
 
         if not keep_filters:
             has_apps = pkgs_info['apps_count'] > 0
             self.check_apps.setCheckable(has_apps)
-            self._change_checkbox(self.check_apps, has_apps, 'filter_only_apps', trigger=False)
+            self._set_filter_checkbox(self.check_apps, has_apps, 'filter_only_apps')
 
         self._update_verified_filter(verified_available=pkgs_info['verified'] > 0, keep_state=keep_filters)
-        self.change_update_state(pkgs_info=pkgs_info, trigger_filters=False, keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
-        self._update_type_filters(pkgs_info['available_types'], keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
-        self._apply_filters(pkgs_info, ignore_updates=ignore_updates)
-        self.change_update_state(pkgs_info=pkgs_info, trigger_filters=False, keep_selected=keep_filters and bool(pkgs_info['pkgs_displayed']))
-
-        self.pkgs_available = pkgs_info['pkgs']
-        self.pkg_idx = pkg_idx
-
-        if as_installed:
-            self.pkgs_installed = pkgs_info['pkgs']
-
-        if not keep_filters:
-            self.page_index = 0
+        self._update_updates_filter(pkgs_info, keep_selected, ignore_updates)
+        if shortcut:
+            self.type_filter, updates = shortcut
+            self.check_apps.setCheckable(True)
+            self._set_filter_checkbox(self.check_apps, not updates, 'filter_only_apps')
+            self._set_filter_checkbox(self.check_updates, updates, 'filter_updates')
+            if updates:
+                self.comp_manager.set_component_visible(CHECK_UPDATES, True)
+        self._update_type_filters(keep_selected=keep_selected or bool(shortcut))
         self._update_installed_filter(installed_available=pkgs_info['installed'] > 0,
                                       keep_state=keep_filters,
                                       hide=as_installed)
-        self._update_table(pkgs_info=pkgs_info)
 
-        if new_pkgs:
-            self.stop_notifying_package_states()
-            self.thread_notify_pkgs_ready.work = True
-            self.thread_notify_pkgs_ready.pkgs = self.pkgs
-            self.thread_notify_pkgs_ready.start()
+        self.pkgs_available = list(packages)
+        if as_installed:
+            self.pkgs_installed = self.pkgs_available
+            self.inspector.summary.recount(self.pkgs_installed)
 
-        self._resize(accept_lower_width=bool(self.pkgs_installed))
+        if not keep_filters:
+            self.page_index = 0
+        selection = select_packages(packages, self._gen_filters())
+        self._update_table(selection, self.input_name.text(), follow_active=as_installed and new_pkgs is not None)
+        self.update_bt_upgrade(selection.installed_only)
 
-        if not self.installed_loaded and as_installed:
+        if not self.installed_loaded and as_installed and not shortcut:
             self.installed_loaded = True
 
     def _update_installed_filter(self, keep_state: bool = True, hide: bool = False, installed_available: Optional[bool] = None):
@@ -1072,7 +1475,7 @@ class ManageWindow(QWidget):
                         break
 
         if not keep_state or not has_installed:
-            self._change_checkbox(self.check_installed, False, 'filter_installed', trigger=False)
+            self._set_filter_checkbox(self.check_installed, False, 'filter_installed')
 
         if hide:
             self.comp_manager.set_component_visible(CHECK_INSTALLED, False)
@@ -1088,72 +1491,22 @@ class ManageWindow(QWidget):
                 has_verified = next((True for p in self.pkgs_available if p.model.is_trustable()), False)
 
         if not keep_state or not has_verified:
-            self._change_checkbox(self.check_verified, False, 'filter_only_verified', trigger=False)
+            self._set_filter_checkbox(self.check_verified, False, 'filter_only_verified')
 
         self.comp_manager.set_component_visible(CHECK_VERIFIED, has_verified)
 
-    def _apply_filters(self, pkgs_info: dict, ignore_updates: bool):
-        pkgs_info['pkgs_displayed'] = []
-        filters = self._gen_filters(ignore_updates=ignore_updates)
-        for pkgv in pkgs_info['pkgs']:
-            commons.apply_filters(pkgv, filters, pkgs_info)
-
-    def _clean_combo_types(self):
-        if self.combo_filter_type.count() > 1:
-            for _ in range(self.combo_filter_type.count() - 1):
-                self.combo_filter_type.removeItem(1)
-
-    def _update_type_filters(self, available_types: dict = None, keep_selected: bool = False):
-        if available_types is None:
-            self.comp_manager.set_component_visible(COMBO_TYPES, self.combo_filter_type.count() > 2)
+    def _update_type_filters(self, keep_selected: bool = False):
+        summary = self.inspector.summary
+        if self.search_performed and self._search_types is not None:
+            available = self._search_types.intersection(summary.enabled)
         else:
-            keeping_selected = keep_selected and available_types and self.type_filter in available_types
-
-            if not keeping_selected:
-                self.type_filter = self.any_type_filter
-                if not available_types:
-                    self._clean_combo_types()
-
-            if available_types:
-                self._clean_combo_types()
-
-                sel_type = -1
-                for idx, item in enumerate(available_types.items()):
-                    app_type, icon_path, label = item[0], item[1]['icon'], item[1]['label']
-
-                    icon = self.cache_type_filter_icons.get(app_type)
-
-                    if not icon:
-                        icon = QIcon(icon_path)
-                        self.cache_type_filter_icons[app_type] = icon
-
-                    self.combo_filter_type.addItem(icon, label, app_type)
-
-                    if keeping_selected and app_type == self.type_filter:
-                        sel_type = idx + 1
-
-                self.combo_filter_type.blockSignals(True)
-                self.combo_filter_type.setCurrentIndex(sel_type if sel_type > -1 else 0)
-                self.combo_filter_type.blockSignals(False)
-                self.comp_manager.set_component_visible(COMBO_TYPES, len(available_types) > 1)
-            else:
-                self.comp_manager.set_component_visible(COMBO_TYPES, False)
-
-    def _resize(self, accept_lower_width: bool = True):
-        table_width = self.table_apps.get_width()
-        toolbar_width = self.toolbar_filters.sizeHint().width()
-        topbar_width = self.toolbar_status.sizeHint().width()
-
-        new_width = max(table_width, toolbar_width, topbar_width)
-        new_width *= 1.05  # this extra size is not because of the toolbar button, but the table upgrade buttons
-        new_width = int(new_width)
-
-        if new_width >= self.maximumWidth():
-            new_width = self.maximumWidth()
-
-        if (self.pkgs and accept_lower_width) or new_width > self.width():
-            self.resize(new_width, self.height())
-            self.setMinimumWidth(new_width)
+            available = (name for name in summary.enabled if summary.states.get(name) != InventoryState.UNAVAILABLE)
+        available_types = {name: {'label': NAMES[name], 'icon': ''} for name in available}
+        if not keep_selected or self.type_filter not in available_types:
+            self.type_filter = ALL_PACKAGE_TYPES
+        self.type_navigator.set_types(available_types, self.type_filter)
+        self.type_navigator.setEnabled(True)
+        self.comp_manager.set_component_visible(TYPE_NAVIGATOR, True)
 
     def upgrade_selected(self):
         self._start_upgrade(self.matched_packages)
@@ -1162,36 +1515,32 @@ class ManageWindow(QWidget):
         self._start_upgrade([pkg], explicit_package=True)
 
     def _start_upgrade(self, packages, explicit_package=False):
+        self.thread_update.prepare_packages(packages, explicit_package)
         self._begin_action(action_label=self.i18n['manage_window.status.upgrading'],
                            action_id=ACTION_UPGRADE, worker=self.thread_update)
         self.comp_manager.set_components_visible(False)
         self._handle_console_option(True)
-        self.thread_update.pkgs = packages
-        self.thread_update.explicit_package = explicit_package
         self.thread_update.start()
         self._enable_cancel_action(self.thread_update)
 
     def _finish_upgrade_selected(self, res: dict):
-        self._finish_action()
+        self._finish_action(ACTION_UPGRADE, result=res)
 
-        self._append_queue_summary(res.get('queue'))
         if res.get('id'):
-            self._write_operation_logs('upgrade', custom_log_file=f"{UpgradeSelected.UPGRADE_LOGS_DIR}/{res['id']}.log")
-            sum_log_file = UpgradeSelected.SUMMARY_FILE.format(res['id'])
+            self._write_operation_logs('upgrade', custom_log_file=f"{self.thread_update.UPGRADE_LOGS_DIR}/{res['id']}.log")
+            sum_log_file = self.thread_update.SUMMARY_FILE.format(res['id'])
             summ_msg = '* ' + self.i18n['console.upgrade_summary'].format(path=f'"{sum_log_file}"')
             self.textarea_details.appendPlainText(summ_msg)
 
         if res['types']:
-            self.comp_manager.remove_saved_state(ACTION_UPGRADE)
-            self._post_upgrade_failed = not res['success']
+            self._post_transaction_failed = not res['success']
+            self.thread_refresh.upgraded = res.get('upgraded', {})
             self.begin_refresh_packages(pkg_types=res['types'], after_transaction=True)
             notify_tray()
-        else:
-            self.comp_manager.restore_state(ACTION_UPGRADE)
 
         if res['success']:
             if self._can_notify_user():
-                util.notify_user('{} {}'.format(res['updated'], self.i18n['notification.update_selected.success']))
+                util.notify_user(self.i18n['notification.update_selected.success'].format(count=res['updated']))
         else:
             if not res['types']:
                 self._show_console_errors()
@@ -1211,26 +1560,62 @@ class ManageWindow(QWidget):
     def _update_action_output(self, output: str):
         self.textarea_details.appendPlainText(output)
 
-    def _append_queue_summary(self, queue):
+    def _record_result(self, result):
+        queue = result.get('queue')
+        unknown = result.get('unknown') or result.get('error') == 'operation.outcome_unknown'
+        changed = result.get('installed') or result.get('removed')
+        if (queue and 0 < queue.succeeded < queue.total) or (changed and not result['success']):
+            outcome = 'partial'
+        elif self._stop_requested == 'operation.stop_observing' and result.get('cancelled'):
+            outcome = 'observation_stopped'
+        elif unknown or (queue and queue.unknown):
+            outcome = 'unknown'
+        elif queue and queue.failed:
+            outcome = 'failed'
+        elif result.get('cancelled') or (queue and queue.cancelled):
+            outcome = 'cancelled'
+        elif not result['success']:
+            outcome = 'failed'
+        elif queue and queue.skipped:
+            outcome = 'skipped'
+        else:
+            outcome = 'success'
+        text = self.i18n['operation.result.' + outcome]
+        if queue:
+            text += f' · {queue.succeeded}/{queue.total}'
+        elif self._action_label:
+            text += ' · ' + self._action_label
+        self._operation_result = text, outcome
+        self._update_action_output(text)
+        self.comp_manager.set_component_visible(CHECK_DETAILS, True)
         if queue is not None:
             self._update_action_output(self.operation_progress.queue_text(queue, final=True))
 
     def _begin_action(self, action_label: str, action_id: int = None, worker=None, package=None):
+        self._operation_notice = None
         self._action_label = action_label
         self._bulk_progress = False
         self._progress_run = object()
         self._progress_sequence = 0
         label = package.model.name if package else ''
         if worker is not None:
-            worker.prepare_progress(self._progress_run, label)
-        self.operation_progress.begin(label)
-
+            worker.prepare_progress(self._progress_run, label or action_label)
+            self._stop_requested = None
+            self._operation_result = None
+            self._set_stop_button(None)
+        self.operation_progress.begin(label or action_label)
 
         if action_id is not None:
             self.comp_manager.save_states(action_id, only_visible=True)
 
+        # Hiding the toolbars can temporarily enlarge the viewport and clamp
+        # the scrollbars, even when the table model stays untouched.
+        if action_id in (ACTION_UPGRADE, ACTION_CUSTOM_ACTION, ACTION_UNINSTALL_SELECTED):
+            self._action_scroll = [(bar, bar.value()) for bar in
+                                   (self.table_apps.verticalScrollBar(), self.table_apps.horizontalScrollBar())]
         self._set_table_enabled(False)
-        self.comp_manager.set_component_visible(SEARCH_BAR, False)
+        if action_id != ACTION_REFRESH:
+            self.comp_manager.set_component_visible(SEARCH_BAR, False)
         self._change_status(action_label)
 
     def _set_lower_buttons_visible(self, visible: bool):
@@ -1239,20 +1624,20 @@ class ManageWindow(QWidget):
         if visible:
             self.comp_manager.set_component_visible(BT_CUSTOM_ACTIONS, bool(self.custom_actions))
 
-    def _enable_cancel_action(self, action: AsyncAction, label_key='cancel'):
+    def _enable_cancel_action(self, action: AsyncAction, label_key='operation.cancel'):
         self._cancellable_action = action
         self._cancel_label_key = label_key
-        self.bt_cancel_action.setText(self.i18n[label_key].capitalize())
-        self.bt_cancel_action.setEnabled(True)
-        self.bt_cancel_action.show()
+        self._set_stop_button(label_key)
 
     def _cancel_package_action(self):
         if self._cancellable_action and self.bt_cancel_action.isEnabled():
+            self._stop_requested = self._stop_key
             self._cancellable_action.requestInterruption()
             self.bt_cancel_action.setText(self.i18n['operation.stop_requested'])
             self.bt_cancel_action.setEnabled(False)
 
-    def _finish_action(self, action_id: int = None):
+    def _finish_action(self, action_id: int = None, result=None):
+        self._operation_notice = None
         self._progress_run = None
         self._bulk_progress = False
         self.operation_progress.hide()
@@ -1263,9 +1648,17 @@ class ManageWindow(QWidget):
             self.comp_manager.restore_state(action_id)
 
         self.comp_manager.set_component_visible(SEARCH_BAR, True)
+        if result is not None:
+            self._record_result(result)
         self._change_status()
         self._change_label_substatus('')
         self._set_table_enabled(True)
+        if self._plan_scroll:
+            self.table_container.parentWidget().layout().activate()
+            self.table_apps.updateGeometries()
+            for bar, value in self._plan_scroll:
+                bar.setValue(value)
+        self._action_scroll = self._plan_scroll = None
 
     def begin_downgrade(self, pkg: PackageView):
         pwd, proceed = self._ask_root_password(SoftwareAction.DOWNGRADE, pkg)
@@ -1281,27 +1674,25 @@ class ManageWindow(QWidget):
 
         self.thread_downgrade.pkg = pkg
         self.thread_downgrade.root_pwd = pwd
-        if pkg.model.gem_name in ('snap', 'appimage', 'flatpak'):
-            label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
+        if label_key := package_cancel_label(pkg.model):
             self._enable_cancel_action(self.thread_downgrade, label_key)
         self.thread_downgrade.start()
 
     def _finish_downgrade(self, res: dict):
-        self._finish_action()
+        self._finish_action(ACTION_DOWNGRADE, result=res)
         self._write_operation_logs('downgrade', res['app'])
 
         if res['success']:
-            self.comp_manager.remove_saved_state(ACTION_DOWNGRADE)
 
             if self._can_notify_user():
                 util.notify_user('{} {}'.format(res['app'], self.i18n['downgraded']))
 
+            self._post_transaction_failed = False
             self.begin_refresh_packages(pkg_types={res['app'].model.__class__} if len(self.pkgs) > 1 else None)
             self._show_console_checkbox_if_output()
             self.update_custom_actions()
             notify_tray()
         else:
-            self.comp_manager.restore_state(ACTION_DOWNGRADE)
             self._show_console_errors()
             if not res.get('cancelled') and not res.get('unknown'):
 
@@ -1375,33 +1766,43 @@ class ManageWindow(QWidget):
             dialog_history.exec_()
 
     def search(self):
-        word = self.search_bar.text().strip()
-        if word:
+        word = self._catalogue_query if self._settings_refresh else self.search_bar.text().strip()
+        if not word and self.search_performed:
+            self._begin_loading_installed()
+        elif word:
             self.table_apps.stop_file_downloader()
-            self._handle_console(False)
+            self._handle_console_option(False)
+            self._operation_result = None
             self.filter_updates = False
-            self.filter_installed = False
+            if not self._settings_refresh:
+                self.filter_installed = False
             label = f"{self.i18n['manage_window.status.searching']} {word if word else ''}"
             self._begin_action(action_label=label, action_id=ACTION_SEARCH)
             self.comp_manager.set_components_visible(False)
-            self.searched_term = word
             self.thread_search.word = word
             self.thread_search.start()
 
     def _finish_search(self, res: dict):
         self._finish_action()
-        self.search_performed = True
-
         if not res['error']:
+            self.search_performed = True
+            self._catalogue_query = res['query']
+            self._search_types = {BACKENDS[cls] for cls in self.manager.get_managed_types() if cls in BACKENDS}
             self.comp_manager.set_group_visible(GROUP_VIEW_SEARCH, True)
-            self.update_pkgs(res['pkgs_found'], as_installed=False, ignore_updates=True)
+            self.update_pkgs(res['pkgs_found'], as_installed=False, ignore_updates=True,
+                             keep_filters=self._settings_refresh)
             self._set_lower_buttons_visible(True)
             self._update_installed_button()
             self._hide_filters_no_packages()
-            self._reorganize()
         else:
             self.comp_manager.restore_state(ACTION_SEARCH)
+            if self._settings_refresh:
+                self.update_pkgs([row.model for row in self.pkgs_available], as_installed=False,
+                                 keep_filters=True, ignore_updates=True)
             dialog.show_message(title=self.i18n['warning'].capitalize(), body=self.i18n[res['error']], type_=MessageType.WARNING)
+
+        self._settings_refresh = False
+        self._resume_navigation()
 
     def _ask_root_password(self, action: SoftwareAction, pkg: PackageView) -> Tuple[Optional[str], bool]:
         pwd = None
@@ -1427,8 +1828,7 @@ class ManageWindow(QWidget):
 
         self.thread_install.pkg = pkg
         self.thread_install.root_pwd = pwd
-        if pkg.model.gem_name in ('snap', 'appimage', 'flatpak'):
-            label_key = 'operation.stop_observing' if pkg.model.gem_name == 'snap' else 'cancel'
+        if label_key := package_cancel_label(pkg.model):
             self._enable_cancel_action(self.thread_install, label_key)
         self.thread_install.start()
 
@@ -1442,7 +1842,7 @@ class ManageWindow(QWidget):
                 log_dir = os.path.dirname(custom_log_file)
                 log_file = custom_log_file
             else:
-                log_dir = f"{LOGS_DIR}/{type_}"
+                log_dir = f"{get_profile().logs_dir}/{type_}"
                 if pkg:
                     log_dir = f"{log_dir}/{pkg.model.get_type()}/{pkg.model.name}"
 
@@ -1464,97 +1864,65 @@ class ManageWindow(QWidget):
             log_msg = '\n* ' + self.i18n['console.operation_log'].format(path=f'"{log_file}"')
             self.textarea_details.appendPlainText(log_msg)
 
-    def _refresh_runtime_usage(self, pkg):
+    def _finish_installation_change(self, pkg: PackageView, res: dict, *, installing: bool):
+        installed, removed = res.get('installed') or [], res.get('removed') or []
+        success = res['success']
+        self.update_custom_actions()
+
+        if not success:
+            self._show_console_errors()
+            if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
+                action = 'install' if installing else 'uninstall'
+                util.notify_user('{}: {}'.format(pkg.model.name, self.i18n[f'notification.{action}.failed']))
+
+        if not (success or installed or removed):
+            return
+
+        self.stop_notifying_package_states()
+        for model in chain(installed, removed):
+            self.inspector.summary.states[model.get_type()] = InventoryState.UNCHECKED
+        self.pkgs_installed = apply_installed_changes(self.pkgs_installed, installed, removed, self.i18n,
+                                                      self._excluded_updates)
+        if self.search_performed:
+            old_key = pkg.key
+            self.pkgs_available = apply_search_changes(self.pkgs_available, pkg if success else None,
+                                                       installed, removed)
+            self.table_apps.replace_active_package_key(old_key, pkg.key)
+        else:
+            self.pkgs_available = self.pkgs_installed
+
+        self.inspector.summary.recount(self.pkgs_installed)
+        if not installing or not success:
+            notify_tray()
+
         if pkg.model.get_type() == 'flatpak':
             if self.search_performed:
                 self.installed_loaded = False
             else:
-                self.update_custom_actions()
+                self._post_transaction_failed = not success
                 self.begin_refresh_packages(pkg_types={type(pkg.model)})
-                return True
-        return False
-
-    def _finish_install(self, res: dict):
-        self._finish_action(action_id=ACTION_INSTALL)
-        self._write_operation_logs('install', res['pkg'])
-
-        if res['success']:
-            if res['installed']:
-                res['pkg'].update_model(res['installed'][0])
-            if self._can_notify_user():
-                util.notify_user(msg='{} ({}) {}'.format(res['pkg'].model.name, res['pkg'].model.get_type(), self.i18n['installed']))
-
-            if self._refresh_runtime_usage(res['pkg']):
                 return
 
-            models_updated = []
+        if not installing and success:
+            self._show_console_checkbox_if_output()
+        self._update_installed_filter(installed_available=any(row.model.installed for row in self.pkgs_available),
+                                      hide=not self.search_performed)
+        self.begin_apply_filters(keep_page=True)
 
-            for key in ('installed', 'removed'):
-                if res.get(key):
-                    models_updated.extend(res[key])
+    def _finish_install(self, res: dict):
+        self._finish_action(action_id=ACTION_INSTALL, result=res)
+        pkg = res['pkg']
+        self._write_operation_logs('install', pkg)
+        if res['success'] and self._can_notify_user():
+            model = res['installed'][0] if res['installed'] else pkg.model
+            util.notify_user('{} ({}) {}'.format(model.name, model.get_type(), self.i18n['installed']))
 
-            if models_updated:
-                installed_available_idxs = []
-                for idx, available in enumerate(self.pkgs_available):
-                    for pidx, model in enumerate(models_updated):
-                        if available.model == model:
-                            available.update_model(model)
-                            if model.installed:
-                                installed_available_idxs.append((idx, pidx, available))
-
-                # re-indexing all installed so they always will be be displayed when no filters are applied
-                if installed_available_idxs:
-                    # removing from available
-                    installed_available_idxs.sort(key=operator.itemgetter(0))
-                    for decrement, data in enumerate(installed_available_idxs):
-                        del self.pkgs_available[data[0] - decrement]
-
-                    # re-inserting into the available
-                    installed_available_idxs.sort(key=operator.itemgetter(1))
-                    for new_idx, data in enumerate(installed_available_idxs):
-                        self.pkgs_available.insert(new_idx, data[2])
-
-                # updating the respective table rows:
-                screen_width = get_current_screen_geometry(self).width()
-                for displayed in self.pkgs:
-                    for model in models_updated:
-                        if displayed.model == model:
-                            self.table_apps.update_package(displayed, screen_width=screen_width, change_update_col=True)
-
-                self.update_bt_upgrade()
-
-            # updating installed packages
-            if res['removed'] and self.pkgs_installed:
-                to_remove = []
-                for idx, installed in enumerate(self.pkgs_installed):
-                    for removed in res['removed']:
-                        if installed.model == removed:
-                            to_remove.append(idx)
-
-                if to_remove:
-                    to_remove.sort()
-
-                    for decrement, idx in enumerate(to_remove):
-                        del self.pkgs_installed[idx - decrement]
-
-            if res['installed']:
-                for idx, model in enumerate(res['installed']):
-                    self.pkgs_installed.insert(idx, PackageView(model, self.i18n))
-
-            self.update_custom_actions()
-            self._update_installed_filter(installed_available=True, keep_state=True)
-            self._update_index()
-            self.begin_apply_filters(keep_page=True)
-            self.table_apps.change_headers_policy(policy=QHeaderView.Stretch, maximized=self._maximized)
-            self.table_apps.change_headers_policy(policy=QHeaderView.ResizeToContents, maximized=self._maximized)
-            self._resize(accept_lower_width=False)
-        else:
-            self.update_custom_actions()
-            self._show_console_errors()
-            if not res.get('cancelled') and not res.get('unknown') and self._can_notify_user():
-                util.notify_user('{}: {}'.format(res['pkg'].model.name, self.i18n['notification.install.failed']))
+        self._finish_installation_change(pkg, res, installing=True)
 
     def begin_execute_custom_action(self, pkg: Optional[PackageView], action: CustomSoftwareAction):
+        if isinstance(self.current_page, SettingsPage) and not self.leave_page(
+                lambda: self.begin_execute_custom_action(pkg, action)):
+            return False
         if pkg is None and action.requires_confirmation and \
                 not ConfirmationDialog(title=self.i18n['confirmation'].capitalize(),
                                        body='<p>{}</p>'.format(self.i18n['custom_action.proceed_with'].capitalize().format(bold(self.i18n[action.i18n_label_key]))),
@@ -1570,6 +1938,8 @@ class ManageWindow(QWidget):
             if not valid:
                 return
 
+        if not self.leave_page():
+            return False
         action_label = self.i18n[action.i18n_status_key]
 
         if pkg:
@@ -1591,32 +1961,31 @@ class ManageWindow(QWidget):
         self.thread_custom_action.custom_action = action
         self.thread_custom_action.start()
         if action.cancellable:
-            self._enable_cancel_action(self.thread_custom_action)
+            label = 'operation.stop_observing' if action.manager_method == 'observe_refreshes' else 'operation.cancel'
+            self._enable_cancel_action(self.thread_custom_action, label)
 
     def _finish_execute_custom_action(self, res: dict):
-        self._finish_action()
-        self._append_queue_summary(res.get('queue'))
+        if not res['success'] and res.get('error'):
+            self._log_diagnostic(self.i18n[res['error']])
+        self._finish_action(ACTION_CUSTOM_ACTION, result=res)
 
-        if res['success']:
-            if res['action'].refresh:
-                self.comp_manager.remove_saved_state(ACTION_CUSTOM_ACTION)
-                self.update_custom_actions()
-                self.begin_refresh_packages(pkg_types={res['pkg'].model.__class__} if res['pkg'] else None,
-                                            after_transaction=True)
-                if res['pkg']:
-                    notify_tray()
-            else:
-                self.comp_manager.restore_state(ACTION_CUSTOM_ACTION)
-
-            self._show_console_checkbox_if_output()
+        queue = res.get('queue')
+        attempted = (res.get('removed') or res.get('installed')
+                     or queue and (queue.succeeded or queue.failed or queue.cancelled or queue.unknown))
+        refreshing = res['action'].refresh and (res['success'] or attempted)
+        if refreshing:
+            self._post_transaction_failed = not res['success']
+            self.update_custom_actions()
+            self.thread_refresh.upgraded = res.get('upgraded', {})
+            self.begin_refresh_packages(pkg_types={type(res['pkg'].model)} if res['pkg'] else None,
+                                        after_transaction=True)
+            if res['pkg'] or attempted:
+                notify_tray()
         else:
-            self.comp_manager.restore_state(ACTION_CUSTOM_ACTION)
-            self._show_console_errors()
-
-            if res['error']:
-                dialog.show_message(title=self.i18n['warning' if res['error_type'] == MessageType.WARNING else 'error'].capitalize(),
-                                    body=self.i18n[res['error']],
-                                    type_=res['error_type'])
+            if res['success']:
+                self._show_console_checkbox_if_output()
+            else:
+                self._show_console_errors()
 
     def _show_console_checkbox_if_output(self):
         if self.textarea_details.toPlainText():
@@ -1624,138 +1993,125 @@ class ManageWindow(QWidget):
         else:
             self.comp_manager.set_component_visible(CHECK_DETAILS, False)
 
+    def _open_applications(self):
+        if self.current_page is None:
+            self._begin_loading_installed()
+        elif not self.leave_page():
+            self.installed_button.setChecked(False)
+
+    def open_page(self, page_type):
+        if self._progress_run is not None or self._upgrade_confirmation is not None:
+            return
+        if isinstance(self.current_page, page_type) or not self.leave_page(lambda: self.open_page(page_type)):
+            return
+        page = page_type(self)
+        table = self.table_apps
+        self._page_scroll = [(bar, bar.value()) for bar in
+                             (table.verticalScrollBar(), table.horizontalScrollBar())]
+        self._page_controls = [(control, control.isEnabled()) for control in
+                               (self.type_navigator, self.operation_area, self.installed_button)]
+        self.current_page = page
+        for control, _ in self._page_controls:
+            control.setEnabled(control is self.installed_button)
+        self.installed_button.setChecked(False)
+        self.workspace.hide()
+        self.layout().addWidget(page, 0, 1)
+        page.show()
+        page.setFocus()
+
+    def leave_page(self, after_save=None):
+        page = self.current_page
+        if page is None:
+            return True
+        if not page.can_leave(after_save):
+            return False
+        self.current_page = None
+        self.layout().removeWidget(page)
+        page.hide()
+        page.deleteLater()
+        for control, enabled in self._page_controls:
+            control.setEnabled(enabled)
+        self.installed_button.setChecked(not self.search_performed)
+        self.workspace.show()
+        self.layout().activate()
+        self.table_apps.setFocus()
+        for bar, value in self._page_scroll:
+            bar.setValue(value)
+        return True
+
     def show_settings(self):
-        if self.settings_window:
-            self.settings_window.handle_display()
-        else:
-            self.settings_window = SettingsWindow(manager=self.manager, i18n=self.i18n, window=self)
-            screen_width = get_current_screen_geometry(self).width()
-            self.settings_window.setMinimumWidth(int(screen_width / 4))
-            self.settings_window.resize(self.size())
-            self.settings_window.adjustSize()
-            self.settings_window.show()
+        self.open_page(SettingsPage)
 
-    def _map_custom_action(self, action: CustomSoftwareAction, parent: QWidget) -> QCustomMenuAction:
-
-        if action.icon_path:
-            try:
-                if action.icon_path.startswith('/'):
-                    icon = QIcon(action.icon_path)
-                else:
-                    icon = QIcon.fromTheme(action.icon_path)
-            except Exception:
-                icon = None
-        else:
-            icon = None
-
-        tip = self.i18n[action.i18n_description_key] if action.i18n_description_key else None
-        return QCustomMenuAction(parent=parent,
-                                 label=self.i18n[action.i18n_label_key],
-                                 action=lambda: self.begin_execute_custom_action(None, action),
-                                 tooltip=tip,
-                                 icon=icon)
-
-    def show_custom_actions(self):
-        if self.custom_actions:
-            menu_row = QMenu()
-            menu_row.setCursor(QCursor(Qt.PointingHandCursor))
-            actions = [self._map_custom_action(a, menu_row) for a in self.custom_actions]
-            menu_row.addActions(actions)
-            menu_row.adjustSize()
-            menu_row.popup(QCursor.pos())
-            menu_row.exec_()
+    def show_backend_actions(self):
+        if self._progress_run is None and not isinstance(self.current_page, BackendActionsPage):
+            self.update_custom_actions()
+            self.open_page(BackendActionsPage)
 
     def begin_ignore_updates(self, pkg: PackageView):
         status_key = 'ignore_updates' if not pkg.model.is_update_ignored() else 'ignore_updates_reverse'
         self._begin_action(action_label=self.i18n['manage_window.status.{}'.format(status_key)].format(pkg.model.name),
-                           action_id=ACTION_IGNORE_UPDATES)
+                           action_id=ACTION_IGNORE_UPDATES, worker=self.thread_ignore_updates, package=pkg)
+        self._handle_console_option(True)
         self.comp_manager.disable_visible()
         self.thread_ignore_updates.pkg = pkg
         self.thread_ignore_updates.start()
 
     def finish_ignore_updates(self, res: dict):
-        self._finish_action(action_id=ACTION_IGNORE_UPDATES)
+        outcome = 'success' if res['success'] else 'fail'
+        message = self.i18n[f"action.{res['action']}.{outcome}"].format(res['pkg'].model.name)
+        self._update_action_output(message)
+        self._finish_action(action_id=ACTION_IGNORE_UPDATES, result=res)
 
         if res['success']:
-            for pkg_list in (self.pkgs_available, self.pkgs_installed):
-                if pkg_list:
-                    for pkg in pkg_list:
-                        if pkg == res['pkg']:
-                            pkg.update_model(res['pkg'].model)
-                            break
+            source = res['pkg']
+            for row in chain(self.pkgs_available, self.pkgs_installed):
+                if row.key == source.key:
+                    row.update_model(source.model)
 
-            self._update_index()
-
-            dialog.show_message(title=self.i18n['success'].capitalize(),
-                                body=self.i18n['action.{}.success'.format(res['action'])].format(bold(res['pkg'].model.name)),
-                                type_=MessageType.INFO)
+            self.inspector.summary.recount(self.pkgs_installed)
             self.begin_apply_filters(keep_page=True)
             notify_tray()
         else:
-            dialog.show_message(title=self.i18n['fail'].capitalize(),
-                                body=self.i18n['action.{}.fail'.format(res['action'])].format(bold(res['pkg'].model.name)),
-                                type_=MessageType.ERROR)
+            self._show_console_errors()
 
-    def _map_theme_action(self, theme: ThemeMetadata, menu: QMenu) -> QCustomMenuAction:
-        def _change_theme():
-            set_theme(theme_key=theme.key, app=QApplication.instance(), logger=self.context.logger)
-            self.thread_save_theme.theme_key = theme.key
-            self.thread_save_theme.start()
+    def _resume_navigation(self):
+        callback, self._after_refresh = self._after_refresh, None
+        if callback:
+            callback()
 
-        return QCustomMenuAction(label=theme.get_i18n_name(self.i18n),
-                                 action=_change_theme,
-                                 parent=menu,
-                                 tooltip=theme.get_i18n_description(self.i18n))
-
-    def show_themes(self):
-        menu_row = QMenu()
-        menu_row.setCursor(QCursor(Qt.PointingHandCursor))
-        menu_row.addActions(self._map_theme_actions(menu_row))
-        menu_row.adjustSize()
-        menu_row.popup(QCursor.pos())
-        menu_row.exec_()
-
-    def _map_theme_actions(self, menu: QMenu) -> List[QCustomMenuAction]:
-        core_config = CoreConfigManager().get_config()
-
-        current_theme_key, current_action = core_config['ui']['theme'], None
-
-        actions = []
-
-        for t in read_all_themes_metadata():
-            if not t.abstract:
-                action = self._map_theme_action(t, menu)
-
-                if current_action is None and current_theme_key is not None and current_theme_key == t.key:
-                    action.button.setProperty('current', 'true')
-                    current_action = action
-                else:
-                    actions.append(action)
-
-        if not current_action:
-            invalid_action = QCustomMenuAction(label=self.i18n['manage_window.bt_themes.option.invalid'], parent=menu)
-            invalid_action.button.setProperty('current', 'true')
-            current_action = invalid_action
-
-        actions.sort(key=lambda a: a.get_label())
-        actions.insert(0, current_action)
-        return actions
-
-    def reload(self):
-        self.thread_reload.start()
-
-    def _reload(self):
+    def reload(self, after_refresh=None):
+        self._after_refresh = after_refresh
         self.update_custom_actions()
         self.verify_warnings()
-        self.begin_refresh_packages()
+        # A partial refresh retains failed inventories. Never retain rows of disabled managers.
+        self.inspector.summary.configure(self.manager)
+        available = self.manager.get_managed_types()
+        self.pkgs_installed = [row for row in self.pkgs_installed if type(row.model) in available]
+        self._settings_refresh = True
+        if self.search_performed and available:
+            self.pkgs_available = [row for row in self.pkgs_available if type(row.model) in available]
+            self.installed_loaded = False
+            self.search()
+        else:
+            self.begin_refresh_packages()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if not self.leave_page(self.close):
+            event.ignore()
+            return
+        if self._upgrade_confirmation is not None:
+            self._upgrade_confirmation.answered.emit(False)
+            event.ignore()
+            return
         if self._cancellable_action:
             self._cancel_package_action()
             event.ignore()
             return
         # needs to be stopped to avoid a Qt exception/crash
         self.table_apps.stop_file_downloader(wait=True)
+        if not any(self._queries):
+            save_table_state(qt_utils.window_settings(), self.table_apps)
+        qt_utils.save_window_geometry(self)
 
     @property
     def can_open_urls(self) -> bool:

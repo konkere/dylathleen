@@ -47,6 +47,7 @@ class SnapLaunchTest(TestCase):
     def inventory(self, name, snap_id, *commands):
         self.client.list_all_snaps.return_value = [{'id': snap_id, 'name': name, 'version': '1', 'type': 'app'}]
         self.client.list_only_apps.return_value = [dict(command, snap=name) for command in commands]
+        self.client.list_commands.return_value = self.client.list_only_apps.return_value
         pkg, = self.manager.read_installed(None).installed
         return pkg
 
@@ -84,6 +85,17 @@ class SnapLaunchTest(TestCase):
         self.assertEqual(reloaded.launch_state.command.argv, (self.snap, 'run', 'sample.term', '--message', 'two words'))
         removed = self.inventory('sample', 'snap-id', gui, service)
         self.assertEqual(removed.launch_state.reason, 'launch.command_unavailable')
+
+    def test_command_removed_before_launch_does_not_run_another_target(self):
+        pkg = self.inventory('sample', 'snap-id', {'name': 'gui', 'desktop-file': self.desktop('sample.gui', False)})
+        self.assertTrue(pkg.can_be_run())
+        self.client.list_commands.return_value = [{'snap': 'sample', 'name': 'other'}]
+        with patch.object(self.manager.launcher, 'launch') as launch:
+            with self.assertRaisesRegex(RuntimeError, 'unavailable'):
+                self.manager.launch(pkg)
+            launch.assert_not_called()
+        self.client.list_commands.assert_called_once_with('sample')
+        self.client.session.close.assert_called_once()
 
     @patch('dylathleen.commons.app_launch.terminal_command', return_value=('/usr/bin/xterm', '-e'))
     def test_desktop_variants_and_missing_mode_are_distinct_from_services(self, terminal):

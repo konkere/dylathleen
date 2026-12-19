@@ -91,7 +91,7 @@ def machine():
             'ubuntu' if 'ubuntu' in release.get('ID_LIKE', '').split() else 'debian')
 
 
-def read_catalogue(root=ROOT):
+def read_catalogue(root=ROOT, *, read_errors=None):
     summary = 'APT-style package management for DEBs from third-party repositories or direct downloads.'
     result = {'deb-get': [Recipe('deb-get', '00-builtin',
                                 'PRETTY_NAME=deb-get\nWEBSITE=https://github.com/wimpysworld/deb-get\n'
@@ -113,7 +113,11 @@ def read_catalogue(root=ROOT):
                 continue
             try:
                 source = recipe_text(directory / name)
+            except FileNotFoundError:
+                continue
             except (DebGetError, OSError, UnicodeError):
+                if read_errors is not None:
+                    read_errors.add(name)
                 continue
             result.setdefault(name, []).append(Recipe(name, repo, source, fields(source), raw.startswith('#')))
 
@@ -128,6 +132,8 @@ def read_catalogue(root=ROOT):
         try:
             lines = recipe_text(manifest).splitlines()[1:]
         except (DebGetError, OSError, UnicodeError):
+            if read_errors is not None:
+                read_errors.add('*')
             continue
         read_repo(manifest.stem, lines)
     if len(result['deb-get']) > 1:

@@ -4,25 +4,27 @@ import shlex
 import subprocess
 import traceback
 from datetime import datetime
+from html import escape
 from operator import attrgetter
 from pathlib import Path
 from typing import List, Set, Type, Tuple, Optional, Generator, Dict
 
 from dylathleen.api import user
-from dylathleen.api.abstract.controller import SearchResult, SoftwareManager, ApplicationContext, UpgradeRequirements, \
+from dylathleen.api.abstract.controller import InventoryState, SearchResult, SoftwareManager, ApplicationContext, UpgradeRequirements, \
     UpgradeRequirement, TransactionResult, SoftwareAction, SettingsView, SettingsController
 from dylathleen.api.abstract.disk import DiskCacheLoader
 from dylathleen.api.abstract.handler import ProcessWatcher, TaskManager
 from dylathleen.api.abstract.model import PackageHistory, PackageUpdate, SoftwarePackage, \
     PackageStatus, CustomSoftwareAction
-from dylathleen.api.abstract.view import MessageType, FormComponent, SingleSelectComponent, InputOption, SelectViewType, \
-    PanelComponent, ViewComponentAlignment
+from dylathleen.api.abstract.view import MessageType, FileChooserComponent, FormComponent, SingleSelectComponent, \
+    InputOption, SelectViewType, PanelComponent, ViewComponentAlignment
 from dylathleen.api.progress import Outcome, Phase, Progress
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.commons.html import strip_html, bold
 from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.commons.system import ProcessHandler
+from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.flatpak import flatpak, transaction, CONFIG_FILE, UPDATES_IGNORED_FILE, FLATPAK_CONFIG_DIR, \
     EXPORTS_PATH, \
     get_icon_path, VERSION_1_5, VERSION_1_12
@@ -121,7 +123,8 @@ class FlatpakManager(SoftwareManager, SettingsController):
         models = []
         loaders = []
         ignored = self._read_ignored_updates()
-        for row in deployments(internet_available):
+        rows, complete, checked = deployments(internet_available, with_status=True)
+        for row in rows:
             model, loader = self._map_to_model(row, True, disk_loader, internet_available)
             model.updates_ignored = model.get_update_ignore_key() in ignored
             models.append(model)
@@ -129,7 +132,12 @@ class FlatpakManager(SoftwareManager, SettingsController):
                 loaders.append(loader)
         for loader in loaders:
             loader.join()
-        return SearchResult(models, None, len(models))
+        state = InventoryState.UNCHECKED
+        if not complete:
+            state = InventoryState.INCOMPLETE
+        elif internet_available and checked:
+            state = InventoryState.CHECKED
+        return SearchResult(models, None, len(models), inventory_state=state)
 
     def downgrade(self, pkg: FlatpakApplication, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         if not self._make_exports_dir(watcher):
@@ -197,7 +205,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
             success = self._upgrade_outcomes(installation, packages, updated, watcher) and success
         return success
 
-    def _upgrade_outcomes(self, scope, packages, success, watcher):
+    def _upgrade_outcomes(self, scope, packages, success, watcher, *, global_update=False):
         try:
             actual = {(row['ref'], row['origin']): row['commit'] for row in inventory(scope, False)}
         except (OSError, subprocess.SubprocessError):
@@ -208,7 +216,14 @@ class FlatpakManager(SoftwareManager, SettingsController):
             current = actual.get((pkg.ref, pkg.origin))
             target = getattr(pkg, 'target_commit', None)
             installed = getattr(pkg, 'commit', None)
+            # libflatpak queues full IDs, whereas flatpak list reports only the first 12 characters.
+            if current and len(current) == 12 and installed and len(installed) == 64:
+                full = flatpak.get_commit(pkg.ref, scope)
+                current = full if full and full.startswith(current) else None
             if current and current != installed and (current == target or success):
+                if global_update:
+                    # Only the temporary global queue owns this model. Record the observed deployment.
+                    pkg.commit = current
                 outcome = Outcome.SUCCESS
             elif current and current == installed and success:
                 outcome = Outcome.SKIPPED
@@ -335,7 +350,8 @@ class FlatpakManager(SoftwareManager, SettingsController):
             user_level = watcher.request_confirmation(title=self.i18n['flatpak.install.install_level.title'],
                                                       body=self.i18n['flatpak.install.install_level.body'].format(bold(pkg.name)),
                                                       confirmation_label=self.i18n['no'].capitalize(),
-                                                      deny_label=self.i18n['yes'].capitalize())
+                                                      deny_label=self.i18n['yes'].capitalize(),
+                                                      reverse_button_order=True)
             installation = 'user' if user_level else 'system'
 
         remotes = flatpak.list_remotes()
@@ -425,12 +441,14 @@ class FlatpakManager(SoftwareManager, SettingsController):
         return action == SoftwareAction.DOWNGRADE and pkg.installation == 'system'
 
     def prepare(self, task_manager: TaskManager, root_password: Optional[str], internet_available: bool):
-        CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
-                         task_icon_path=get_icon_path(), logger=self.logger).start()
+        if self.context.initialize_backend_config:
+            CreateConfigFile(taskman=task_manager, configman=self.configman, i18n=self.i18n,
+                             task_icon_path=get_icon_path(), logger=self.logger).start()
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         updates = []
-        installed = self.read_installed(None, internet_available=internet_available, wait_async_data=True).installed
+        result = self.read_installed(None, internet_available=internet_available, wait_async_data=True)
+        installed = self._checked_packages(result)
 
         if installed:
             for p in installed:
@@ -449,7 +467,13 @@ class FlatpakManager(SoftwareManager, SettingsController):
         return True
 
     def launch(self, pkg: FlatpakApplication):
-        flatpak.run(pkg)
+        ref = pkg.ref or '/'.join(filter(None, (pkg.id, pkg.arch, pkg.branch)))
+        try:
+            started = flatpak.run(pkg)
+        except TimeoutError:
+            raise RuntimeError(self.i18n['flatpak.launch.unconfirmed'].format(ref, pkg.installation)) from None
+        if not started:
+            raise RuntimeError(self.i18n['flatpak.launch.failed'].format(ref, pkg.installation))
 
     def configure_launch(self, pkg, root_password, watcher):
         if not pkg.can_be_run():
@@ -606,11 +630,49 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
     def gen_custom_actions(self) -> Generator[CustomSoftwareAction, None, None]:
         yield self.action_full_update
+        yield CustomSoftwareAction('flatpak.file.title', 'flatpak.file.status', get_icon_path(), 'install_file',
+                                   requires_root=False, requires_confirmation=False, cancellable=True,
+                                   i18n_description_key='flatpak.file.description')
         yield CustomSoftwareAction(i18n_label_key='flatpak.cleanup.title',
                                    i18n_status_key='flatpak.cleanup.status',
                                    manager=self, icon_path=get_icon_path(),
                                    manager_method='clean_unused', requires_root=False,
                                    requires_confirmation=False)
+
+    def install_file(self, root_password, watcher):
+        tr = self.i18n
+        picker = FileChooserComponent(label=tr['file'].capitalize(), allowed_extensions={'flatpak', 'flatpakref'})
+        options = [InputOption(tr['launcher.' + scope], scope) for scope in ('user', 'system')]
+        destination = SingleSelectComponent(SelectViewType.RADIO, tr['flatpak.install.install_level.title'],
+                                            options, options[0])
+        form = FormComponent([picker, destination], spaces=False)
+        while True:
+            if not watcher.request_confirmation(tr['flatpak.file.title'], None, components=[form],
+                                                confirmation_label=tr['proceed'].capitalize(),
+                                                deny_label=tr['cancel'].capitalize(), window_cancel=True, min_width=460):
+                raise UpgradeCancelled()
+            path = Path(picker.file_path or '').expanduser().absolute()
+            if path.suffix.casefold() in ('.flatpak', '.flatpakref') and path.is_file():
+                break
+            watcher.show_message(tr['flatpak.file.title'], tr['flatpak.file.invalid'], MessageType.WARNING)
+        scope = destination.get_selected()
+        if watcher.should_stop():
+            raise UpgradeCancelled()
+        try:
+            before = {(row['ref'], row['commit']) for row in inventory(scope, False)}
+            cancelled = False
+            try:
+                success = transaction.install_file(scope, path, watcher, tr)
+            except UpgradeCancelled:
+                success, cancelled = False, True
+            installed = [self._map_to_model(row, True, None, internet=False)[0]
+                         for row in inventory(scope, False) if (row['ref'], row['commit']) not in before]
+            if cancelled and not installed:
+                raise UpgradeCancelled()
+            return TransactionResult(success=success, installed=installed, removed=None)
+        except (OSError, subprocess.SubprocessError) as error:
+            watcher.show_message(tr['flatpak.file.title'], escape(str(error)), MessageType.ERROR)
+            return TransactionResult.fail()
 
     def pin_runtime(self, pkg, root_password, watcher):
         from dylathleen.gems.flatpak.runtimes import change_pin
@@ -623,6 +685,15 @@ class FlatpakManager(SoftwareManager, SettingsController):
     def clean_unused(self, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         from dylathleen.gems.flatpak.cleanup import clean_unused
         return clean_unused(self.i18n, watcher)
+
+    @staticmethod
+    def _queued_update(scope, ref):
+        full_ref = ref.format_ref()
+        kind, _, arch, branch = full_ref.split('/')
+        return FlatpakApplication(id=ref.get_name(), name=ref.get_appdata_name() or ref.get_name(),
+                                  ref=full_ref, installation=scope, origin=ref.get_origin(),
+                                  arch=arch, branch=branch, runtime=kind == 'runtime', partial=bool(ref.get_subpaths()),
+                                  commit=ref.get_commit())
 
     def _installed_updates(self):
         import gi
@@ -637,12 +708,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
             except GLib.Error as error:
                 self.logger.info('Could not resolve the complete Flatpak update list (%s): %s', scope, error)
                 return {}
-            packages = []
-            for ref in refs:
-                full_ref = ref.format_ref()
-                packages.append(FlatpakApplication(id=ref.get_name(), name=ref.get_appdata_name() or ref.get_name(),
-                                                  ref=full_ref, installation=scope, origin=ref.get_origin(),
-                                                  commit=ref.get_commit(), target_commit=ref.get_latest_commit()))
+            packages = [self._queued_update(scope, ref) for ref in refs]
             if packages:
                 groups[scope] = packages
         return groups
@@ -660,7 +726,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
         success, _ = transaction.run_cli(flatpak.full_update(flatpak.get_version()), watcher)
         combined = success
         for scope, packages in groups.items():
-            combined = self._upgrade_outcomes(scope, packages, success, watcher) and combined
+            combined = self._upgrade_outcomes(scope, packages, success, watcher, global_update=True) and combined
         return combined
 
     @property

@@ -4,6 +4,7 @@ import sys
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from dataclasses import replace
 from datetime import datetime, timedelta
 from html import escape
@@ -15,18 +16,16 @@ from typing import List, Type, Set, Tuple, Optional, Pattern
 
 import requests
 from PyQt5.QtCore import QThread, pyqtSignal, QObject
-from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import QWidget
 
 from dylathleen.api import user
 from dylathleen.api.abstract.cache import MemoryCache
-from dylathleen.api.abstract.controller import SoftwareManager, UpgradeRequirement, UpgradeRequirements, SoftwareAction
+from dylathleen.api.abstract.controller import SoftwareManager, TransactionResult, UpgradeRequirement, UpgradeRequirements, SoftwareAction
 from dylathleen.api.abstract.handler import ProcessWatcher
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage, CustomSoftwareAction
-from dylathleen.api.abstract.view import MessageType, MultipleSelectComponent, InputOption, TextComponent, \
+from dylathleen.api.abstract.view import UpgradePreview, MessageType, MultipleSelectComponent, InputOption, TextComponent, \
     FormComponent, ViewComponent
 from dylathleen.api.exception import NoInternetException, OperationOutcomeUnknown
-from dylathleen.api.paths import LOGS_DIR
 from dylathleen.api.progress import OperationQueue, Outcome, Phase, Progress, ProgressEvent, package_key
 from dylathleen.commons.internet import InternetChecker
 from dylathleen.commons.regex import RE_URL
@@ -34,10 +33,9 @@ from dylathleen.commons.system import ProcessHandler, SimpleProcess
 from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled
 from dylathleen.view.core.config import CoreConfigManager
-from dylathleen.view.qt import commons
-from dylathleen.view.qt.commons import sort_packages, PackageFilters
-from dylathleen.view.qt.qt_utils import get_current_screen_geometry
-from dylathleen.view.qt.view_index import query_packages
+from dylathleen.view.core.profile import get_profile
+from dylathleen.view.qt.package_actions import select_upgrade_targets, upgrade_build
+from dylathleen.view.qt.package_list import PackageFilters, select_packages
 from dylathleen.view.qt.view_model import PackageView, PackageViewStatus
 from dylathleen.view.util.translation import I18n
 
@@ -72,8 +70,13 @@ class AsyncAction(QThread, ProcessWatcher):
         self._last_progress = None
         self._progress_sequence = 0
 
-    def _emit_progress(self):
-        state = self._current_progress, self.queue_progress()
+    def _emit_progress(self, *, finishing=False):
+        queue = self.queue_progress()
+        current = self._current_progress
+        if finishing and queue and queue.active_count == 0:
+            # The last measurement belonged to an item whose outcome is now known.
+            current = Progress(Phase.FINALIZING, label=self._progress_label)
+        state = current, queue
         if self._progress_run is not None and state != self._last_progress:
             self._last_progress = state
             self._progress_sequence += 1
@@ -86,6 +89,9 @@ class AsyncAction(QThread, ProcessWatcher):
     def set_operation_queue(self, packages):
         self._operation_queue = OperationQueue(packages)
         self._emit_progress()
+
+    def successful_upgrades(self, builds):
+        return {key: builds[key] for key in self._operation_queue.successful_keys() if builds.get(key)}
 
     def queue_progress(self):
         if self._operation_queue is not None:
@@ -101,7 +107,7 @@ class AsyncAction(QThread, ProcessWatcher):
     def finish_items(self, packages, outcome):
         if self._operation_queue is not None:
             self._operation_queue.finish(packages, outcome)
-            self._emit_progress()
+            self._emit_progress(finishing=True)
 
     def finish_active_items(self, outcome):
         if self._operation_queue is not None:
@@ -115,7 +121,7 @@ class AsyncAction(QThread, ProcessWatcher):
                              min_width: Optional[int] = None,
                              min_height: Optional[int] = None,
                              max_width: Optional[int] = None, count_selected: bool = False,
-                             scroll_content: bool = True) -> bool:
+                             scroll_content: bool = True, reverse_button_order: bool = False) -> bool:
         previous = self._current_progress
         self.report_progress(Progress(Phase.CONFIRMING))
         self.wait_confirmation = True
@@ -124,7 +130,7 @@ class AsyncAction(QThread, ProcessWatcher):
                                        'deny_button': deny_button, 'window_cancel': window_cancel,
                                        'confirmation_button': confirmation_button, 'min_width': min_width,
                                        'min_height': min_height, 'max_width': max_width, 'count_selected': count_selected,
-                                       'scroll_content': scroll_content})
+                                       'scroll_content': scroll_content, 'reverse_button_order': reverse_button_order})
         self.wait_user()
         self.report_progress(previous)
         return self.confirmation_res
@@ -172,39 +178,28 @@ class AsyncAction(QThread, ProcessWatcher):
     def should_stop(self):
         return self.stop or self.isInterruptionRequested()
 
-    def request_reboot(self, msg: str) -> bool:
-        if self.request_confirmation(title=self.i18n['action.request_reboot.title'],
-                                     body=msg,
-                                     confirmation_label=self.i18n['yes'].capitalize(),
-                                     deny_label=self.i18n['bt.not_now']):
-            ProcessHandler(self).handle_simple(SimpleProcess(['reboot']))
-            return True
-
-        return False
-
 
 class UpgradeSelected(AsyncAction):
 
-    UPGRADE_LOGS_DIR = f'{LOGS_DIR}/upgrade'
-    SUMMARY_FILE = UPGRADE_LOGS_DIR + '/{}_summary.txt'
-
     def __init__(self, manager: SoftwareManager, internet_checker: InternetChecker, i18n: I18n,
-                 parent_widget: QWidget, pkgs: List[PackageView] = None):
+                 parent_widget: QWidget):
         super(UpgradeSelected, self).__init__(i18n=i18n)
-        self.pkgs = pkgs
+        self.UPGRADE_LOGS_DIR = str(get_profile().logs_dir / 'upgrade')
+        self.SUMMARY_FILE = self.UPGRADE_LOGS_DIR + '/{}_summary.txt'
+        self._targets = ()
         self.manager = manager
         self.internet_checker = internet_checker
         self._parent_widget = parent_widget
-        self.explicit_package = False
+
+    def prepare_packages(self, packages, explicit_package=False):
+        self._targets = select_upgrade_targets(packages, explicit_package)
 
     def _req_as_option(self, req: UpgradeRequirement, tooltip: bool = True, custom_tooltip: str = None, required_size: bool = True, display_sizes: bool = True,
                        positive_size_symbol: bool = False) -> InputOption:
         if req.pkg.installed:
             icon_path = req.pkg.get_disk_icon_path()
 
-            if not icon_path:
-                icon_path = req.pkg.get_type_icon_path()
-            elif not os.path.isfile(icon_path) or QIcon.fromTheme(icon_path).isNull():
+            if not icon_path or not os.path.isfile(icon_path):
                 icon_path = req.pkg.get_type_icon_path()
 
         else:
@@ -254,13 +249,13 @@ class UpgradeSelected(AsyncAction):
         return get_human_size_str(-size if removing else size, positive_sign=not removing)
 
     def _gen_cannot_upgrade_form(self, reqs: List[UpgradeRequirement]) -> FormComponent:
-        reqs.sort(key=UpgradeRequirement.sort_by_priority)
-        opts = [self._req_as_option(req=r, tooltip=False, custom_tooltip=r.reason, display_sizes=False) for r in reqs]
+        opts = [self._req_as_option(req=r, tooltip=False, custom_tooltip=r.reason, display_sizes=False)
+                for r in sorted(reqs, key=UpgradeRequirement.sort_by_priority)]
         comps = [MultipleSelectComponent(label='', options=opts, default_options=set(opts))]
 
         return FormComponent(label='{} ({}: {})'.format(self.i18n['action.update.cannot_update_label'],
                                                         self.i18n['amount'].capitalize(), len(opts)),
-                             components=comps)
+                             components=comps, id_='upgrade_warning_group', spaces=False)
 
     def _download_form(self, reqs: List[UpgradeRequirement], title: str, tooltip: bool = False) -> FormComponent:
         opts = [self._req_as_option(req, tooltip=tooltip, custom_tooltip=req.reason, positive_size_symbol=True)
@@ -269,7 +264,7 @@ class UpgradeSelected(AsyncAction):
         label = (f"{self.i18n[title].capitalize()} ({self.i18n['amount'].capitalize()}: {len(opts)} | "
                  f"{self.i18n['action.update.storage_size']}: {self._storage_label(reqs)} | "
                  f"{self.i18n['action.update.download_size']}: {self._download_label(reqs)})")
-        return FormComponent(label=label, components=comps)
+        return FormComponent(label=label, components=comps, spaces=False)
 
     def _gen_to_remove_form(self, reqs: List[UpgradeRequirement]) -> FormComponent:
         opts = [self._req_as_option(r, False, r.reason, required_size=False) for r in reqs]
@@ -280,7 +275,7 @@ class UpgradeSelected(AsyncAction):
                                            len(opts),
                                            self.i18n['action.update.storage_size'],
                                            self._storage_label(reqs, removing=True))
-        return FormComponent(label=lb, components=comps)
+        return FormComponent(label=lb, components=comps, id_='upgrade_danger_group', spaces=False)
 
     def _request_password(self) -> Tuple[bool, Optional[str]]:
         if not user.is_root():
@@ -294,13 +289,13 @@ class UpgradeSelected(AsyncAction):
         return True, None
 
     def _trim_disk(self, root_password: Optional[str]):
-        self.change_status('{}...'.format(self.i18n['action.disk_trim'].capitalize()))
+        self.change_status('{}...'.format(self.i18n['action.disk_trim']))
         self.change_substatus('')
 
         success, output = ProcessHandler(self).handle_simple(SimpleProcess(['fstrim', '/', '-v'], root_password=root_password))
 
         if not success:
-            self.show_message(title=self.i18n['success'].capitalize(),
+            self.show_message(title=self.i18n['error'].capitalize(),
                               body=self.i18n['action.disk_trim.error'],
                               type_=MessageType.ERROR)
 
@@ -377,8 +372,7 @@ class UpgradeSelected(AsyncAction):
             self.manager.logger.exception('Package upgrade failed')
             self.print(self.i18n['operation.unexpected_error'])
         finally:
-            self.pkgs = None
-            self.explicit_package = False
+            self._targets = ()
             self.root_password = None
             queue = self.queue_progress()
             if queue is not None:
@@ -396,18 +390,14 @@ class UpgradeSelected(AsyncAction):
             return
 
         root_user = user.is_root()
-        to_update = [pkg for pkg in self.pkgs if pkg.model.can_be_updated()
-                     and not pkg.model.is_update_ignored() and (pkg.update_checked or self.explicit_package)]
-
-        if not to_update:
+        if not self._targets:
             return
 
-        models = list({package_key(view.model): view.model for view in to_update}.values())
-        if len(models) == 1:
-            self.begin_items(models)
+        if len(self._targets) == 1:
+            self.begin_items(self._targets)
 
         self.change_substatus(self.i18n['action.update.requirements.status'])
-        requirements = self.manager.get_upgrade_requirements(models, None, self)
+        requirements = self.manager.get_upgrade_requirements(list(self._targets), None, self)
 
         if self.should_stop():
             raise UpgradeCancelled()
@@ -424,22 +414,23 @@ class UpgradeSelected(AsyncAction):
         if requirements.to_remove:
             comps.append(self._gen_to_remove_form(requirements.to_remove))
 
-        can_upgrade = bool(requirements.to_upgrade)
-        if can_upgrade:
-            comps.append(self._download_form(requirements.to_upgrade, 'action.update.label_to_upgrade'))
-
+        targets = tuple(req.pkg for req in requirements.to_upgrade or ())
+        blocked = tuple(req.pkg for req in requirements.cannot_upgrade or ())
+        can_upgrade = bool(targets)
         if requirements.related_downloads:
             comps.append(self._download_form(requirements.related_downloads, 'action.update.related_downloads'))
 
         downloads = (requirements.to_install or []) + (requirements.to_upgrade or []) + requirements.related_downloads
-        disc_size_text = f"{self.i18n['action.update.total_storage_size']}: {self._storage_label(downloads)}"
-        download_size_text = f"{self.i18n['action.update.download_size']}: {self._download_label(downloads)}"
-
-        comps.insert(0, TextComponent(f'{disc_size_text} ({download_size_text})', size=14, word_wrap=True))
-        comps.insert(1, TextComponent(''))
+        comps.insert(0, UpgradePreview(requirements.to_upgrade or (), download=self._download_label(downloads),
+                                       storage=self._storage_label(downloads)))
+        for reqs, role in ((downloads + (requirements.cannot_upgrade or []), 'upgrade_warning'),
+                           (requirements.to_remove or [], 'upgrade_danger')):
+            for req in reqs:
+                if req.reason:
+                    comps.append(TextComponent(escape(f'{req.pkg.name}: {req.reason}'), id_=role, word_wrap=True))
 
         if self.manager.system_upgrade_targets(requirements).get('deb-get'):
-            comps.append(TextComponent(self.i18n['action.update.debget_scope'], word_wrap=True))
+            comps.append(TextComponent(self.i18n['action.update.debget_scope'], id_='upgrade_warning', word_wrap=True))
 
         app_config = CoreConfigManager().get_config()
         trim_setting = app_config['disk']['trim']['after_upgrade']
@@ -448,10 +439,9 @@ class UpgradeSelected(AsyncAction):
             trim_choice = MultipleSelectComponent(None, [InputOption(self.i18n['action.trim_disk.ask'], True)])
             comps.append(trim_choice)
 
-        screen_width = get_current_screen_geometry(self._parent_widget).width()
         if not self.request_confirmation(title=self.i18n['action.update.summary'].capitalize(), body='', components=comps,
                                          confirmation_label=self.i18n['proceed'].capitalize(), deny_label=self.i18n['cancel'].capitalize(),
-                                         confirmation_button=can_upgrade, min_width=int(0.45 * screen_width)):
+                                         confirmation_button=can_upgrade, min_width=460):
             raise UpgradeCancelled()
 
         if self.should_stop():
@@ -459,8 +449,6 @@ class UpgradeSelected(AsyncAction):
         if not can_upgrade:
             return
 
-        targets = [req.pkg for req in requirements.to_upgrade]
-        blocked = [req.pkg for req in requirements.cannot_upgrade or ()]
         self.set_operation_queue((*targets, *blocked))
         executable = set(map(package_key, targets))
         self.finish_items((pkg for pkg in blocked if package_key(pkg) not in executable), Outcome.SKIPPED)
@@ -471,12 +459,15 @@ class UpgradeSelected(AsyncAction):
 
         should_trim = bool(trim_choice.get_selected_values()) if trim_choice else bool(trim_setting)
         root_password = None
-        if not root_user and (should_trim or any(self.manager.requires_root(SoftwareAction.UPGRADE, req.pkg)
-                                                 for req in requirements.to_upgrade)):
+        if not root_user and (should_trim or any(self.manager.requires_root(SoftwareAction.UPGRADE, pkg)
+                                                 for pkg in targets)):
             valid_password, root_password = self._request_password()
 
             if not valid_password:
                 raise UpgradeCancelled()
+
+        if self.should_stop():
+            raise UpgradeCancelled()
 
         self.change_substatus('')
 
@@ -486,10 +477,13 @@ class UpgradeSelected(AsyncAction):
 
         self._write_summary_log(upgrade_id, requirements)
 
+        # Capture the approved builds before a backend can mutate the selected models.
+        builds = {package_key(pkg): upgrade_build(pkg, target=True) for pkg in targets}
         try:
             result['success'] = bool(self.manager.upgrade(requirements, root_password, self))
         finally:
             result['types'] = requirements.attempted_types
+            result['upgraded'] = self.successful_upgrades(builds)
             if requirements.outcome_unknown:
                 result['unknown'] = True
             self.change_substatus('')
@@ -497,12 +491,6 @@ class UpgradeSelected(AsyncAction):
         if result['success']:
             if should_trim and not self.should_stop():
                 self._trim_disk(root_password)
-
-            if app_config['updates']['ask_for_reboot'] and not self.should_stop():
-                msg = '<p>{}</p>{}</p><br/><p>{}</p>'.format(self.i18n['action.update.success.reboot.line1'],
-                                                             self.i18n['action.update.success.reboot.line2'],
-                                                             self.i18n['action.update.success.reboot.line3'])
-                self.request_reboot(msg)
 
 
 class RefreshApps(AsyncAction):
@@ -512,28 +500,40 @@ class RefreshApps(AsyncAction):
         self.manager = manager
         self.pkg_types = pkg_types
         self.after_transaction = False
+        self.upgraded = {}
 
     def run(self):
         try:
             res = self.manager.read_installed(pkg_types=self.pkg_types, disk_loader=None, only_apps=False,
                                               internet_available=True, limit=-1, after_transaction=self.after_transaction)
-            refreshed_types = set()
+            refreshed_types = res.refreshed_types
+            if refreshed_types is None and self.pkg_types:
+                # The requested types are refreshed even when their new inventory is empty.
+                refreshed_types = self.pkg_types.union(type(pkg) for pkg in (res.installed or ()))
 
-            if res:
-                for idx, ins in enumerate(res.installed):
-                    if self.pkg_types:
-                        refreshed_types.add(ins.__class__)
-
-            elif self.pkg_types:
-                refreshed_types = self.pkg_types
-
-            self.notify_finished({'installed': res.installed, 'total': res.total, 'types': refreshed_types})
+            self.notify_finished({'installed': res.installed, 'total': res.total, 'types': refreshed_types,
+                                  'states': res.inventory_states, 'requested': self.pkg_types,
+                                  'upgraded': self.upgraded})
         except Exception:
             traceback.print_exc()
-            self.notify_finished({'installed': [], 'total': 0, 'types': set()})
+            # A failed read cannot establish that the previously installed packages disappeared.
+            self.notify_finished({'installed': None, 'total': 0, 'types': None, 'requested': self.pkg_types})
         finally:
             self.pkg_types = None
             self.after_transaction = False
+            self.upgraded = {}
+
+
+def _remove_package(manager, icon_cache, pkg, password, watcher):
+    result = manager.uninstall(pkg, password, watcher, None)
+    for removed in result.removed or ():
+        try:
+            if removed.icon_url:
+                icon_cache.delete(removed.icon_url)
+            manager.clean_cache_for(removed)
+        except Exception:
+            manager.logger.exception('Could not clear the cache for %s', removed.name)
+    return result
 
 
 class UninstallPackage(AsyncAction):
@@ -547,28 +547,85 @@ class UninstallPackage(AsyncAction):
 
     def run(self):
         if self.pkg:
+            result = {'success': False, 'removed': None, 'pkg': self.pkg}
             try:
-                res = self.manager.uninstall(self.pkg.model, self.root_pwd, self, None)
-
-                if res.success and res.removed:
-                    for p in res.removed:
-                        if p.icon_url:
-                            self.icon_cache.delete(p.icon_url)
-
-                        self.manager.clean_cache_for(p)
-
-                self.notify_finished({'success': res.success, 'removed': res.removed, 'pkg': self.pkg})
+                res = _remove_package(self.manager, self.icon_cache, self.pkg.model, self.root_pwd, self)
+                result.update(success=res.success, removed=res.removed)
             except UpgradeCancelled:
-                self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg, 'cancelled': True})
+                result['cancelled'] = True
             except OperationOutcomeUnknown:
                 self.print(self.i18n['operation.outcome_unknown'])
-                self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg, 'unknown': True})
+                result['unknown'] = True
             except Exception:
-                traceback.print_exc()
-                self.notify_finished({'success': False, 'removed': None, 'pkg': self.pkg})
+                self.manager.logger.exception('Package removal failed')
             finally:
                 self.pkg = None
                 self.root_pwd = None
+                self.notify_finished(result)
+
+
+class UninstallSelected(AsyncAction):
+    offer_optional_cleanup = False
+
+    def __init__(self, manager, icon_cache, i18n):
+        super().__init__(i18n)
+        self.manager = manager
+        self.icon_cache = icon_cache
+        self.targets = ()
+
+    def run(self):
+        result = dict(success=False, types=set(), removed=[])
+        try:
+            self._run_removal(result)
+        except UpgradeCancelled:
+            result['cancelled'] = True
+            self.finish_active_items(Outcome.CANCELLED)
+        except OperationOutcomeUnknown:
+            result['unknown'] = True
+            self.finish_active_items(Outcome.UNKNOWN)
+            self.print(self.i18n['operation.outcome_unknown'])
+        except Exception:
+            self.finish_active_items(Outcome.FAILED)
+            self.manager.logger.exception('Removal of selected applications failed')
+        finally:
+            self.targets = ()
+            queue = self.queue_progress()
+            if queue is not None:
+                result['queue'] = queue
+            self.notify_finished(result)
+
+    def _run_removal(self, result):
+        targets = self.targets
+        if not targets:
+            return
+        if self.should_stop() or not self.request_confirmation(
+                title=self.i18n['batch.remove_summary'], body='',
+                components=[UpgradePreview((UpgradeRequirement(pkg) for pkg in targets), removing=True)],
+                confirmation_label=self.i18n['uninstall'].capitalize(), deny_label=self.i18n['cancel'].capitalize(),
+                min_width=460):
+            raise UpgradeCancelled()
+
+        password = None
+        if not user.is_root() and any(self.manager.requires_root(SoftwareAction.UNINSTALL, pkg) for pkg in targets):
+            valid, password = self.request_root_password()
+            if not valid:
+                raise UpgradeCancelled()
+
+        self.set_operation_queue(targets)
+        complete = True
+        for pkg in targets:
+            if self.should_stop():
+                raise UpgradeCancelled()
+            if not pkg.installed or not pkg.can_be_uninstalled():
+                self.finish_items((pkg,), Outcome.SKIPPED)
+                continue
+            self.begin_items((pkg,))
+            result['types'].add(type(pkg))
+            removed = _remove_package(self.manager, self.icon_cache, pkg, password, self)
+            result['removed'].extend(removed.removed or ())
+            self.finish_active_items(Outcome.SUCCESS if removed.success else Outcome.FAILED)
+            complete = complete and removed.success
+        result['success'] = complete
 
 
 class DowngradePackage(AsyncAction):
@@ -646,12 +703,12 @@ class SearchPackages(AsyncAction):
         self.manager = manager
 
     def run(self):
-        search_res = {'pkgs_found': [], 'error': None}
+        search_res = {'pkgs_found': [], 'error': None, 'query': self.word}
 
         if self.word:
             try:
                 res = self.manager.search(words=self.word, disk_loader=None, limit=-1)
-                search_res['pkgs_found'] = sort_packages((*(res.installed or ()), *(res.new or ())), self.word)
+                search_res['pkgs_found'] = [*(res.installed or ()), *(res.new or ())]
             except NoInternetException:
                 search_res['error'] = 'internet.required'
             finally:
@@ -673,32 +730,38 @@ class InstallPackage(AsyncAction):
             res = {'success': False, 'installed': None, 'removed': None, 'pkg': self.pkg}
 
             try:
-                transaction_res = self.manager.install(self.pkg.model, self.root_pwd, None, self)
+                # Backends can stage changes on the model before committing the installation.
+                transaction_res = self.manager.install(copy(self.pkg.model), self.root_pwd, None, self)
                 res['success'] = transaction_res.success
                 res['installed'] = transaction_res.installed
                 res['removed'] = transaction_res.removed
 
                 if transaction_res.success and transaction_res.installed:
                     primary = transaction_res.installed[0]
-                    if primary.supports_disk_cache():
-                        icon_data = self.icon_cache.get(primary.icon_url)
-                        self.manager.cache_to_disk(pkg=primary,
-                                                   icon_bytes=icon_data.get('bytes') if icon_data else None,
-                                                   only_icon=False)
+                    try:
+                        if primary.supports_disk_cache():
+                            icon_data = self.icon_cache.get(primary.icon_url)
+                            self.manager.cache_to_disk(pkg=primary,
+                                                       icon_bytes=icon_data.get('bytes') if icon_data else None,
+                                                       only_icon=False)
+                    except Exception:
+                        self.manager.logger.exception('Could not cache %s', primary.name)
             except UpgradeCancelled:
                 res['cancelled'] = True
             except OperationOutcomeUnknown:
                 res['unknown'] = True
                 self.print(self.i18n['operation.outcome_unknown'])
             except (requests.exceptions.ConnectionError, NoInternetException):
-                res['success'] = False
                 self.print(self.i18n['internet.required'])
+            except Exception:
+                self.manager.logger.exception('Package installation failed')
+                self.print(self.i18n['operation.unexpected_error'])
             finally:
                 if not res['success'] and self.should_stop():
                     res['cancelled'] = True
-                self.signal_finished.emit(res)
                 self.pkg = None
                 self.root_pwd = None
+                self.notify_finished(res)
 
 
 class AnimateProgress(QThread):
@@ -784,30 +847,21 @@ class NotifyPackagesReady(QThread):
     def run(self):
         timeout = datetime.now() + timedelta(seconds=15)
 
-        to_verify = {p.table_index: p for p in self.pkgs}
-        while self.work and datetime.now() < timeout:
-            to_remove = []
-            for idx, pkg in to_verify.items():
+        to_verify = tuple(self.pkgs)
+        while to_verify and self.work and datetime.now() < timeout:
+            waiting = []
+            for pkg in to_verify:
                 if not self.work:
                     break
                 elif pkg.model.status == PackageStatus.READY:
-                    to_remove.append(idx)
                     if pkg.status == PackageViewStatus.LOADING:
                         self.signal_changed.emit(pkg)
+                else:
+                    waiting.append(pkg)
 
-            if not self.work:
-                break
-
-            if datetime.now() >= timeout:
-                break
-
-            for idx in to_remove:
-                del to_verify[idx]
-
-            if not to_verify:
-                break
-
-            self.msleep(100)
+            to_verify = waiting
+            if to_verify and self.work:
+                self.msleep(100)
 
         self.pkgs = None
         self.work = True
@@ -866,39 +920,20 @@ class LaunchPackage(AsyncAction):
 
 class ApplyFilters(AsyncAction):
 
-    signal_table = pyqtSignal(list)
-
-    def __init__(self, i18n: I18n, logger: Logger, filters: Optional[PackageFilters] = None,
-                 pkgs: Optional[List[PackageView]] = None, index: Optional[dict] = None):
+    def __init__(self, i18n: I18n, logger: Logger):
         super(ApplyFilters, self).__init__(i18n=i18n)
         self.logger = logger
-        self.index = index
-        self.filters = filters
-        self.pkgs = pkgs
-        self.wait_table_update = False
-
-    def stop_waiting(self):
-        self.wait_table_update = False
+        self.filters: Optional[PackageFilters] = None
+        self.pkgs: List[PackageView] = []
 
     def run(self):
-        if self.filters is not None:
-            if self.filters.anything or not self.pkgs:
-                sorted_pkgs = self.pkgs or []
-            else:
-                ti = time.time()
-                sort_term = (self.filters.name or self.filters.search or "").lower()  # improves displayed matches when no name typed
-                matched_pkgs = query_packages(index=self.index, filters=self.filters)
-                sorted_pkgs = commons.sort_packages(pkgs=matched_pkgs, word=sort_term)
-                tf = time.time()
-                self.logger.info(f"Took {tf - ti:.9f} seconds to filter and sort packages")
+        if self.filters is None:
+            return
 
-            self.wait_table_update = True
-            self.signal_table.emit(sorted_pkgs)
-
-            while self.wait_table_update:
-                super(ApplyFilters, self).msleep(1)
-
-        self.notify_finished()
+        start = time.monotonic()
+        selection = select_packages(self.pkgs, self.filters)
+        self.logger.info(f"Took {time.monotonic() - start:.9f} seconds to filter packages")
+        self.notify_finished(selection)
 
 
 class CustomAction(AsyncAction):
@@ -909,14 +944,31 @@ class CustomAction(AsyncAction):
         self.pkg = pkg
         self.custom_action = custom_action
         self.root_pwd = root_password
+        self._builds = {}
+
+    def set_operation_queue(self, packages):
+        if self.custom_action.manager_method in ('upgrade_one', 'bulk_upgrade'):
+            packages = tuple(packages)
+            self._builds = {package_key(pkg): upgrade_build(pkg, target=True) for pkg in packages}
+        super().set_operation_queue(packages)
+
+    def finish_items(self, packages, outcome):
+        if outcome is Outcome.SUCCESS and self.custom_action.manager_method == 'full_update':
+            # Flatpak's global command does not commit to a particular remote build in advance.
+            packages = tuple(packages)
+            self._builds.update((package_key(pkg), upgrade_build(pkg, target=False)) for pkg in packages)
+        super().finish_items(packages, outcome)
 
     def run(self):
         res = {'success': False, 'pkg': self.pkg, 'action': self.custom_action, 'error': None, 'error_type': MessageType.ERROR}
         try:
-            res['success'] = self.manager.execute_custom_action(action=self.custom_action,
-                                                                pkg=self.pkg.model if self.pkg else None,
-                                                                root_password=self.root_pwd,
-                                                                watcher=self)
+            result = self.manager.execute_custom_action(action=self.custom_action,
+                                                        pkg=self.pkg.model if self.pkg else None,
+                                                        root_password=self.root_pwd, watcher=self)
+            if isinstance(result, TransactionResult):
+                res.update(success=result.success, installed=result.installed, removed=result.removed)
+            else:
+                res['success'] = result
         except UpgradeCancelled:
             res['cancelled'] = True
         except OperationOutcomeUnknown:
@@ -938,6 +990,9 @@ class CustomAction(AsyncAction):
             queue = self.queue_progress()
             if queue is not None:
                 res['queue'] = queue
+                if self._builds:
+                    res['upgraded'] = self.successful_upgrades(self._builds)
+            self._builds = {}
             self.notify_finished(res)
 
 
@@ -978,39 +1033,6 @@ class IgnorePackageUpdates(AsyncAction):
             finally:
                 self.pkg = None
                 self.notify_finished(res)
-
-
-class SaveTheme(QThread):
-
-    def __init__(self, theme_key: Optional[str], parent: Optional[QWidget] = None):
-        super(SaveTheme, self).__init__(parent=parent)
-        self.theme_key = theme_key
-
-    def run(self):
-        if self.theme_key:
-            configman = CoreConfigManager()
-            core_config = configman.get_config()
-            core_config['ui']['theme'] = self.theme_key
-
-            try:
-                configman.save_config(core_config)
-            except Exception:
-                traceback.print_exc()
-
-
-class StartAsyncAction(QThread):
-
-    signal_start = pyqtSignal()
-
-    def __init__(self, delay_in_milis: int = -1, parent: Optional[QObject] = None):
-        super(StartAsyncAction, self).__init__(parent=parent)
-        self.delay = delay_in_milis
-
-    def run(self):
-        if self.delay > 0:
-            self.msleep(self.delay)
-
-        self.signal_start.emit()
 
 
 class URLFileDownloader(QThread):

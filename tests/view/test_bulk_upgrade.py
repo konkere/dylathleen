@@ -8,6 +8,9 @@ from unittest.mock import Mock, patch
 import dbus
 from PyQt5.QtWidgets import QApplication, QWidget
 
+from dylathleen.api.abstract.controller import UpgradeRequirement
+from dylathleen.api.abstract.view import MessageType
+from dylathleen.api.progress import package_key
 from dylathleen.daemon import client
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.gems.appimage.controller import AppImageManager
@@ -75,7 +78,7 @@ class BulkUpgradeTest(TestCase):
         stack.enter_context(patch('dylathleen.view.qt.thread.user.is_root', return_value=False))
         stack.enter_context(patch('dylathleen.view.core.config.FILE_PATH', str(directory / 'config.yml')))
         self.config = CoreConfigManager().get_default_config()
-        self.config['updates']['ask_for_reboot'] = False
+        self.config['updates']['ask_for_reboot'] = True  # Legacy settings must not prompt after a successful upgrade.
         self.config['disk']['trim']['after_upgrade'] = None
         CoreConfigManager().save_config(self.config)
         self.directory = directory
@@ -133,19 +136,45 @@ class BulkUpgradeTest(TestCase):
         self.assertIs(client._upgrade_session.get().api, self.api)
         return '2'
 
-    def run_upgrade(self, groups, *, approve=True, sudo=True, explicit=False):
+    def test_failed_trim_keeps_the_acronym_and_reports_an_error(self):
+        worker = Mock(i18n=self.i18n)
+        with patch('dylathleen.view.qt.thread.ProcessHandler') as handler, \
+                patch('dylathleen.view.qt.thread.SimpleProcess'):
+            handler.return_value.handle_simple.return_value = (False, '')
+            UpgradeSelected._trim_disk(worker, None)
+        worker.change_status.assert_called_once_with('Optimizing disc (TRIM)...')
+        worker.show_message.assert_called_once_with(title='Error', body=self.i18n['action.disk_trim.error'],
+                                                    type_=MessageType.ERROR)
+
+    def run_upgrade(self, groups, *, approve=True, sudo=True, explicit=False, before_run=None,
+                    on_confirm=None, on_password=None):
         selected = [view for name in groups for view in self.packages[name]]
         if explicit:
             selected = [selected[-1]]
         window = QWidget()
-        worker = UpgradeSelected(self.manager, Mock(is_available=lambda: True), self.i18n, window, selected)
+        worker = UpgradeSelected(self.manager, Mock(is_available=lambda: True), self.i18n, window)
+        worker.prepare_packages(selected, explicit)
         worker.UPGRADE_LOGS_DIR = str(self.directory)
         worker.SUMMARY_FILE = str(self.directory / '{}_summary.txt')
-        worker.explicit_package = explicit
         dialogs, passwords, results = [], [], []
-        worker.signal_confirmation.connect(lambda request: (dialogs.append(request), worker.confirm(approve)))
-        worker.signal_root_password.connect(lambda: (passwords.append(True), worker.set_root_password(sudo, 'test')))
+
+        def confirm(request):
+            dialogs.append(request)
+            if on_confirm:
+                on_confirm()
+            worker.confirm(approve)
+
+        def password():
+            passwords.append(True)
+            if on_password:
+                on_password(worker)
+            worker.set_root_password(sudo, 'test')
+
+        worker.signal_confirmation.connect(confirm)
+        worker.signal_root_password.connect(password)
         worker.signal_finished.connect(results.append)
+        if before_run:
+            before_run(selected)
         worker.run()
         self.assertIsNone(worker.root_password)
         self.assertIsNone(client._upgrade_session.get())
@@ -180,6 +209,42 @@ class BulkUpgradeTest(TestCase):
                     self.assertEqual(int(name == 'snap'), len(passwords))
                     self.assertEqual(int(name in ('debget', 'bin')), self.api.BeginUpgrade.call_count)
 
+    def test_confirmed_targets_survive_changes_to_selection_and_backend_requirements(self):
+        packages = self.packages['debget']
+        original_requirements = self.debget.get_upgrade_requirements([row.model for row in packages[:2]], None, Mock())
+
+        def change_selection(selected):
+            packages[0].update_checked = False
+            packages[3].update_checked = True
+            selected.clear()
+
+        def change_backend_requirements():
+            original_requirements.to_upgrade[0].pkg = packages[2].model
+            original_requirements.to_upgrade.append(UpgradeRequirement(packages[3].model))
+
+        with patch.object(self.debget, 'get_upgrade_requirements', return_value=original_requirements) as resolve:
+            result, _, _ = self.run_upgrade(self.packages, before_run=change_selection,
+                                            on_confirm=change_backend_requirements)
+
+        self.assertEqual([row.model for row in packages[:2]], resolve.call_args.args[0])
+        self.assertTrue(result['success'])
+        self.assertEqual(10, result['queue'].succeeded)
+        self.api.BeginUpgrade.assert_called_once_with(
+            ['debget-0', 'debget-1'], ['/usr/local/bin/bin-0', '/usr/local/bin/bin-1'], signature='asas', timeout=125)
+        self.assertEqual(['debget-0', 'debget-1'], [call.args[3].name for call in self.debget._native.call_args_list])
+
+    def test_stop_after_password_leaves_the_confirmed_queue_pending_without_authorizing(self):
+        def stop(worker):
+            worker.stop = True
+
+        result, _, passwords = self.run_upgrade(self.packages, on_password=stop)
+        self.assertEqual([True], passwords)
+        self.assertTrue(result['cancelled'])
+        self.assertFalse(result['types'])
+        self.assertEqual(10, result['queue'].pending)
+        self.api.BeginUpgrade.assert_not_called()
+        self.snap._refresh.assert_not_called()
+
     def test_declined_summary_or_sudo_does_not_start_the_broker_or_any_packages(self):
         for approve, sudo in ((False, True), (True, False)):
             with self.subTest(approve=approve, sudo=sudo):
@@ -213,6 +278,8 @@ class BulkUpgradeTest(TestCase):
         self.assertEqual(2, self.debget._native.call_count)
         self.debget._error.assert_called_once()
         self.assertEqual((9, 1, 0), (result['queue'].succeeded, result['queue'].failed, result['queue'].skipped))
+        self.assertNotIn(package_key(self.packages['debget'][0].model), result['upgraded'])
+        self.assertIn(package_key(self.packages['debget'][1].model), result['upgraded'])
         self.assertEqual(10, result['queue'].processed)
         self.assertEqual(2, self.appimage._replace_version.call_count)
 
@@ -225,9 +292,13 @@ class BulkUpgradeTest(TestCase):
         self.bin._update.assert_not_called()
 
     def test_unknown_snap_outcome_is_reported_without_stopping_other_managers(self):
+        for view in self.packages['snap']:
+            view.model.target_revision = '99'
         self.snap._refresh.side_effect = OperationOutcomeUnknown()
         result, _, _ = self.run_upgrade(self.packages)
         self.assertTrue(result['unknown'])
+        for view in self.packages['snap']:
+            self.assertNotIn(package_key(view.model), result['upgraded'])
         self.assertFalse(result['success'])
         self.assertFalse(result['cancelled'])
         self.assertEqual(2, self.appimage._replace_version.call_count)
@@ -239,8 +310,29 @@ class BulkUpgradeTest(TestCase):
         with patch.object(self.debget, '_ask', wraps=self.debget._ask) as confirm:
             self.assertTrue(self.debget.bulk_upgrade(None, watcher))
         confirm.assert_called_once()
-        self.assertIn('debget-0', confirm.call_args.args[1])
-        self.assertIn('debget-1', confirm.call_args.args[1])
-        self.assertNotIn('debget-2', confirm.call_args.args[1])
+        preview, = confirm.call_args.args[2]
+        self.assertEqual(['debget-0', 'debget-1'], [req.pkg.deb_name for req in preview.requirements])
         self.api.BeginUpgrade.assert_called_once_with(['debget-0', 'debget-1'], (), signature='asas', timeout=125)
         self.assertEqual(2, self.debget._native.call_count)
+
+    def test_debget_custom_confirmation_preserves_the_listed_targets(self):
+        first, second, *_ = [row.model for row in self.packages['debget']]
+        selected = [first, second]
+        watcher = Mock(should_stop=lambda: False)
+
+        def confirm(**_):
+            selected.clear()
+            return True
+
+        watcher.request_confirmation.side_effect = confirm
+        self.assertTrue(self.debget._confirm_upgrade(selected, watcher))
+        watcher.set_operation_queue.assert_called_once_with((first, second))
+        self.api.BeginUpgrade.assert_called_once_with(['debget-0', 'debget-1'], (), signature='asas', timeout=125)
+
+    def test_stop_after_debget_custom_confirmation_keeps_the_queue_pending(self):
+        packages = [row.model for row in self.packages['debget'][:2]]
+        watcher = Mock(should_stop=lambda: True, request_confirmation=lambda **_: True)
+        self.assertFalse(self.debget._confirm_upgrade(packages, watcher))
+        watcher.set_operation_queue.assert_called_once_with(tuple(packages))
+        self.api.BeginUpgrade.assert_not_called()
+        self.debget._native.assert_not_called()

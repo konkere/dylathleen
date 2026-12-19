@@ -1,16 +1,22 @@
 ![Dylath-Leen - A harbor for Linux applications](/.github/img/dylathleen-preview.png)
 
-[Русская версия](README.ru.md) · [Changes](CHANGELOG.md)
+[Русская версия](README.ru.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 Dylath-Leen is an independently modified fork of [bauh](https://github.com/vinifmor/bauh) by Vinícius Moreira. Its native Python / Qt 5 desktop manages Flatpak, Snap, AppImage, binaries installed with [marcosnils/bin](https://github.com/marcosnils/bin), and third-party DEBs managed by [deb-get](https://github.com/wimpysworld/deb-get). APT and dpkg are outside its catalogue.
 
+![Dylath-Leen in light, dark and Dracula themes with sample packages from all five backends and Picard selected in the inspector](.github/img/dylathleen-themes-en.gif)
+
 ## Install and run
 
-Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) and run `sudo apt install ./dylathleen_0.7.4-1_all.deb` in the download directory. To build from source, run `./packaging/build-deb` and install the DEB from `dist/`. Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
+Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/releases/latest) into a directory containing only that Dylath-Leen package, then run `sudo apt install ./dylathleen_*_all.deb` there. To build the version in this checkout, follow the [local DEB build instructions](CONTRIBUTING.md#build-a-deb). Open **Dylath-Leen** from the desktop menu or run `dylathleen` as your regular user.
 
-Refresh to list installed software, search by name, or filter the list by package manager. Select updates and review them in one summary across package managers. Use `dylathleen --offline` for local inventory, `dylathleen --settings` for format settings and `dylathleen-tray` for notifications. System Flatpak transactions use the system's authorization policy. Snap operations require snapd and may prompt for sudo. Configuration, installed AppImage data and caches use separate dylathleen directories. Existing bauh-managed AppImages are not automatically imported.
+Use `dylathleen --offline` to open the local inventory, `dylathleen --settings` to open settings directly, or `dylathleen-tray` for update notifications. Configuration, installed AppImage data and caches use separate dylathleen directories. Install any AppImages previously managed by bauh that you want to manage in Dylath-Leen.
 
-During bulk updates, the window shows separate progress bars for the current package and the overall queue. The title follows the active package or group. Transfer size and speed appear when the package manager reports them.
+### Upgrading from 0.7.x
+
+Finish any package operations and quit the window and tray. Install the new DEB over the existing package with the same APT command. If you already use the Cloudsmith repository, follow the update instructions below. Start Dylath-Leen again as your regular user. No reset or reimport of managed applications is needed.
+
+On the first normal desktop launch, Dylath-Leen saves a copy of an existing `~/.config/dylathleen/config.yml` in `~/.local/share/dylathleen/preview-migration-v1/` before converting settings. Choose Light, Dark or Dracula under **Settings → Appearance**. External themes are no longer loaded.
 
 ### Optional Cloudsmith APT repository
 
@@ -56,37 +62,46 @@ To update, run `sudo apt-get update` and `sudo apt-get install --only-upgrade dy
 
 Cloudsmith provides free hosting for the [Dylath-Leen package repository](https://app.cloudsmith.com/konkere/r/dylathleen).
 
+## Using the main window
+
+- Use the navigator to show all applications or filter by format. Search the application list and use the catalogue search to find software to install. If a saved inventory is available at launch, it is displayed for reference while the first refresh runs. Applications become actionable once the current inventory is available.
+- Choose **Compact**, **Normal** or **Extended** from **View**. Extended adds an inspector with application details and actions for the current selection. Dylath-Leen remembers the installed list’s sorting and column widths.
+- Mark the updates you want and review them in a single confirmation across formats. Selecting several rows also lets you mark applicable updates, clear their marks or review removal of the selected installed applications. The operation panel shows results and logs. During bulk updates it shows progress for the current package or group and for the entire queue. Transfer size and speed appear when the backend reports them.
+- Open **Backend actions** in the navigator for common actions or select an individual backend. **Settings** has searchable sections, including **Appearance** for the Light, Dark and Dracula themes and **Backends** to enable or configure formats. A missing client has an installation guide where available.
+
 ## AppImage
 
 Search uses a local SQLite snapshot of [AppImageHub](https://appimage.github.io/). The last good snapshot is searchable offline. Each installed x86-64 AppImage tracks its own publisher, release channel and filename rule independently of the catalogue. GitHub releases are fetched on demand. You can set `DYLATHLEEN_GITHUB_TOKEN` in the launching environment to increase the GitHub API allowance. The token is sent only to `api.github.com`.
 
-If an AppImageHub entry lacks a usable source, its details explain what is missing. Choose **From source…** in the row or **Actions → Install AppImage from a source**, then enter the publisher's GitHub repository or a direct HTTPS URL for the file. Use **Install AppImage file** to install a local copy. GitHub provides release history and downgrade candidates. Direct HTTPS sources can detect changes through a strong ETag or Last-Modified value and can be pinned by SHA-256. For detached OpenPGP verification, provide a trusted keyring and have `gpgv` available.
+If an AppImageHub entry lacks a usable source, its details explain what is missing. Choose **From source…** in the row or **Backend actions → AppImage → Install AppImage from a source**, then enter the publisher's GitHub repository or a direct HTTPS URL for the file. Use **Install AppImage file** to install a local copy. GitHub provides release history and downgrade candidates. Direct HTTPS sources can detect changes through a strong ETag or Last-Modified value and can be pinned by SHA-256. For detached OpenPGP verification, provide a trusted keyring and have `gpgv` available.
 
 If a release no longer matches the saved filename rule or matches several files, use **Choose release or build variant** in the application row. Dylath-Leen displays the publisher, version, filename and verified architecture before asking you to confirm. The replacement and new rule are saved together. **Configure AppImage update source** lets you explicitly choose a source or channel. **Upgrade file** remains available for existing installations without a confirmed source. Existing Dylath-Leen installations retain their files and desktop integration during migration.
 
 Open the operation details to follow the download and verification. Rollback confirmation shows the installed and target versions. The tray reports incomplete checks and highlights AppImages that need review. `dylathleen-cli updates --format json --with-status` includes the `incomplete` and `review_required` fields alongside `updates`.
 
-In **Settings → AppImage**, change the directory for managed installations. Dylath-Leen moves the AppImages and their metadata, updates desktop launchers and command links, and keeps their update sources and preferences. Choose a directory that you own, with write access limited to your account, on a filesystem that allows execution. A conflict with an existing installation path stops the move. The AppImageHub snapshot uses an internal 60-minute refresh interval. The explicit catalogue refresh remains available.
+In **Settings → Backends → AppImage**, change the directory for managed installations. Dylath-Leen moves the AppImages and their metadata, updates desktop launchers and command links, and keeps their update sources and preferences. Choose a directory that you own, with write access limited to your account, on a filesystem that allows execution. A conflict with an existing installation path stops the move. The AppImageHub snapshot uses an internal 60-minute refresh interval. The explicit catalogue refresh remains available.
 
 ## System service
 
-The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. Set the interval for periodic package checks in **Settings → General**. The default is 60 minutes and zero turns periodic checks off. The tray checks user managers and reads the system snapshot. The service checks system bin and deb-get on its own timer. Selected deb-get and system bin updates share one Polkit authorization. [Timer, credentials, system directories and security review](docs/system-service.md)
+The inspector shows the last attempt and the last complete check of all checkable installations. Unsupported installations, missing or disabled sources and pinned versions stay visible and do not block that timestamp. A failed check keeps the previous timestamp. In `dylathleen-cli updates --format json --with-status`, the optional `issues` list identifies affected installations, their status and the reason. A check mark after an update can confirm the installed build locally. Its tooltip tells you when the source has not been checked again. The tray keeps known updates visible during partial checks and reports a failed check separately.
+
+The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. Set the interval for periodic package checks in **Settings → Updates**. The default is 60 minutes and zero turns periodic checks off. The tray checks user managers and reads the system snapshot. The service checks system bin and deb-get on its own timer. Selected deb-get and system bin updates share one Polkit authorization. [Timer, credentials, system directories and security review](docs/system-service.md)
 
 For SSH with X11 forwarding, connect with `ssh -X -t host` and run `dylathleen` in the foreground. If no graphical Polkit agent is available, look for the password prompt in the SSH terminal. [SSH authorization](docs/system-service.md#authorization-over-ssh)
 
 ## bin
 
-Install [marcosnils/bin](https://github.com/marcosnils/bin/releases) v0.29.4 or later and make it available in `PATH` or in one of the configured bin directories. Open **Actions → Install from a repository (bin)** and enter the HTTPS repository URL. The dialog supports GitHub, Codeberg and GitLab release attachments for `owner/repo` URLs. Pick a release (the latest stable one is selected initially), a file for your OS and architecture, and, when prompted, the executable inside the archive. Sources, checksums and signatures are filtered out. GitLab assets exposed only through the package registry or release descriptions can be installed with the CLI.
+Install [marcosnils/bin](https://github.com/marcosnils/bin/releases) v0.29.4 or later and make it available in `PATH` or in one of the configured bin directories. Open **Backend actions → bin → Install from a repository (bin)** and enter the HTTPS repository URL. The dialog supports GitHub, Codeberg and GitLab release attachments for `owner/repo` URLs. Pick a release (the latest stable one is selected initially), a file for your OS and architecture, and, when prompted, the executable inside the archive. Sources, checksums and signatures are filtered out. GitLab assets exposed only through the package registry or release descriptions can be installed with the CLI.
 
 Choose a user installation (`~/.local/bin` by default) or a system installation (`/usr/local/bin`). The table shows both scopes and exposes pin and unpin in the row menu. System entries appear automatically. If an unregistered binary matches the downloaded release, Dylath-Leen registers it in place. A different file is replaced only after confirmation. Release downloads run as the desktop user and dylathleend commits system changes after Polkit authorization.
 
-Edit the directories in **Settings → bin** to move the files registered in each changed scope. The migration updates absolute paths and the CLI's default directory. A destination conflict or a locally replaced binary stops that scope's migration. If you change both fields, each scope is saved independently. Add the destination to your shell's `PATH` to launch commands by name after moving them.
+Edit the directories in **Settings → Backends → bin** to move the files registered in each changed scope. The migration updates absolute paths and the CLI's default directory. A destination conflict or a locally replaced binary stops that scope's migration. If you change both fields, each scope is saved independently. Add the destination to your shell's `PATH` to launch commands by name after moving them.
 
 The normal update view uses `bin update --dry-run`. Selecting an older release leaves it eligible for updates. Use **Pin version** to hold it. If bin cannot reuse the previous asset or archive member, Dylath-Leen asks for a new choice for the supported repository hosts. For other existing providers, update selection is limited to what bin can resolve without a prompt. Use the native CLI for provider-specific commands and unsupported archive layouts. Keep Dylath-Leen and the bin CLI from modifying the same registry concurrently.
 
 ## deb-get
 
-Install deb-get separately. Open **Actions → Browse the deb-get catalogue**, or enter `deb-get` in the main search box. The manager supports installation, selective and bulk upgrades, reinstall, remove and purge for deb-get applications. Use **Refresh deb-get catalogue** on a fresh installation. APT/PPA candidates are labelled as local index data. The update summary covers the selected recipes and new dependencies. For installation, reinstallation, removal and purge, review the individual APT plan. Use **Manage local deb-get recipes** or **Generate a deb-get recipe from releases** to work with local Bash recipes. [Details and manual checks](docs/deb-get.md)
+Install deb-get separately. Open **Backend actions → deb-get → Browse the deb-get catalogue**, or enter `deb-get` in the main search box. The manager supports installation, selective and bulk upgrades, reinstall, remove and purge for deb-get applications. Use **Refresh deb-get catalogue** on a fresh installation. APT/PPA candidates are labelled as local index data. The update summary covers the selected recipes and new dependencies. For installation, reinstallation, removal and purge, review the individual APT plan. Use **Manage local deb-get recipes** or **Generate a deb-get recipe from releases** to work with local Bash recipes. [Details and manual checks](docs/deb-get.md)
 
 If GitHub is unavailable during a background check, the service can use its last usable release metadata and marks candidates as **Cached update**. During the outage, a row without a known candidate shows **Check failed**. [Background checks and cache](docs/system-service.md#periodic-checks)
 
@@ -104,26 +119,33 @@ The bin dialog starts with the registered executable path. For deb-get, the exec
 
 For Snap, choose an interactive command from the package when several are available. Automatic mode uses the desktop entry or Snap metadata. If the result is inconclusive, choose graphical or terminal mode yourself. Console apps such as `btop` can open in a terminal, and services are omitted from the command list.
 
-The **?** window for installed deb-get applications shows the paths from dpkg, detected executables, the command with arguments and available desktop files. Use the eye icon to expand file lists and the copy buttons to copy paths or the command.
+The **Information** action for installed deb-get applications shows the paths from dpkg, detected executables, the command with arguments and available desktop files. Use the eye icon to expand file lists and the copy buttons to copy paths or the command.
 
 ## Snap updates
 
-Use the green update toggles to select Snap packages for an update, or choose **Update** in a row to update one package. Dylath-Leen respects **Ignore updates** and follows each installed snap's tracking channel. The main window and tray share update results from snapd, including new revisions with the same version. The window shows progress and refreshes the installed revision when snapd finishes.
+Mark the available updates for the Snap packages you want to update, or choose **Update** in a row to update one package. Dylath-Leen respects **Ignore updates** and follows each installed snap's tracking channel. The main window and tray share update results from snapd, including new revisions with the same version. The window shows progress and refreshes the installed revision when snapd finishes.
 
-If snapd becomes unavailable during an update, Dylath-Leen reconnects to the same change. **Cancel** stops observation. To resume monitoring a pending change, choose **Actions → Observe pending Snap changes**.
+If snapd becomes unavailable during an update, Dylath-Leen reconnects to the same change. **Stop observing** disconnects Dylath-Leen from the change. The operation may continue in snapd. To resume monitoring a pending change, choose **Backend actions → Snap → Observe pending Snap changes**.
 
 **Choose a channel during installation** controls the choice offered when installing a snap. Use **Change channel** in the row menu to change the tracking channel of an installed snap.
 
-## Flatpak updates
+To review unused Snap content components, open **Backend actions → Snap → Optional Snap cleanup**. An app removal can also offer cleanup of related components. Choose which eligible components to remove. Dylath-Leen checks dependencies before removing them.
 
+## Flatpak
+
+Use **Backend actions → Flatpak → Install file** to install a local `.flatpak` bundle or `.flatpakref` file. Choose the user or system installation and review the plan. System Flatpak operations use Flatpak’s own authorization policy. **Clean up unused Flatpak runtimes…** lets you review and select unused runtimes and extensions in the relevant installation.
+
+For installed Snap and Flatpak components, **Uses** and **Used by** show dependencies when available. They open in the Extended inspector or next to the table in the other views. Flatpak dependency lists are scoped to the corresponding installation.
 
 The inventory joins installed deployments to the remote update list by user/system scope, origin and typed ref (including architecture and branch). Flatpak supplies the installed version, active commit, target commit and the remote catalogue's release label. A changed commit with an unchanged reported version is a build update. An absent label, a failed catalogue refresh or a numerically older catalogue version yields an unknown target. A catalogue label is publisher metadata and can lag the actual commit. The displayed preview describes the last refresh. Flatpak resolves the transaction again when applying it.
 
 ## Formats and platform targets
 
-Flatpak 1.12 or newer is required. Configure a Flatpak remote for the desired installation. Snap needs a running snapd. Network services, catalogue availability and desktop authorization affect individual transactions.
+The project targets Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13. Flatpak requires version 1.12 or newer and a configured remote for catalogue search. Snap requires a running snapd and may prompt for sudo. Managed AppImages are x86-64. Network services, catalogue availability and desktop authorization affect individual transactions.
 
-CI targets Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13. Run `/usr/bin/python3 -m unittest discover` with the system dependencies installed. The build accepts SOURCE_DATE_EPOCH and uses a fixed default for repeatable archives. CI produces downloadable build artifacts. See [implementation notes](docs/iteration-1.md) for limitations and outstanding work.
+## Languages
+
+English and Russian are the maintained interface languages. Catalan, Simplified Chinese, French, German, Italian, Portuguese, Spanish and Turkish build on translations inherited from bauh. Machine-assisted additions complete the string catalogues for the main interface, About, the tray and all five backends. These eight languages are marked as unreviewed in **Settings → General**. They have not received manual language review. Corrections from native speakers are welcome. [Translation guide](CONTRIBUTING.md#translations)
 
 ## License
 

@@ -1,112 +1,113 @@
-from dylathleen.view.core.gems import SUPPORTED
+from html import escape
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QVBoxLayout, QDialog, QLabel, QWidget, QHBoxLayout, QSizePolicy, QApplication
+from PyQt5.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from dylathleen import __version__, DISPLAY_NAME, ROOT_DIR
+from dylathleen import ROOT_DIR
 from dylathleen.context import generate_i18n
+from dylathleen.view.core.gems import SUPPORTED
+from dylathleen.view.core.profile import get_profile
+from dylathleen.view.qt.pages import WorkspacePage
+from dylathleen.view.qt.qt_utils import dialog_body, fit_dialog
 from dylathleen.view.util import resource
 
 PROJECT_URL = 'https://github.com/konkere/dylathleen'
 LICENSE_URL = PROJECT_URL + '/blob/main/LICENSE'
 
 
-class AboutDialog(QDialog):
+class AboutLabel(QLabel):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.hasHeightForWidth():
+            self.setMinimumHeight(self.heightForWidth(self.width()))
 
-    def __init__(self, app_config: dict):
-        super(AboutDialog, self).__init__()
+
+class AboutContent(QWidget):
+    """The main workspace and the standalone tray share the same information."""
+    def __init__(self, app_config):
+        super().__init__()
+        self.setObjectName('about_content')
         i18n = generate_i18n(app_config, resource.get_path('locale/about'))
-        self.setWindowTitle('{} ({})'.format(i18n['about.title'].capitalize(), DISPLAY_NAME))
-        layout = QVBoxLayout()
-        self.setLayout(layout)
+        profile = get_profile()
+        self.title = i18n['about.title'].capitalize()
+        layout = QVBoxLayout(self)
+        layout.setSpacing(6)
+        layout.setContentsMargins(12, 16, 12, 16)
+        layout.addStretch()
 
-        logo_container = QWidget()
-        logo_container.setObjectName('logo_container')
-        logo_container.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
-        logo_container.setLayout(QHBoxLayout())
+        def label(name, text, url=None):
+            item = AboutLabel()
+            item.setObjectName(name)
+            item.setAlignment(Qt.AlignCenter)
+            item.setWordWrap(True)
+            if url:
+                item.setTextFormat(Qt.RichText)
+                item.setTextInteractionFlags(Qt.TextBrowserInteraction)
+                item.setOpenExternalLinks(True)
+                item.setText(f'<a href="{url}">{escape(text)}</a>')
+            else:
+                item.setTextFormat(Qt.PlainText)
+                item.setText(text)
+            layout.addWidget(item)
+            return item
 
-        label_logo = QLabel()
-        label_logo.setObjectName('logo')
-        label_logo.setFixedSize(64, 64)
-        label_logo.setPixmap(QIcon(resource.get_path('img/logo.svg')).pixmap(64, 64))
+        logo = label('logo', '')
+        logo.setPixmap(QIcon(resource.get_path('img/logo.svg')).pixmap(64, 64))
+        label('app_name', profile.title)
+        label('app_version', i18n['about.version'] + ' ' + profile.version)
+        label('app_description', 'A harbor for Linux applications.')
 
-        logo_container.layout().addWidget(label_logo)
-        layout.addWidget(logo_container)
-
-        label_name = QLabel(DISPLAY_NAME)
-        label_name.setObjectName('app_name')
-        layout.addWidget(label_name)
-
-        label_version = QLabel(i18n['about.version'].lower() + ' ' + __version__)
-        label_version.setObjectName('app_version')
-        layout.addWidget(label_version)
-
-        layout.addWidget(QLabel(''))
-
-        line_desc = QLabel("A harbor for Linux applications.")
-        line_desc.setObjectName('app_description')
-        layout.addWidget(line_desc)
-
-        layout.addWidget(QLabel(''))
-
-        available_gems = [f'{ROOT_DIR}/gems/{name}' for name in SUPPORTED]
-        available_gems.sort()
-
-        gems_widget = QWidget()
-        gems_widget.setLayout(QHBoxLayout())
-
-        gems_widget.layout().addWidget(QLabel())
-        gem_logo_size = int(0.032552083 * QApplication.primaryScreen().size().height())
-
-        for gem_path in available_gems:
+        gems = QHBoxLayout()
+        gems.addStretch()
+        for name in sorted(SUPPORTED):
             icon = QLabel()
             icon.setObjectName('gem_logo')
-            icon_path = gem_path + '/resources/img/{}.svg'.format(gem_path.split('/')[-1])
-            icon.setPixmap(QIcon(icon_path).pixmap(gem_logo_size, gem_logo_size))
-            gems_widget.layout().addWidget(icon)
+            icon.setAccessibleName(name)
+            icon.setToolTip(name)
+            icon.setPixmap(QIcon(f'{ROOT_DIR}/gems/{name}/resources/img/{name}.svg').pixmap(32, 32))
+            gems.addWidget(icon)
+        gems.addStretch()
+        layout.addLayout(gems)
 
-        gems_widget.layout().addWidget(QLabel())
+        layout.addSpacing(8)
+        label('app_more_information', i18n['about.info.link'])
+        label('project_link', PROJECT_URL, PROJECT_URL)
+        label('app_license', i18n['about.info.license'], LICENSE_URL)
+        for topic in ('trouble', 'rate'):
+            layout.addSpacing(8)
+            label(f'app_{topic}_question', i18n[f'about.info.{topic}.question'])
+            label(f'app_{topic}_answer', i18n[f'about.info.{topic}.answer'])
+        layout.addStretch()
 
-        layout.addWidget(gems_widget)
-        layout.addWidget(QLabel(''))
 
-        label_more_info = QLabel()
-        label_more_info.setObjectName('app_more_information')
-        label_more_info.setText(i18n['about.info.link'] + " <a href='{url}'>{url}</a>".format(url=PROJECT_URL))
-        label_more_info.setOpenExternalLinks(True)
-        layout.addWidget(label_more_info)
+class AboutPage(WorkspacePage):
+    def __init__(self, window):
+        super().__init__(window)
+        self.setObjectName('about_page')
+        layout = QVBoxLayout(self)
+        content = AboutContent(window.config)
+        self.scroll = QScrollArea()
+        self.scroll.setAccessibleName(content.title)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(content)
+        layout.addWidget(self.scroll)
+        back = QPushButton('‹  ' + window.i18n['actions.applications'])
+        back.clicked.connect(self.back)
+        layout.addWidget(back)
+        self.setFocusProxy(back)
 
-        label_license = QLabel()
-        label_license.setObjectName('app_license')
-        label_license.setText("<a href='{}'>{}</a>".format(LICENSE_URL, i18n['about.info.license']))
-        label_license.setOpenExternalLinks(True)
-        layout.addWidget(label_license)
 
-        layout.addWidget(QLabel(''))
-
-        label_trouble_question = QLabel(i18n['about.info.trouble.question'])
-        label_trouble_question.setObjectName('app_trouble_question')
-
-        layout.addWidget(label_trouble_question)
-
-        label_trouble_answer = QLabel(i18n['about.info.trouble.answer'])
-        label_trouble_answer.setObjectName('app_trouble_answer')
-
-        layout.addWidget(label_trouble_answer)
-
-        layout.addWidget(QLabel(''))
-
-        label_rate_question = QLabel(i18n['about.info.rate.question'])
-        label_rate_question.setObjectName('app_rate_question')
-        layout.addWidget(label_rate_question)
-
-        label_rate_answer = QLabel(i18n['about.info.rate.answer'])
-        label_rate_answer.setObjectName('app_rate_answer')
-        layout.addWidget(label_rate_answer)
-
-        layout.addWidget(QLabel(''))
-
-        self.adjustSize()
+class AboutDialog(QDialog):
+    """The tray can run without a main window."""
+    def __init__(self, app_config: dict):
+        super().__init__()
+        content = AboutContent(app_config)
+        self.setWindowTitle(f'{content.title} ({get_profile().title})')
+        QVBoxLayout(self)
+        scroll = dialog_body(self, content)
+        fit_dialog(self, scroll)
         self.setFixedSize(self.size())
 
     def closeEvent(self, event):

@@ -1,4 +1,3 @@
-import os
 from html import escape
 import time
 import traceback
@@ -7,9 +6,7 @@ from subprocess import SubprocessError
 from threading import Thread
 from typing import List, Tuple, Optional, Dict, Type, Iterable
 
-from PyQt5.QtWidgets import QApplication, QStyleFactory
-
-from dylathleen import ROOT_DIR, __app_name__
+from dylathleen import ROOT_DIR
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.api.abstract.controller import SoftwareManager, SettingsController, SettingsView
 from dylathleen.api.abstract.view import TabComponent, InputOption, TextComponent, MultipleSelectComponent, \
@@ -20,7 +17,26 @@ from dylathleen.daemon.client import configure_timer
 from dylathleen.commons.view_utils import new_select
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.downloader import AdaptableFileDownloader
+from dylathleen.view.core.profile import get_profile
 from dylathleen.view.util import translation
+
+
+def backend_key(manager):
+    return manager.__module__.split('.')[-2]
+
+
+def backend_name(key, i18n):
+    return i18n.get(f'gem.{key}.label', key.capitalize())
+
+
+def backend_icon(key):
+    return f'{ROOT_DIR}/gems/{key}/resources/img/{key}.svg'
+
+
+class InterfacePanel(PanelComponent):
+    def __init__(self, form, ui):
+        super().__init__([form], id_='interface')
+        self.appearance = {key: ui.get(key) for key in ('theme', 'font_family', 'font_style', 'font_size')}
 
 
 class GenericSettingsManager(SettingsController):
@@ -34,6 +50,7 @@ class GenericSettingsManager(SettingsController):
         self.logger = context.logger
         self.file_downloader = self.context.file_downloader
         self.configman = configman
+        self.preview = get_profile().preview
         self._settings_views: Optional[Dict[Type, List[SettingsView]]] = None
 
     def get_settings(self) -> TabGroupComponent:
@@ -45,7 +62,7 @@ class GenericSettingsManager(SettingsController):
 
         for man in self.managers:
             can_work, reason_not_work = man.can_work()
-            modname = man.__module__.split('.')[-2]
+            modname = backend_key(man)
 
             man_settings = man.get_settings() if can_work else None
             if man_settings:
@@ -53,32 +70,33 @@ class GenericSettingsManager(SettingsController):
                     icon_path = view.icon_path
 
                     if not icon_path:
-                        icon_path = f"{ROOT_DIR}/gems/{modname}/resources/img/{modname}.svg"
+                        icon_path = backend_icon(modname)
 
-                    tab_name = view.label if view.label else self.i18n.get(f'gem.{modname}.label', modname.capitalize())
-                    gem_tabs.append(TabComponent(label=tab_name, content=view.component, icon_path=icon_path))
+                    tab_name = view.label if view.label else backend_name(modname, self.i18n)
+                    gem_tabs.append(TabComponent(label=tab_name, content=view.component, icon_path=icon_path,
+                                                 id_=f'backend.{modname}.{len(gem_tabs)}'))
 
                     views = self._settings_views.get(man.__class__, list())
                     self._settings_views[man.__class__] = views
                     views.append(view)
 
             help_tip = reason_not_work if not can_work and reason_not_work else self.i18n.get(f'gem.{modname}.info')
-            opt = InputOption(label=self.i18n.get(f'gem.{modname}.label', modname.capitalize()),
+            opt = InputOption(label=backend_name(modname, self.i18n),
                               tooltip=help_tip,
                               value=modname,
-                              icon_path=f'{ROOT_DIR}/gems/{modname}/resources/img/{modname}.svg',
+                              icon_path=backend_icon(modname),
                               read_only=not can_work,
                               extra_properties={'warning': 'true'} if not can_work else None)
             gem_opts.append(opt)
 
-            if man.is_enabled() and man in self.working_managers:
+            if man.is_enabled():
                 def_gem_opts.add(opt)
 
         core_config = self.configman.get_config()
 
         if gem_opts:
             type_help = TextComponent(html=self.i18n['core.config.types.tip'])
-            gem_opts.sort(key=lambda o: o.value)
+            gem_opts.sort(key=lambda o: o.label.casefold())
             gem_selector = MultipleSelectComponent(label=None,
                                                    tooltip=None,
                                                    options=gem_opts,
@@ -91,7 +109,8 @@ class GenericSettingsManager(SettingsController):
 
         tabs.append(self._gen_general_settings(core_config))
         tabs.append(self._gen_interface_settings(core_config))
-        tabs.append(self._gen_tray_settings(core_config))
+        if not self.preview:
+            tabs.append(self._gen_tray_settings(core_config))
         tabs.append(self._gen_adv_settings(core_config))
 
         for tab in gem_tabs:
@@ -175,8 +194,8 @@ class GenericSettingsManager(SettingsController):
 
         up_path = str(core_config['ui']['tray']['updates_icon']) if core_config['ui']['tray']['updates_icon'] else None
         select_up_icon = FileChooserComponent(id_='up_icon',
-                                              label=self.i18n["core.config.ui.tray.updates_icon"].capitalize(),
-                                              tooltip=self.i18n["core.config.ui.tray.updates_icon.tip"].capitalize(),
+                                              label=self.i18n["core.config.ui.tray.updates_icon"],
+                                              tooltip=self.i18n["core.config.ui.tray.updates_icon.tip"],
                                               file_path=up_path,
                                               allowed_extensions=allowed_exts)
 
@@ -208,38 +227,6 @@ class GenericSettingsManager(SettingsController):
                                            tooltip=self.i18n['core.config.ui.scale_factor.tip'],
                                            min_value=100, max_value=400, step_value=5, value=int(scale * 100))
 
-        if not core_config['ui']['qt_style']:
-            cur_style = QApplication.instance().property('qt_style')
-        else:
-            cur_style = core_config['ui']['qt_style']
-
-        style_opts = [InputOption(label=s.capitalize(), value=s.lower()) for s in QStyleFactory.keys()]
-
-        default_style = [o for o in style_opts if o.value == cur_style]
-
-        if not default_style:
-            if cur_style:
-                default_style = InputOption(label=cur_style, value=cur_style)
-                style_opts.append(default_style)
-            else:
-                default_style = style_opts[0]
-        else:
-            default_style = default_style[0]
-
-        select_style = SingleSelectComponent(label=self.i18n['style'].capitalize(),
-                                             tooltip=self.i18n['core.config.ui.qt_style.tooltip'],
-                                             options=style_opts,
-                                             default_option=default_style,
-                                             type_=SelectViewType.COMBO,
-                                             alignment=ViewComponentAlignment.CENTER,
-                                             id_="style")
-
-        systheme_tip = self.i18n['core.config.ui.system_theme.tip'].format(app=__app_name__)
-        select_system_theme = self._gen_bool_component(label=self.i18n['core.config.ui.system_theme'],
-                                                       tooltip=systheme_tip,
-                                                       value=bool(core_config['ui']['system_theme']),
-                                                       id_='system_theme')
-
         input_maxd = TextInputComponent(label=self.i18n['core.config.ui.max_displayed'],
                                         tooltip=self.i18n['core.config.ui.max_displayed.tip'],
                                         only_int=True,
@@ -252,15 +239,18 @@ class GenericSettingsManager(SettingsController):
                                                  value=core_config['download']['icons'])
 
         sub_comps = [FormComponent([select_hdpi, select_ascale, select_scale,
-                                    select_dicons, select_system_theme,
-                                    select_style, input_maxd], spaces=False)]
+                                    select_dicons, input_maxd], spaces=False)]
 
         return TabComponent(self.i18n['core.config.tab.ui'].capitalize(),
-                            PanelComponent(sub_comps, id_='interface'), None, 'core.ui')
+                            InterfacePanel(sub_comps[0], core_config['ui']), None, 'core.ui')
 
     def _gen_general_settings(self, core_config: dict) -> TabComponent:
-        locale_keys = translation.get_available_keys()
-        locale_opts = [InputOption(label=self.i18n[f'locale.{k}'].capitalize(), value=k) for k in locale_keys]
+        locale_opts = []
+        for key in translation.get_available_keys():
+            label = self.i18n[f'locale.{key}'].capitalize()
+            if key not in ('en', 'ru'):
+                label = self.i18n['locale.unreviewed'].format(language=label)
+            locale_opts.append(InputOption(label=label, value=key))
 
         current_locale = None
 
@@ -283,13 +273,13 @@ class GenericSettingsManager(SettingsController):
                                            alignment=ViewComponentAlignment.CENTER,
                                            id_='locale')
 
-        sel_store_pwd = self._gen_bool_component(label=self.i18n['core.config.store_password'].capitalize(),
-                                                 tooltip=self.i18n['core.config.store_password.tip'].capitalize(),
+        sel_store_pwd = self._gen_bool_component(label=self.i18n['core.config.store_password'],
+                                                 tooltip=self.i18n['core.config.store_password.tip'],
                                                  id_="store_pwd",
                                                  value=bool(core_config['store_root_password']))
 
-        notify_tip = self.i18n['core.config.system.notifications.tip'].capitalize()
-        sel_sys_notify = self._gen_bool_component(label=self.i18n['core.config.system.notifications'].capitalize(),
+        notify_tip = self.i18n['core.config.system.notifications.tip']
+        sel_sys_notify = self._gen_bool_component(label=self.i18n['core.config.system.notifications'],
                                                   tooltip=notify_tip,
                                                   value=bool(core_config['system']['notifications']),
                                                   id_="sys_notify")
@@ -299,26 +289,25 @@ class GenericSettingsManager(SettingsController):
                                                  value=bool(core_config['boot']['load_apps']),
                                                  id_='boot.load_apps')
 
-        inp_reboot = new_select(label=self.i18n['core.config.updates.reboot'],
-                                tip=self.i18n['core.config.updates.reboot.tip'],
-                                id_='ask_for_reboot',
-                                max_width=None,
-                                value=bool(core_config['updates']['ask_for_reboot']),
-                                opts=[(self.i18n['ask'].capitalize(), True, None),
-                                      (self.i18n['no'].capitalize(), False, None)])
-
+        system_interval = None
         try:
             system_interval = system_minutes()
-            value = str(system_interval if system_interval is not None else self.configman.local_update_interval())
+            if system_interval is None:
+                interval_config = CoreConfigManager(stable=True) if self.preview else self.configman
+                value = str(interval_config.local_update_interval())
+            else:
+                value = str(system_interval)
         except (OSError, SubprocessError):
             self.logger.warning('Could not read the system update interval', exc_info=True)
             value = ''
         self._shown_update_interval = value
+        interval_tip = 'core.config.updates.interval.shared' if self.preview else 'core.config.updates.interval.tip'
         interval = TextInputComponent(label=self.i18n['core.config.updates.interval'],
-                                      tooltip=self.i18n['core.config.updates.interval.tip'],
+                                      tooltip=self.i18n[interval_tip],
+                                      read_only=self.preview and system_interval is None,
                                       only_int=True, id_='updates_interval',
                                       value=value)
-        inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, inp_reboot, interval]
+        inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, interval]
         panel = PanelComponent([FormComponent(inputs, spaces=False)], id_='general')
         return TabComponent(self.i18n['core.config.tab.general'].capitalize(), panel, None, 'core.gen')
 
@@ -338,29 +327,31 @@ class GenericSettingsManager(SettingsController):
     def _save_settings(self, general: PanelComponent,
                        advanced: PanelComponent,
                        ui: PanelComponent,
-                       tray: PanelComponent,
-                       gems_panel: PanelComponent) -> Tuple[bool, Optional[List[str]]]:
+                       tray: Optional[PanelComponent],
+                       gems_panel: Optional[PanelComponent]) -> Tuple[bool, Optional[List[str]]]:
         core_config = self.configman.get_config()
 
         # general
         gen_form = general.get_component_by_idx(0, FormComponent)
         try:
-            interval = gen_form.get_component('updates_interval', TextInputComponent).get_int_value()
-        except ValueError:
-            interval = None
-        if not valid_minutes(interval):
-            return False, [self.i18n['core.config.updates.interval.invalid']]
-        try:
             system_interval = system_minutes()
         except (OSError, SubprocessError) as error:
             return False, [escape(str(error))]
-        actual_interval = self.configman.local_update_interval() if system_interval is None else system_interval
-        if str(interval) == self._shown_update_interval:
-            interval = actual_interval
-        elif interval != actual_interval and str(actual_interval) != self._shown_update_interval:
-            return False, [self.i18n['core.config.updates.interval.changed']]
-        if system_interval is None:
-            core_config['updates']['periodic_interval'] = interval
+        interval = system_interval
+        if not self.preview or system_interval is not None:
+            try:
+                interval = gen_form.get_component('updates_interval', TextInputComponent).get_int_value()
+            except ValueError:
+                interval = None
+            if not valid_minutes(interval):
+                return False, [self.i18n['core.config.updates.interval.invalid']]
+            actual_interval = self.configman.local_update_interval() if system_interval is None else system_interval
+            if str(interval) == self._shown_update_interval:
+                interval = actual_interval
+            elif interval != actual_interval and str(actual_interval) != self._shown_update_interval:
+                return False, [self.i18n['core.config.updates.interval.changed']]
+            if system_interval is None:
+                core_config['updates']['periodic_interval'] = interval
 
         locale = gen_form.get_component('locale', SingleSelectComponent).get_selected()
 
@@ -372,9 +363,6 @@ class GenericSettingsManager(SettingsController):
 
         store_root_pwd = gen_form.get_component('store_pwd', SingleSelectComponent).get_selected()
         core_config['store_root_password'] = store_root_pwd
-
-        ask_reboot = gen_form.get_component('ask_for_reboot', SingleSelectComponent).get_selected()
-        core_config['updates']['ask_for_reboot'] = ask_reboot
 
         load_apps = gen_form.get_component('boot.load_apps', SingleSelectComponent).get_selected()
         core_config['boot']['load_apps'] = load_apps
@@ -409,13 +397,12 @@ class GenericSettingsManager(SettingsController):
         core_config['disk']['trim']['after_upgrade'] = trim_after_upgrade
 
         # tray
-        tray_form = tray.get_component_by_idx(0, FormComponent)
-
-        def_icon_path = tray_form.get_component('def_icon', FileChooserComponent).file_path
-        core_config['ui']['tray']['default_icon'] = def_icon_path if def_icon_path else None
-
-        up_icon_path = tray_form.get_component('up_icon', FileChooserComponent).file_path
-        core_config['ui']['tray']['updates_icon'] = up_icon_path if up_icon_path else None
+        if tray is not None:
+            tray_form = tray.get_component_by_idx(0, FormComponent)
+            def_icon_path = tray_form.get_component('def_icon', FileChooserComponent).file_path
+            core_config['ui']['tray']['default_icon'] = def_icon_path or None
+            up_icon_path = tray_form.get_component('up_icon', FileChooserComponent).file_path
+            core_config['ui']['tray']['updates_icon'] = up_icon_path or None
 
         # ui
         ui_form = ui.get_component_by_idx(0, FormComponent)
@@ -423,51 +410,29 @@ class GenericSettingsManager(SettingsController):
         core_config['download']['icons'] = ui_form.get_component('down_icons', SingleSelectComponent).get_selected()
         core_config['ui']['hdpi'] = ui_form.get_component('hdpi', SingleSelectComponent).get_selected()
 
-        previous_autoscale = core_config['ui']['auto_scale']
-
+        core_config['ui'].update(ui.appearance)
         core_config['ui']['auto_scale'] = ui_form.get_component('auto_scale', SingleSelectComponent).get_selected()
-
-        if previous_autoscale and not core_config['ui']['auto_scale']:
-            self.logger.info("Deleting environment variable QT_AUTO_SCREEN_SCALE_FACTOR")
-            os.environ.pop('QT_AUTO_SCREEN_SCALE_FACTOR', None)
 
         core_config['ui']['scale_factor'] = ui_form.get_component('scalef').value / 100
 
         table_max = ui_form.get_component('table_max', TextInputComponent).get_int_value()
         core_config['ui']['table']['max_displayed'] = table_max
 
-        style = ui_form.get_component('style', SingleSelectComponent).get_selected()
-
-        if core_config['ui']['qt_style']:
-            cur_style = core_config['ui']['qt_style']
-        else:
-            cur_style = QApplication.instance().property('qt_style')
-
-        if style != cur_style:
-            core_config['ui']['qt_style'] = style
-            QApplication.instance().setProperty('qt_style', style)
-
-        core_config['ui']['system_theme'] = ui_form.get_component('system_theme', SingleSelectComponent).get_selected()
-
         # gems
-        checked_gems = gems_panel.components[1].get_component('gems', MultipleSelectComponent).get_selected_values()
+        if gems_panel is not None:
+            checked_gems = gems_panel.components[1].get_component('gems', MultipleSelectComponent).get_selected_values()
 
-        for man in self.managers:
-            modname = man.__module__.split('.')[-2]
-            enabled = modname in checked_gems
-            man.set_enabled(enabled)
-
-        if core_config['gems'] is None and len(checked_gems) == len(self.managers):
-            sel_gems = None
-        else:
-            sel_gems = checked_gems
-
-        core_config['gems'] = sel_gems
+            defaults = {backend_key(man) for man in self.managers if man.is_default_enabled()}
+            if core_config['gems'] is not None or set(checked_gems) != defaults:
+                core_config['gems'] = sorted(checked_gems)
 
         try:
             self.configman.save_config(core_config)
             if system_interval is not None and interval != system_interval:
                 configure_timer(interval)
+            if gems_panel is not None:
+                for man in self.managers:
+                    man.set_enabled(backend_key(man) in checked_gems)
             return True, None
         except Exception as error:
             return False, [escape(str(error))]
@@ -495,11 +460,12 @@ class GenericSettingsManager(SettingsController):
         success = False
 
         try:
+            types = tabs.get_tab('core.types')
             success, errors = self._save_settings(general=tabs.get_tab('core.gen').get_content(PanelComponent),
                                                   advanced=tabs.get_tab('core.adv').get_content(PanelComponent),
-                                                  tray=tabs.get_tab('core.tray').get_content(PanelComponent),
+                                                  tray=None if self.preview else tabs.get_tab('core.tray').get_content(PanelComponent),
                                                   ui=tabs.get_tab('core.ui').get_content(PanelComponent),
-                                                  gems_panel=tabs.get_tab('core.types').get_content(PanelComponent))
+                                                  gems_panel=types.get_content() if types else None)
             if errors:
                 warnings.extend(errors)
 
