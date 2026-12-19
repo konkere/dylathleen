@@ -8,3 +8,4 @@ notification.updates={} обновлений доступно
 tray.warning.update_available=Новая версия {} доступна ({})
 tray.warning.incomplete=Проверка обновлений не завершена.
 tray.warning.appimage_review=Требуется уточнить источник или вариант сборки AppImage. Откройте Dylath-Leen для выбора.
+tray.warning.failed=Не удалось получить результаты проверки обновлений.

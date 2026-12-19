@@ -8,3 +8,4 @@ notification.updates={} Aktualisierungen verfügbar
 tray.warning.update_available=Neue Version von {} verfügbar ({})
 tray.warning.incomplete=Aktualisierungsprüfung unvollständig.
 tray.warning.appimage_review=Eine AppImage-Quelle oder Build-Variante muss überprüft werden. Öffnen Sie Dylath-Leen, um sie auszuwählen.
+tray.warning.failed=Die Ergebnisse der Aktualisierungsprüfung konnten nicht abgerufen werden.

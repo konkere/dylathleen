@@ -8,3 +8,4 @@ notification.updates={} actualitzacions disponibles
 tray.warning.update_available=Hi ha una versió nova de {} disponible ({})
 tray.warning.incomplete=Comprovació d’actualitzacions incompleta.
 tray.warning.appimage_review=Cal revisar la font o la variant de compilació d’una AppImage. Obre Dylath-Leen per triar-la.
+tray.warning.failed=No s’han pogut obtenir els resultats de la comprovació d’actualitzacions.

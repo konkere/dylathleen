@@ -8,3 +8,4 @@ notification.updates={} available updates
 tray.warning.update_available=New {} version available ({})
 tray.warning.incomplete=Update check incomplete.
 tray.warning.appimage_review=An AppImage source or build variant needs review. Open Dylath-Leen to choose.
+tray.warning.failed=Could not retrieve update check results.

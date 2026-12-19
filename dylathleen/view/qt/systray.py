@@ -2,12 +2,11 @@ import json
 import logging
 import os
 import shutil
-import shlex
 import sys
 import time
 from io import StringIO
 from pathlib import Path
-from subprocess import Popen, SubprocessError
+from subprocess import Popen, SubprocessError, run
 from threading import Lock
 from typing import List, Optional, Tuple
 
@@ -19,7 +18,6 @@ from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 from dylathleen import __app_name__, DISPLAY_NAME
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.api.http import HttpClient
-from dylathleen.commons import system
 from dylathleen.commons.update_schedule import current_minutes
 from dylathleen.context import apply_font, generate_i18n, set_theme
 from dylathleen.view.core.config import CoreConfigManager
@@ -42,24 +40,32 @@ def list_updates(logger: logging.Logger) -> Optional[Tuple[List[PackageUpdate], 
     if not cli_path:
         logger.warning('"%s" seems not to be installed', CLI_NAME)
         return None
-    exitcode, output = system.execute(f'{shlex.quote(cli_path)} updates -f json --with-status --system-snapshot')
-    if exitcode != 0:
-        logger.warning('Command "%s updates" returned exit code %s', CLI_NAME, exitcode)
+    process = run([cli_path, 'updates', '-f', 'json', '--with-status', '--system-snapshot'], capture_output=True)
+    if process.returncode:
+        logger.warning('Command "%s updates" returned exit code %s', CLI_NAME, process.returncode)
         return None
     try:
-        result = json.loads(output)
-        updates = [PackageUpdate(pkg_id=u['id'], name=u['name'], version=u['version'], pkg_type=u['type'],
-                                 revision=u.get('revision'))
-                   for u in result['updates']]
-        return updates, bool(result['incomplete']), bool(result.get('review_required'))
+        result = json.loads(process.stdout)
+        incomplete = result['incomplete']
+        review = result.get('review_required', False)
+        if not (isinstance(result['updates'], list) and isinstance(incomplete, bool) and isinstance(review, bool)):
+            raise ValueError
+        updates = []
+        for item in result['updates']:
+            if not isinstance(item['type'], str) or not item['type']:
+                raise ValueError
+            updates.append(PackageUpdate(pkg_id=item['id'], name=item['name'], version=item['version'],
+                                         pkg_type=item['type'], revision=item.get('revision')))
+        return updates, incomplete, review
     except (ValueError, KeyError, TypeError):
-        logger.warning('Command "%s updates" returned invalid JSON', CLI_NAME)
+        logger.warning('Command "%s updates" returned an invalid report', CLI_NAME)
         return None
 
 
 class UpdateCheck(QThread):
 
     signal = pyqtSignal(list, bool, bool)
+    failed = pyqtSignal()
 
     def __init__(self, logger: logging.Logger, parent=None):
         super().__init__(parent)
@@ -78,10 +84,13 @@ class UpdateCheck(QThread):
                 if requested or (minutes and (last_check is None or time.monotonic() - last_check >= minutes * 60)):
                     result = list_updates(self.logger)
                     last_check = time.monotonic()
-                    self.signal.emit(*(result or ([], True, False)))
+                    if result is None:
+                        self.failed.emit()
+                    else:
+                        self.signal.emit(*result)
             except (OSError, ValueError, SubprocessError):
                 self.logger.warning('Could not run the scheduled update check', exc_info=True)
-                self.signal.emit([], True, False)
+                self.failed.emit()
             self.sleep(5)
 
 
@@ -145,11 +154,13 @@ class TrayIcon(QSystemTrayIcon):
         self.last_updates = set()
         self.update_notification = bool(config['system']['notifications'])
         self.lock_notify = Lock()
+        self.check_failed = False
         self.check_incomplete = False
         self.check_review_required = False
 
         self.check_thread = UpdateCheck(logger=logger)
         self.check_thread.signal.connect(self.notify_updates)
+        self.check_thread.failed.connect(self.notify_failure)
         self.check_thread.start()
 
         self.update_thread = AppUpdateCheck(http_client=self.http_client, logger=self.logger, i18n=self.i18n)
@@ -208,6 +219,15 @@ class TrayIcon(QSystemTrayIcon):
         if reason == self.Trigger:
             self.show_manage_window()
 
+    def notify_failure(self):
+        # No usable report. Keep the last known updates and icon until a valid check arrives.
+        with self.lock_notify:
+            message = f"{self.i18n['tray.action.manage']} ({DISPLAY_NAME})\n{self.i18n['tray.warning.failed']}"
+            self.setToolTip(message)
+            if self.update_notification and not self.check_failed:
+                util.notify_user(msg=message)
+            self.check_failed = True
+
     def notify_updates(self, updates: List[PackageUpdate], check_incomplete: bool = False,
                        review_required: bool = False, notify_user: bool = True):
         with self.lock_notify:
@@ -216,6 +236,7 @@ class TrayIcon(QSystemTrayIcon):
             changed = bool(update_keys.difference(self.last_updates))
             became_incomplete = check_incomplete and not self.check_incomplete
             became_review_required = review_required and not self.check_review_required
+            self.check_failed = False
             self.check_incomplete = check_incomplete
             self.check_review_required = review_required
             if updates or not check_incomplete:

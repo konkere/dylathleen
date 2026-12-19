@@ -8,3 +8,4 @@ notification.updates={} güncelleme var
 tray.warning.update_available=Yeni {} sürümü mevcut ({})
 tray.warning.incomplete=Güncelleme denetimi tamamlanmadı.
 tray.warning.appimage_review=Bir AppImage kaynağı veya derleme çeşidi incelenmeli. Seçim yapmak için Dylath-Leen’i açın.
+tray.warning.failed=Güncelleme denetiminin sonuçları alınamadı.
