@@ -194,8 +194,8 @@ class GenericSettingsManager(SettingsController):
 
         up_path = str(core_config['ui']['tray']['updates_icon']) if core_config['ui']['tray']['updates_icon'] else None
         select_up_icon = FileChooserComponent(id_='up_icon',
-                                              label=self.i18n["core.config.ui.tray.updates_icon"].capitalize(),
-                                              tooltip=self.i18n["core.config.ui.tray.updates_icon.tip"].capitalize(),
+                                              label=self.i18n["core.config.ui.tray.updates_icon"],
+                                              tooltip=self.i18n["core.config.ui.tray.updates_icon.tip"],
                                               file_path=up_path,
                                               allowed_extensions=allowed_exts)
 
@@ -273,13 +273,13 @@ class GenericSettingsManager(SettingsController):
                                            alignment=ViewComponentAlignment.CENTER,
                                            id_='locale')
 
-        sel_store_pwd = self._gen_bool_component(label=self.i18n['core.config.store_password'].capitalize(),
-                                                 tooltip=self.i18n['core.config.store_password.tip'].capitalize(),
+        sel_store_pwd = self._gen_bool_component(label=self.i18n['core.config.store_password'],
+                                                 tooltip=self.i18n['core.config.store_password.tip'],
                                                  id_="store_pwd",
                                                  value=bool(core_config['store_root_password']))
 
-        notify_tip = self.i18n['core.config.system.notifications.tip'].capitalize()
-        sel_sys_notify = self._gen_bool_component(label=self.i18n['core.config.system.notifications'].capitalize(),
+        notify_tip = self.i18n['core.config.system.notifications.tip']
+        sel_sys_notify = self._gen_bool_component(label=self.i18n['core.config.system.notifications'],
                                                   tooltip=notify_tip,
                                                   value=bool(core_config['system']['notifications']),
                                                   id_="sys_notify")

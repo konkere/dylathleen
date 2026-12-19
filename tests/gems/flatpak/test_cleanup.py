@@ -1,13 +1,29 @@
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from dylathleen.gems.flatpak.cleanup import remove_selected
+from dylathleen.gems.flatpak.cleanup import clean_unused, remove_selected
 
 A = 'runtime/org.example.A/x86_64/stable'
 B = 'runtime/org.example.B/x86_64/stable'
 
 
 class CleanupTransactionTest(TestCase):
+    def test_completion_uses_the_same_translated_scope_as_the_confirmation(self):
+        api = Mock()
+        for inst in (api.Installation.new_user.return_value, api.Installation.new_system.return_value):
+            inst.list_unused_refs.return_value = [Mock(format_ref=lambda: A)]
+            inst.list_installed_refs.return_value = []
+        labels = {'flatpak.cleanup.user': 'Aktueller Benutzer', 'flatpak.cleanup.system': 'Alle Benutzer',
+                  'flatpak.cleanup.title': 'Flatpak', 'flatpak.cleanup.choose': 'Auswahl',
+                  'flatpak.cleanup.remove': 'Entfernen', 'cancel': 'Abbrechen', 'flatpak.cleanup.done': '{}: {}'}
+        watcher = Mock()
+        with patch.dict('sys.modules', {'gi': Mock(), 'gi.repository': Mock(Flatpak=api)}), \
+                patch('dylathleen.gems.flatpak.cleanup.remove_selected', return_value=set()):
+            self.assertTrue(clean_unused(labels, watcher))
+        groups = watcher.request_confirmation.call_args.kwargs['components']
+        self.assertEqual(['Aktueller Benutzer', 'Alle Benutzer'], [group.label for group in groups])
+        watcher.show_message.assert_called_once_with('Flatpak', 'Aktueller Benutzer: 1<br>Alle Benutzer: 1')
+
     def run_plan(self, planned, unused):
         api = Mock()
         inst = Mock()

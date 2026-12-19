@@ -10,6 +10,25 @@ from dylathleen.view.util import resource
 
 class SettingsInventoryTest(TestCase):
     @patch('dylathleen.view.core.settings.system_minutes', return_value=None)
+    def test_settings_preserve_translated_capitalization(self, _):
+        config = CoreConfigManager()
+        data = dict(config.get_default_config(), locale='de')
+        context = Mock(i18n=generate_i18n(data, resource.get_path('locale')))
+        context.file_downloader.list_available_multithreaded_clients.return_value = []
+        manager = GenericSettingsManager(context, [], [], config)
+        manager.preview = False
+        with patch.object(config, 'get_config', return_value=data):
+            fields = {field.id: field for tab in manager.get_settings().tabs
+                      for form in tab.get_content().components if isinstance(form, FormComponent)
+                      for field in form.components}
+        for field, key in (('store_pwd', 'core.config.store_password'),
+                           ('sys_notify', 'core.config.system.notifications'),
+                           ('up_icon', 'core.config.ui.tray.updates_icon')):
+            with self.subTest(field=field):
+                self.assertEqual(context.i18n[key], fields[field].label)
+                self.assertEqual(context.i18n[key + '.tip'], fields[field].tooltip)
+
+    @patch('dylathleen.view.core.settings.system_minutes', return_value=None)
     def test_existing_fields_and_shared_timer_restrictions(self, _):
         config = CoreConfigManager()
         data = config.get_default_config()

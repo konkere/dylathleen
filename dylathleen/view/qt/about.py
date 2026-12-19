@@ -55,7 +55,7 @@ class AboutContent(QWidget):
         logo = label('logo', '')
         logo.setPixmap(QIcon(resource.get_path('img/logo.svg')).pixmap(64, 64))
         label('app_name', profile.title)
-        label('app_version', i18n['about.version'].lower() + ' ' + profile.version)
+        label('app_version', i18n['about.version'] + ' ' + profile.version)
         label('app_description', 'A harbor for Linux applications.')
 
         gems = QHBoxLayout()

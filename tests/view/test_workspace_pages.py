@@ -13,6 +13,11 @@ from tests.view.package_window import PackageWindowTest
 
 
 class WorkspacePagesTest(PackageWindowTest):
+    def test_about_preserves_capitalized_version_label(self):
+        about = AboutDialog(dict(self.window.config, locale='de'))
+        self.addCleanup(about.deleteLater)
+        self.assertEqual(f'Version {get_profile().version}', about.findChild(QLabel, 'app_version').text())
+
     def test_translated_about_dialog_fits_a_small_work_area(self):
         config = dict(self.window.config, locale='ca')
         area = QSize(460, 315)
