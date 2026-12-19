@@ -1,4 +1,4 @@
-include LICENSE CHANGELOG.md README.md requirements.txt
+include LICENSE CHANGELOG.md CHANGELOG.ru.md README.md README.ru.md requirements.txt
 recursive-include dylathleen/desktop *
 recursive-exclude dylathleen/desktop *.orig
 recursive-include dylathleen/view/resources *

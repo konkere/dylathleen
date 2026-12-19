@@ -1,3 +1,5 @@
+[Русская версия](CHANGELOG.ru.md)
+
 # Dylath-Leen 1.0.0
 
 ## Main window and settings

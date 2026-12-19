@@ -23,6 +23,8 @@ Keep pull requests focused. Explain what changes and why, link the relevant issu
 
 Use [PEP 8](https://peps.python.org/pep-0008/) and follow the conventions in the surrounding code. Keep Python 3.10 and Qt 5/PyQt5 compatibility for Ubuntu 22.04. Add or update a regression test for behavior changes when applicable.
 
+Update [the English changelog](CHANGELOG.md) and [the Russian changelog](CHANGELOG.ru.md) together in the same commit. Keep release versions, dates, sections, entries and technical references in sync. Leave the date open in both languages until the release date is set. Keep the inherited bauh history in the English file only.
+
 ## Set up the checkout and run from source
 
 On a development system running Ubuntu 22.04, install the distribution packages and use the system Python. PyQt5, D-Bus and Flatpak introspection bindings come from APT.

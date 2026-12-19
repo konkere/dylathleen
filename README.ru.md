@@ -2,7 +2,7 @@
 
 A harbor for Linux applications.
 
-[English](README.md) · [История изменений](CHANGELOG.md) · [Как помочь проекту](CONTRIBUTING.md)
+[English](README.md) · [История изменений](CHANGELOG.ru.md) · [Как помочь проекту](CONTRIBUTING.md)
 
 Самостоятельный форк [bauh](https://github.com/vinifmor/bauh) автора Vinícius Moreira под лицензией [Zlib](LICENSE). В нативном интерфейсе PyQt5 доступны Flatpak, Snap, AppImage, программы под управлением [marcosnils/bin](https://github.com/marcosnils/bin) и сторонние DEB из [deb-get](https://github.com/wimpysworld/deb-get).
 
