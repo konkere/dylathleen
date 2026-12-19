@@ -1,39 +1,96 @@
-# How can I contribute?
-Well, you can...
-* Report bugs
-* Add improvements
-* Fix bugs
-* Add new translations or fix the current ones
+# Contributing to Dylath-Leen
 
-# Reporting bugs
-The best means of reporting bugs is by following these basic guidelines:
+## Report a bug
 
-* First describe in the title of the issue tracker what's gone wrong.
-* In the body, explain a basic synopsis of what exactly happens, explain how you got the bug one step at a time. If you're including script output, make sure you run the script with the verbose flag `--logs`.
-* Explain what you had expected to occur, and what really occurred.
-* Optionally, if you want, if you're a programmer, you can try to issue a pull request yourself that fixes the issue.
+Search [existing issues](https://github.com/konkere/dylathleen/issues) before opening a [bug report](https://github.com/konkere/dylathleen/issues/new/choose). Describe the shortest steps to reproduce the issue, starting from the relevant application state. Include the expected result and what happened.
 
-# Adding improvements
-The way to go here is to ask yourself if the improvement would be useful for more than just a singular person, if it's for a certain use case then sure!
+- Give the Dylath-Leen version from `dylathleen --version` and how you installed it. For a source checkout, give the commit and use `/usr/bin/python3 -m dylathleen.app --version`.
+- Include the Linux distribution and version, desktop environment and session type (X11 or Wayland). For a display issue, include the interface language, theme, view, screen resolution and scaling.
+- Name the backend (AppImage, Flatpak, Snap, bin or deb-get), application, installed and target versions, and the backend client version if available. Include the source or tracking channel where relevant. For Flatpak, give the installation scope, origin and ref, with commits if shown. For Snap, include the revision and channel.
+- For GUI diagnostics, launch a fresh instance as your regular user and reproduce the issue.
 
-* In any pull request, explain thoroughly what changes you made
-* Explain why you think these changes could be useful
-* If it fixes a bug, be sure to link to the issue itself.
-* Follow the [PEP 8](https://www.python.org/dev/peps/pep-0008/) code style to keep the code consistent.
+  ```sh
+  dylathleen --logs 2>&1 | tee dylathleen.log
+  ```
 
-# Adding a new translation
-* To add a new translation, you will have to create a file in each directory listed below named as the first two letters of the language in the ISO format (e.g: for 'english' would be 'en'):
-- `dylathleen/view/resources/locale`
-- `dylathleen/gems/appimage/resources/locale`
-- `dylathleen/gems/flatpak/resources/locale`
-- `dylathleen/gems/snap/resources/locale`
+  From a source checkout, replace `dylathleen` with `/usr/bin/python3 -m dylathleen.app`. For package operations, include the relevant part of the operation log as well. Review attachments and redact credentials, private URLs and identifying paths before posting.
 
-# Publishing DEBs to Cloudsmith
+## Propose a change or open a pull request
 
-Publish a stable GitHub Release from a tag that contains the Cloudsmith workflow. Attach the DEB from the successful CI run before publishing the release. GitHub sends `release.published` to **Publish DEB to Cloudsmith**. The workflow checks the release state, tag, DEB metadata and GitHub asset SHA-256, then publishes one copy to `any-distro/any-version` and compares the public download byte for byte. Drafts, prereleases and candidate builds stay outside this path.
+Open an issue for a feature proposal and describe the use case, affected backends and expected behavior. Discuss significant changes to the interface, package operations or architecture before implementing them.
 
-Automatic and manual runs share the same publication queue. A Cloudsmith error fails the publication job in GitHub Actions. The GitHub Release remains available.
+Keep pull requests focused. Explain what changes and why, link the relevant issue if there is one, and list the tests you ran and their results. For a visible change, include a screenshot or short recording and note the language, theme and scaling used. Update the public documentation when usage changes.
 
-To recover or publish an older stable release, open **Actions → Publish DEB to Cloudsmith → Run workflow** on `main`. Enter the release tag and an older stable tag for the APT upgrade test. Leave `publish` unchecked to verify the assets and signed APT indexes. Check it to publish or verify an existing copy, and run the five-system APT installation and upgrade checks. The workflow skips the upload when the stored SHA-256 matches and fails if the same version has different contents.
+Use [PEP 8](https://peps.python.org/pep-0008/) and follow the conventions in the surrounding code. Keep Python 3.10 and Qt 5/PyQt5 compatibility for Ubuntu 22.04. Add or update a regression test for behavior changes when applicable.
 
-If GitHub Release creation moves into a workflow that uses `GITHUB_TOKEN`, add a successful post-release step that explicitly dispatches this workflow with that token, `actions: write` permission, and the same manual inputs with `publish=true`. GitHub suppresses workflow runs from release events produced by `GITHUB_TOKEN` and permits explicit dispatches. [GitHub Actions trigger rules](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)
+## Set up the checkout and run from source
+
+On a development system running Ubuntu 22.04, install the distribution packages and use the system Python. PyQt5, D-Bus and Flatpak introspection bindings come from APT.
+
+```sh
+sudo apt-get update
+sudo apt-get install git dpkg-dev xz-utils flake8 fonts-dejavu-extra \
+    python3 python3-pyqt5 libqt5svg5 python3-requests python3-urllib3 \
+    python3-colorama python3-yaml python3-packaging python3-dbus \
+    python3-gi gir1.2-flatpak-1.0 flatpak
+git clone https://github.com/konkere/dylathleen.git
+cd dylathleen
+```
+
+Run these commands from the checkout as your regular user in a graphical session.
+
+```sh
+/usr/bin/python3 -m dylathleen.app --offline
+/usr/bin/python3 -m dylathleen.app --settings
+/usr/bin/python3 -m dylathleen.cli.app --help
+```
+
+Use `/usr/bin/python3 -m dylathleen.app --tray` to start the tray. The source GUI uses the same user profile as the installed standard package. Use a disposable user or VM to test settings or real package operations separately. For native integration tests, install the candidate DEB and the client for the relevant backend in the test guest. The DEB supplies the system service, D-Bus policy, Polkit actions and timer.
+
+## Run tests
+
+From the repository root, run the unit tests and the same lint checks as CI.
+
+```sh
+QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover
+flake8 --select=E9,F821,F822,F823 dylathleen tests packaging
+```
+
+For GUI changes, also check the affected screens in a graphical session across the three built-in themes and relevant views, languages, screen sizes and scaling settings. Offscreen tests complement checks in an X11 session. Run package install, remove, authorization and service-lifecycle tests in a disposable environment. Use a booted systemd VM for timer and service-lifecycle checks.
+
+The [Build and test workflow](.github/workflows/ci.yml) runs on pull requests, pushes to `main` and manual dispatch. It checks repeatable DEB builds with SHA-256, installs and tests the package on Ubuntu 22.04/24.04/26.04 and Debian 12/13, and checks D-Bus activation, native bin and deb-get on Ubuntu 22.04, Flatpak transactions and the system service lifecycle. The build job attaches the DEB and its checksum.
+
+## Build a DEB
+
+Run the builder from the checkout as your regular user. It reads the version from `packaging/control` and checks it against the application version.
+
+```sh
+./packaging/build-deb
+version=$(sed -n 's/^Version: //p' packaging/control)
+package="dist/dylathleen_${version}_all.deb"
+dpkg-deb --info "$package"
+sha256sum "$package"
+```
+
+The optional argument to `build-deb` sets the output directory. With the same sources and `SOURCE_DATE_EPOCH` (which has a fixed default), a repeated build should produce identical bytes. To test the installed package, run `sudo apt install "./$package"` in the disposable guest if you built it there. If you copied the DEB into the guest, give APT its local path. This DEB installs the standard `dylathleen` package. Verify the installed version with `dylathleen --version`.
+
+## Translations
+
+English (`en`) and Russian (`ru`) are maintained. The partial translations inherited from bauh use `ca`, `de`, `es`, `fr`, `it`, `pt`, `tr` and `zh`. Missing strings fall back to English. Corrections from native speakers are welcome.
+
+Edit the language file in the directory that owns the string. The files are UTF-8 text with one `key=value` entry per line and a two-letter lowercase filename with no extension.
+
+| Strings | Directory |
+| --- | --- |
+| Main window and settings | [`dylathleen/view/resources/locale/`](dylathleen/view/resources/locale/) |
+| About dialog | [`dylathleen/view/resources/locale/about/`](dylathleen/view/resources/locale/about/) |
+| Tray | [`dylathleen/view/resources/locale/tray/`](dylathleen/view/resources/locale/tray/) |
+| AppImage | [`dylathleen/gems/appimage/resources/locale/`](dylathleen/gems/appimage/resources/locale/) |
+| Flatpak | [`dylathleen/gems/flatpak/resources/locale/`](dylathleen/gems/flatpak/resources/locale/) |
+| Snap | [`dylathleen/gems/snap/resources/locale/`](dylathleen/gems/snap/resources/locale/) |
+| bin | [`dylathleen/gems/bin/resources/locale/`](dylathleen/gems/bin/resources/locale/) |
+| deb-get | [`dylathleen/gems/debget/resources/locale/`](dylathleen/gems/debget/resources/locale/) |
+
+Use the English file in that directory as the key reference. When adding an interface string, add it to both English and Russian. Keep keys unique and preserve substitution fields such as `{}`, `{path}` and `%s`. Keep the order of anonymous fields, and preserve HTML tags, escaped newlines and keyboard mnemonics where present. Keep each entry on one line and avoid extra equals signs because the loader splits on `=`.
+
+Select the language in **Settings → General**, restart, and check the affected screens, including the tray or About dialog when those files change. Verify placeholders with real values and check that longer text fits at the applicable scales. For a full update of an inherited translation, cover the main interface and all five backends. Identify any machine-assisted text in the pull request and say which strings received native-speaker review. Discuss adding a language to the chooser before expanding the current set.
