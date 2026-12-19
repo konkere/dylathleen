@@ -56,15 +56,19 @@ class PackageWindowTest(TestCase):
         self.assertTrue(window.operation_progress.isHidden())
 
     def wait_for_table_layout(self):
-        # Hiding progress posts layout requests through several parent widgets.
-        # Sample consecutive event loop turns before recording the idle geometry.
+        # Progress and window changes propagate through several parent widgets.
+        # The table fits the columns on a subsequent event loop turn.
         table = self.window.table_apps
+
+        def geometry():
+            return table.geometry(), table.viewport().size(), table.horizontalHeader().length()
+
         deadline = monotonic() + 2
-        previous = table.geometry()
+        previous = geometry()
         stable = 0
         while monotonic() < deadline:
             QTest.qWait(10)
-            current = table.geometry()
+            current = geometry()
             stable = stable + 1 if current == previous else 0
             if stable == 3:
                 return

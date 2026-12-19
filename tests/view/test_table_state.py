@@ -19,7 +19,7 @@ def flatpak(index, **kwargs):
 
 class TableGeometryTest(PackageWindowTest):
     def widths(self):
-        QTest.qWait(50)
+        self.wait_for_table_layout()
         table = self.window.table_apps
         self.assertEqual(0, table.horizontalScrollBar().maximum())
         return tuple(table.columnWidth(col) for col in Column)

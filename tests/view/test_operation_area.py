@@ -107,7 +107,7 @@ class OperationAreaTest(PackageWindowTest):
                     self.assertFalse(w.log_divider.isVisible())
                     self.assertEqual(closed, w.table_apps.height())
                 w._handle_console_option(False)
-                QTest.qWait(20)
+                self.wait_for_table_layout()
                 self.assertEqual(idle, w.table_apps.height())
 
     def test_drag_persists_log_height_but_window_constraints_do_not(self):
