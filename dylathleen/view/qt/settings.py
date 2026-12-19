@@ -3,7 +3,7 @@ import logging
 import os
 from html import escape
 
-from PyQt5.QtCore import Qt, QThread, QSignalBlocker, QSize
+from PyQt5.QtCore import QEvent, Qt, QThread, QSignalBlocker, QSize
 from PyQt5.QtGui import QFontDatabase, QKeySequence
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QApplication, QListWidget, QStackedWidget, \
     QLineEdit, QListWidgetItem, QShortcut, QDialog, QLabel, QSpinBox, QComboBox
@@ -460,6 +460,25 @@ class SettingsWindow(QWidget):
         if not restore_window_geometry(self):
             self.resize(QSize(820, 620).boundedTo(dialog_work_area(self)))
             centralize(self)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # On X11 the window manager supplies the frame margins only after mapping.
+        if not event.spontaneous() and self.windowHandle() is not None:
+            self.windowHandle().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Expose and watched is self.windowHandle() and watched.isExposed():
+            watched.removeEventFilter(self)
+            area = watched.screen().availableGeometry()
+            frame = self.frameGeometry()
+            if not (self.isMaximized() or self.isFullScreen() or self.isMinimized() or area.contains(frame)):
+                margins = frame.size() - self.size()
+                self.resize(self.size().boundedTo(area.size() - margins))
+                frame = self.frameGeometry()
+                self.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
+                          max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
+        return super().eventFilter(watched, event)
 
     def leave_page(self):
         self.close()
