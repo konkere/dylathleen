@@ -90,7 +90,7 @@ class PackageListTest(PackageWindowTest):
                                  version='1.' + 'x' * 230, latest_version='2.' + 'y' * 280, update=True,
                                  description='first line\n' + 'Long description. ' * 45)
         self.refresh_installed([pkg])
-        QTest.qWait(30)
+        self.wait_for_table_layout()
         geometry = window.size(), window.table_apps.size(), panel.geometry()
         window.table_apps.selectRow(0)
         for theme in WORKSPACE_PALETTES:

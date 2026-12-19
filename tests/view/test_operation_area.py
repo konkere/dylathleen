@@ -66,7 +66,7 @@ class OperationAreaTest(PackageWindowTest):
         for mode in ('full', 'normal', 'compact'):
             with self.subTest(mode=mode):
                 w.view_actions[mode].trigger()
-                QTest.qWait(20)
+                self.wait_for_table_layout()
                 original = w.geometry()
                 idle = w.table_apps.height()
                 self.assertEqual(0 if mode == 'compact' else w.navigator.width(), panel.x())

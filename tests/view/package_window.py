@@ -55,6 +55,22 @@ class PackageWindowTest(TestCase):
             QTest.qWait(10)
         self.assertTrue(window.operation_progress.isHidden())
 
+    def wait_for_table_layout(self):
+        # Hiding progress posts layout requests through several parent widgets.
+        # Sample consecutive event loop turns before recording the idle geometry.
+        table = self.window.table_apps
+        deadline = monotonic() + 2
+        previous = table.geometry()
+        stable = 0
+        while monotonic() < deadline:
+            QTest.qWait(10)
+            current = table.geometry()
+            stable = stable + 1 if current == previous else 0
+            if stable == 3:
+                return
+            previous = current
+        self.fail(f'Table layout did not settle: {previous}')
+
     def wait_for_fitted_columns(self, table=None):
         table = table or self.window.table_apps
         deadline = monotonic() + 2
