@@ -9,10 +9,18 @@ from dylathleen.context import generate_i18n
 from dylathleen.view.core.gems import SUPPORTED
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.pages import WorkspacePage
+from dylathleen.view.qt.qt_utils import dialog_body, fit_dialog
 from dylathleen.view.util import resource
 
 PROJECT_URL = 'https://github.com/konkere/dylathleen'
 LICENSE_URL = PROJECT_URL + '/blob/main/LICENSE'
+
+
+class AboutLabel(QLabel):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.hasHeightForWidth():
+            self.setMinimumHeight(self.heightForWidth(self.width()))
 
 
 class AboutContent(QWidget):
@@ -29,7 +37,7 @@ class AboutContent(QWidget):
         layout.addStretch()
 
         def label(name, text, url=None):
-            item = QLabel()
+            item = AboutLabel()
             item.setObjectName(name)
             item.setAlignment(Qt.AlignCenter)
             item.setWordWrap(True)
@@ -97,8 +105,9 @@ class AboutDialog(QDialog):
         super().__init__()
         content = AboutContent(app_config)
         self.setWindowTitle(f'{content.title} ({get_profile().title})')
-        QVBoxLayout(self).addWidget(content)
-        self.adjustSize()
+        QVBoxLayout(self)
+        scroll = dialog_body(self, content)
+        fit_dialog(self, scroll)
         self.setFixedSize(self.size())
 
     def closeEvent(self, event):

@@ -785,6 +785,7 @@ class FormQt(QGroupBox):
         self.model = model
         self.i18n = i18n
         self.setLayout(QFormLayout())
+        self.layout().setRowWrapPolicy(QFormLayout.WrapLongRows)
 
         if model.id:
             self.setObjectName(model.id)

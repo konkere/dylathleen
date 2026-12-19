@@ -1,18 +1,36 @@
 from unittest.mock import patch
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QSize
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QComboBox, QLabel, QPushButton
+from PyQt5.QtWidgets import QComboBox, QLabel, QPushButton, QScrollArea
 
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.core.profile import get_profile
-from dylathleen.view.qt.about import AboutPage, PROJECT_URL, LICENSE_URL
+from dylathleen.view.qt.about import AboutDialog, AboutPage, PROJECT_URL, LICENSE_URL
 from dylathleen.view.qt.settings import LeaveSettingsDialog
 from dylathleen.view.qt.pages import WorkspacePage
 from tests.view.package_window import PackageWindowTest
 
 
 class WorkspacePagesTest(PackageWindowTest):
+    def test_translated_about_dialog_fits_a_small_work_area(self):
+        config = dict(self.window.config, locale='ca')
+        area = QSize(460, 315)
+        with patch('dylathleen.view.qt.qt_utils.dialog_work_area', return_value=area):
+            about = AboutDialog(config)
+        self.addCleanup(about.deleteLater)
+        about.show()
+        QTest.qWait(20)
+        self.assertEqual(about.size(), about.size().boundedTo(area))
+        scroll = about.findChild(QScrollArea)
+        self.assertEqual(0, scroll.horizontalScrollBar().maximum())
+        for name in ('project_link', 'app_license', 'app_trouble_answer'):
+            label = scroll.widget().findChild(QLabel, name)
+            self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text())
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        self.assertTrue(scroll.viewport().rect().contains(
+            label.mapTo(scroll.viewport(), label.rect().bottomLeft())))
+
     def test_round_trip_preserves_the_live_table(self):
         w = self.window
         w.display_limit = 25

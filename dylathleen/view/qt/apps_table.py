@@ -143,7 +143,9 @@ class PackageTableLayout(QTableView):
                 widths[column] = max(widths[column], self._headings[column])
 
         overflow = sum(widths.values()) - available
-        for column in self.TEXT_COLUMNS:
+        # A long translated heading may still overflow after the text columns
+        # reach their minimum. Let the header elide without shrinking row controls.
+        for column in (*self.TEXT_COLUMNS, PackageColumn.TYPE, *self.CONTROL_COLUMNS):
             if overflow <= 0:
                 break
             if column in widths:

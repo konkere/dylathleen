@@ -143,7 +143,11 @@ def _fit_dialog(dialog, scroll):
     frame = 2 * scroll.frameWidth()
     horizontal_chrome = margins.left() + margins.right() + frame
     vertical_chrome = layout.sizeHint().height() - scroll.sizeHint().height() + frame
-    width = min(max(preferred.width(), body_size.width() + horizontal_chrome), available.width())
+    scrollbar = scroll.verticalScrollBar().sizeHint().width()
+    # Keep a form's minimum width available while Qt settles the scrollbar
+    # visibility after showing a wrapped dialog.
+    width = min(max(preferred.width(), body_size.width() + horizontal_chrome,
+                    body_min.width() + horizontal_chrome + scrollbar + 1), available.width())
 
     def height_at(width, vertical_scrollbar=0):
         viewport_width = width - horizontal_chrome - vertical_scrollbar
@@ -161,13 +165,15 @@ def _fit_dialog(dialog, scroll):
             width += bisect_left(range(width, available.width()), -available.height(), key=lambda w: -height_at(w))
             height = height_at(width)
         else:
-            scrollbar = scroll.verticalScrollBar().sizeHint().width()
             width = min(width + scrollbar, available.width())
             height = height_at(width, scrollbar)
     # Qt may initially measure wrapping with the vertical bar still present.
     # Leave room for that layout pass so a short prompt cannot keep the bar.
     if height <= available.height() and body_layout.hasHeightForWidth():
-        height = max(height, height_at(width, scroll.verticalScrollBar().sizeHint().width()))
+        height = max(height, height_at(width, scrollbar))
+        # At fractional scaling Qt may round the wrapped body and viewport
+        # differently. Reserve a logical pixel before clamping to the screen.
+        height += 1
     dialog.resize(width, min(max(preferred.height(), height), available.height()))
     if dialog.isVisible():
         area = dialog.screen().availableGeometry()

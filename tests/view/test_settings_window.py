@@ -3,7 +3,8 @@ from logging import getLogger
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtCore import QSize
+from PyQt5.QtWidgets import QApplication, QComboBox
 
 from dylathleen.api.abstract.controller import SettingsView
 from dylathleen.context import apply_style_sheet, generate_i18n, set_theme
@@ -45,6 +46,27 @@ class SettingsWindowTest(TestCase):
         self.assertEqual('Общие', window.page.nav.item(0).text())
         scroll = window.page.stack.currentWidget()
         self.assertEqual(0, scroll.horizontalScrollBar().maximum())
+
+    def test_first_opening_fits_small_work_area_with_unreviewed_language(self):
+        config = CoreConfigManager()
+        data = config.get_default_config()
+        data['locale'] = 'de'
+        i18n = generate_i18n(data, resource.get_path('locale'))
+        downloader = Mock(list_available_multithreaded_clients=lambda: [])
+        manager = GenericSettingsManager(Mock(i18n=i18n, file_downloader=downloader), [], [], config)
+        with patch.object(config, 'get_config', return_value=data):
+            settings = SettingsView(manager, manager.get_settings())
+        with patch('dylathleen.view.qt.settings.restore_window_geometry', return_value=False), \
+                patch('dylathleen.view.qt.settings.dialog_work_area', return_value=QSize(690, 400)):
+            window = SettingsWindow(Mock(get_settings=lambda: iter([settings])), i18n)
+        self.addCleanup(window.close)
+        window.show()
+        self.qt.processEvents()
+        self.assertEqual(QSize(690, 400), window.size())
+        chooser = window.findChild(QComboBox, 'locale')
+        self.assertEqual('de', chooser.currentData())
+        self.assertGreaterEqual(chooser.width(), chooser.fontMetrics().horizontalAdvance(chooser.currentText()))
+        self.assertEqual(0, window.page.stack.currentWidget().horizontalScrollBar().maximum())
 
     def test_long_backend_labels_and_actions_fit_a_narrow_form_after_resizing(self):
         from PyQt5.QtGui import QFont

@@ -1,9 +1,9 @@
 import logging
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QSize
 from PyQt5.QtWidgets import QApplication, QLabel, QScrollArea, QToolButton, QWidget
 
 from dylathleen.gems.appimage import ROOT_DIR
@@ -15,7 +15,7 @@ from dylathleen.view.qt.components import to_widget
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.info import InfoDialog
 from dylathleen.view.qt.view_model import PackageView
-from dylathleen.view.util.translation import I18n, get_locale_keys
+from dylathleen.view.util.translation import I18n, get_available_keys, get_locale_keys
 
 
 class AppImageCatalogueViewTest(TestCase):
@@ -35,19 +35,33 @@ class AppImageCatalogueViewTest(TestCase):
         self.table = PackagesTable(self.parent, None, False, logging.getLogger(__name__))
 
     def test_source_install_form_fits_at_opening(self):
-        def inspect(title, body, components, min_width):
-            dialog = ConfirmationDialog(title, body, self.i18n, min_width=min_width,
-                                        widgets=[to_widget(form, self.i18n) for form in components])
-            self.addCleanup(dialog.close)
-            dialog.show()
-            self.qt.processEvents()
-            scroll = dialog.findChild(QScrollArea)
-            self.assertEqual(0, scroll.verticalScrollBar().maximum())
-            self.assertEqual(0, scroll.horizontalScrollBar().maximum())
-            return False
-
-        watcher = Mock(request_confirmation=inspect)
-        self.assertIsNone(self.manager._source_form(watcher, with_name=True, default_name='QOwnNotes'))
+        gem_locale = str(Path(ROOT_DIR) / 'resources/locale')
+        wide = QSize(1100, 780)
+        cases = [(language, wide) for language in sorted(get_available_keys())]
+        cases.append(('de', QSize(696, 402)))
+        for language, area in cases:
+            with self.subTest(language=language, area=area):
+                locale = {**get_locale_keys(language)[1], **get_locale_keys(language, gem_locale)[1]}
+                i18n = I18n(language, locale, 'en', {})
+                manager = AppImageManager(Mock(i18n=i18n))
+                watcher = Mock()
+                watcher.request_confirmation.return_value = False
+                self.assertIsNone(manager._source_form(watcher, with_name=True, default_name='QOwnNotes'))
+                request = watcher.request_confirmation.call_args.kwargs
+                widgets = [to_widget(form, i18n) for form in request['components']]
+                with patch('dylathleen.view.qt.qt_utils.dialog_work_area', return_value=area):
+                    dialog = ConfirmationDialog(request['title'], request['body'], i18n,
+                                                widgets=widgets, min_width=request['min_width'])
+                try:
+                    dialog.show()
+                    self.qt.processEvents()
+                    scroll = dialog.findChild(QScrollArea)
+                    self.assertEqual(dialog.size(), dialog.size().boundedTo(area))
+                    if area == wide:
+                        self.assertEqual(0, scroll.verticalScrollBar().maximum())
+                    self.assertEqual(0, scroll.horizontalScrollBar().maximum())
+                finally:
+                    dialog.close()
 
     def test_unavailable_rows_have_compact_status_wrap_details_and_offer_explicit_source(self):
         rows = (('QOwnNotes', 'catalogue_unsupported', 'https://example.org/obs'),

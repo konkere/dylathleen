@@ -11,6 +11,7 @@ from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.progress import Phase, Progress, QueueProgress
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.progress import OperationLog
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from tests.view.package_window import PackageWindowTest
@@ -206,6 +207,9 @@ class OperationAreaTest(PackageWindowTest):
         w.display_limit = 1
         self.refresh_installed([FlatpakApplication(id=f'org.example.App{i}', name=f'App{i}', installed=True,
                                                    version='1', update=True) for i in range(3)])
+        table = w.table_apps
+        # A wide row control still needs scrolling even when headings can elide.
+        table._column_hints[0][PackageColumn.ACTIONS] = 540
         w.resize(640, 420)
         w._begin_action('Updating')
         w._enable_cancel_action(w.thread_update)
@@ -213,7 +217,6 @@ class OperationAreaTest(PackageWindowTest):
         w.operation_progress.render(Progress(Phase.APPLYING), QueueProgress(3))
         w.check_details.click()
         QTest.qWait(50)
-        table = w.table_apps
         self.assertTrue(table.horizontalScrollBar().isVisible())
         self.assertGreaterEqual(table.viewport().height(), table.rowHeight(0))
         self.assertTrue(w.table_container.rect().contains(table.geometry()))

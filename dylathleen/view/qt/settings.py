@@ -3,7 +3,7 @@ import logging
 import os
 from html import escape
 
-from PyQt5.QtCore import Qt, QThread, QSignalBlocker
+from PyQt5.QtCore import Qt, QThread, QSignalBlocker, QSize
 from PyQt5.QtGui import QFontDatabase, QKeySequence
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QApplication, QListWidget, QStackedWidget, \
     QLineEdit, QListWidgetItem, QShortcut, QDialog, QLabel, QSpinBox, QComboBox
@@ -22,7 +22,9 @@ from dylathleen.view.qt.font_picker import FontPicker
 from dylathleen.view.qt.inspector import InventorySummary
 from dylathleen.view.qt.inventory_snapshot import load_inventory
 from dylathleen.view.qt.pages import WorkspacePage
-from dylathleen.view.qt.qt_utils import no_cyclic_collection, restore_window_geometry, save_window_geometry
+from dylathleen.view.qt.qt_utils import (
+    centralize, dialog_work_area, no_cyclic_collection, restore_window_geometry, save_window_geometry,
+)
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.settings_form import FontSize, FormLabel, FormPage, combo, number
 from dylathleen.view.qt.thread import AsyncAction
@@ -455,8 +457,9 @@ class SettingsWindow(QWidget):
         self.i18n = i18n
         self.page = SettingsPage(self)
         QVBoxLayout(self).addWidget(self.page)
-        self.resize(820, 620)
-        restore_window_geometry(self)
+        if not restore_window_geometry(self):
+            self.resize(QSize(820, 620).boundedTo(dialog_work_area(self)))
+            centralize(self)
 
     def leave_page(self):
         self.close()
