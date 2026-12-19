@@ -10,7 +10,7 @@ def outline(history):
     """Compare release headings, section boundaries and technical references per entry."""
     for line in history.splitlines():
         if line.startswith('# '):
-            yield line.split(' (')[0]
+            yield line
         elif line.startswith('## '):
             yield '##'
         elif line.startswith(('- ', '* ')):
@@ -26,5 +26,5 @@ class ChangelogTest(unittest.TestCase):
         self.assertIn('(CHANGELOG.ru.md)', en)
         self.assertIn('(CHANGELOG.md)', ru)
         self.assertIn('(CHANGELOG.md#historical-bauh-changes)', link)
-        self.assertIn('# Dylath-Leen 0.1.0', en)
+        self.assertIn('# Dylath-Leen 0.1.0 — 2026-11-20', en.splitlines())
         self.assertEqual(list(outline(en)), list(outline(ru)))
