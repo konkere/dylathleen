@@ -1,3 +1,10 @@
+# Unreleased
+
+- Navigate by package format and switch between Compact, Normal and Extended views. Extended includes an inspector for the current selection. The main window restores table preferences and can show the last successful inventory while it refreshes.
+- Find settings from the main window, choose Light, Dark or Dracula, and open common or backend-specific actions from the navigator.
+- Review selected updates and removals across formats in the main window. The operation panel shows progress, results and logs.
+- Inspect direct and reverse dependencies for installed Snap and Flatpak components. Review optional Snap content cleanup and unused Flatpak runtimes before removal. Install local Flatpak bundles and references in the user or system installation.
+
 # Dylath-Leen 0.7.4 — 2026-12-09
 
 - Follow package operations in the main window with a progress bar for an individual operation and separate bars for the current package and the overall queue during bulk updates. The title follows the active package or package group. The display shows transfer size and speed when available, and counts successes, failures and skipped items separately.
