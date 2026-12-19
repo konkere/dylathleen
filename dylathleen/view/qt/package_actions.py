@@ -18,7 +18,9 @@ def upgrade_build(package: SoftwarePackage, *, target: bool):
         revision = getattr(package, 'target_revision' if target else 'rev', None)
         return (package.id, revision) if package.id and revision else None
     if package.gem_name == 'flatpak':
-        return getattr(package, 'target_commit' if target else 'commit', None)
+        # Match the inventory's display width after the backend has verified the transaction.
+        commit = getattr(package, 'target_commit' if target else 'commit', None)
+        return commit[:12] if commit else None
     if package.gem_name == 'appimage':
         # A direct URL can publish a different artifact under the same version.
         if target:

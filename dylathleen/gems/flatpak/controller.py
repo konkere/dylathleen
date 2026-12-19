@@ -216,6 +216,10 @@ class FlatpakManager(SoftwareManager, SettingsController):
             current = actual.get((pkg.ref, pkg.origin))
             target = getattr(pkg, 'target_commit', None)
             installed = getattr(pkg, 'commit', None)
+            # libflatpak queues full IDs, whereas flatpak list reports only the first 12 characters.
+            if current and len(current) == 12 and installed and len(installed) == 64:
+                full = flatpak.get_commit(pkg.ref, scope)
+                current = full if full and full.startswith(current) else None
             if current and current != installed and (current == target or success):
                 outcome = Outcome.SUCCESS
             elif current and current == installed and success:
@@ -679,6 +683,15 @@ class FlatpakManager(SoftwareManager, SettingsController):
         from dylathleen.gems.flatpak.cleanup import clean_unused
         return clean_unused(self.i18n, watcher)
 
+    @staticmethod
+    def _queued_update(scope, ref):
+        full_ref = ref.format_ref()
+        kind, _, arch, branch = full_ref.split('/')
+        return FlatpakApplication(id=ref.get_name(), name=ref.get_appdata_name() or ref.get_name(),
+                                  ref=full_ref, installation=scope, origin=ref.get_origin(),
+                                  arch=arch, branch=branch, runtime=kind == 'runtime', partial=bool(ref.get_subpaths()),
+                                  commit=ref.get_commit(), target_commit=ref.get_latest_commit())
+
     def _installed_updates(self):
         import gi
         gi.require_version('Flatpak', '1.0')
@@ -692,14 +705,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
             except GLib.Error as error:
                 self.logger.info('Could not resolve the complete Flatpak update list (%s): %s', scope, error)
                 return {}
-            packages = []
-            for ref in refs:
-                full_ref = ref.format_ref()
-                kind, _, arch, branch = full_ref.split('/')
-                packages.append(FlatpakApplication(id=ref.get_name(), name=ref.get_appdata_name() or ref.get_name(),
-                                                  ref=full_ref, installation=scope, origin=ref.get_origin(),
-                                                  arch=arch, branch=branch, runtime=kind == 'runtime',
-                                                  commit=ref.get_commit(), target_commit=ref.get_latest_commit()))
+            packages = [self._queued_update(scope, ref) for ref in refs]
             if packages:
                 groups[scope] = packages
         return groups
