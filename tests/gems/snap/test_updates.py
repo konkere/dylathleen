@@ -13,6 +13,7 @@ from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.api.progress import Outcome, Phase
 from dylathleen.cli.controller import CLIManager
+from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.daemon.client import UpgradeCancelled
 from dylathleen.gems.snap import ROOT_DIR
 from dylathleen.gems.snap.controller import SnapManager
@@ -61,6 +62,21 @@ class SnapUpdatesTest(TestCase):
         snap.configman.file_path = str(self.root / 'snap.yml')
         snap.update_cache.path = self.root / 'snap-updates.json'
         return snap
+
+    def test_installed_info_reports_installed_size_even_with_an_update(self):
+        manager = self.manager()
+        self.chromium.update({'installed-size': 2048, 'download-size': 1024})
+        packages = manager.read_installed(None, internet_available=True).installed
+        info = manager.get_info(next(pkg for pkg in packages if pkg.name == 'chromium'))
+        self.assertEqual(get_human_size_str(2048), info['installed_size'])
+        self.assertNotIn('download_size', info)
+
+    def test_available_info_reports_only_download_size(self):
+        manager = self.manager()
+        record = {**self.chromium, 'installed-size': 2048, 'download-size': 1024}
+        info = manager.get_info(manager._map_to_app(record, installed=False))
+        self.assertEqual(get_human_size_str(1024), info['download_size'])
+        self.assertNotIn('installed_size', info)
 
     def test_local_snap_does_not_hide_a_store_update_or_a_failed_store_request(self):
         manager = self.manager()

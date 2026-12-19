@@ -586,7 +586,7 @@ class SnapManager(SoftwareManager, SettingsController):
                     info['binary_path'] = info['app_files'].location
 
             if pkg.installed_size:
-                info['installed_size']: get_human_size_str(pkg.installed_size)
+                info['installed_size'] = get_human_size_str(pkg.installed_size)
         elif pkg.download_size:
             info['download_size'] = get_human_size_str(pkg.download_size)
 
