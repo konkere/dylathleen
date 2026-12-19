@@ -28,6 +28,11 @@ def markup(text):
     return re.findall(r'</?[a-zA-Z][^>]*>|&(?:#\w+|\w+);|\\[nr]|[↗→]', text)
 
 
+def technical_literals(text):
+    return Counter(re.findall(r'https?://[A-Za-z./]+|/usr/bin/deb-get|marcosnils/bin|owner/project|\.flatpak(?:ref)?|'
+                              r'command -v|snap tasks|snap changes|gpgv|aria2c?|axel|Alt\+F2|SHA-256|X11|PATH', text))
+
+
 class LocalizationTest(TestCase):
     def read_catalogue(self, path):
         self.assertTrue(path.is_file(), f'Missing locale: {path}')
@@ -58,3 +63,34 @@ class LocalizationTest(TestCase):
                         with self.subTest(key=key):
                             self.assertEqual(substitutions(text), substitutions(translated[key]))
                             self.assertEqual(markup(text), markup(translated[key]))
+                            self.assertLessEqual(technical_literals(text), technical_literals(translated[key]))
+
+    def test_save_actions_use_the_same_label(self):
+        for language in sorted(LANGUAGES):
+            with self.subTest(language=language):
+                labels = get_locale_keys(language)[1]
+                self.assertEqual(labels['prefs.save'], labels['launch.save'])
+                self.assertEqual(labels['prefs.save'], labels['launcher.save'])
+
+    def test_queue_cancellations_are_labelled_as_cancelled(self):
+        # These counters previously described publication, a summary or resolution.
+        for language, term in (('de', 'Abgebrochen'), ('fr', 'Annulé'), ('tr', 'İptal')):
+            with self.subTest(language=language):
+                labels = get_locale_keys(language)[1]
+                counter = labels['progress.queue.cancelled'].format(count=3)
+                self.assertIn(term.casefold(), counter.casefold())
+                self.assertIn('3', counter)
+
+    def test_stop_modes_and_update_states_remain_distinguishable(self):
+        groups = (
+            ('operation.cancel', 'operation.stop_queue', 'operation.stop_observing', 'operation.stop_after_current'),
+            ('operation.result.cancelled', 'operation.result.observation_stopped', 'operation.result.success'),
+            ('progress.queue.cancelled', 'progress.queue.unknown', 'progress.queue.pending'),
+            ('inspector.last_attempt', 'inspector.last_check'),
+            ('check.unsupported', 'check.unconfigured', 'check.pinned', 'check.error', 'check.disabled'),
+        )
+        for language in sorted(LANGUAGES):
+            labels = get_locale_keys(language)[1]
+            for keys in groups:
+                with self.subTest(language=language, keys=keys):
+                    self.assertEqual(len(keys), len({labels[key].casefold() for key in keys}))

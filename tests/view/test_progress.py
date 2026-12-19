@@ -9,7 +9,7 @@ from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.qt.progress import OperationProgressPanel
 from dylathleen.view.qt.workspace_style import common_style
 from dylathleen.view.qt.window import ManageWindow
-from dylathleen.view.util.translation import I18n, get_locale_keys
+from dylathleen.view.util.translation import I18n, get_available_keys, get_locale_keys
 
 
 class QueueProgressTest(TestCase):
@@ -47,7 +47,7 @@ class ProgressPanelTest(TestCase):
         cls.app = QApplication.instance() or QApplication(['test', '-platform', 'offscreen'])
 
     def test_single_and_bulk_layout_fit_at_larger_font_sizes_and_long_labels(self):
-        for language in ('en', 'ru'):
+        for language in sorted(get_available_keys()):
             with self.subTest(language=language):
                 root = QWidget()
                 root.setLayout(QVBoxLayout())
