@@ -839,6 +839,31 @@ class FormQt(QGroupBox):
         if model.spaces:
             self.layout().addRow(QLabel(), QLabel())
 
+    def fit_short_form(self):
+        """Keep short prompts usable when the screen cannot fit the preferred field widths."""
+        rows = self.model.components
+        if not 1 <= len(rows) <= 3 or not all(
+                isinstance(c, TextInputComponent) and c.type == TextInputType.SINGLE_LINE or
+                isinstance(c, SingleSelectComponent) and c.type == SelectViewType.COMBO for c in rows):
+            return
+        layout = self.layout()
+        if self.model.spaces:
+            layout.removeRow(layout.rowCount() - 1)
+            layout.removeRow(0)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setVerticalSpacing(3)
+        for row in range(len(rows)):
+            label = getattr(self, f'label_{row}')
+            label.layout().setContentsMargins(0, 0, 0, 0)
+            field = getattr(self, f'field_{row}')
+            field.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            control = field.layout().itemAt(0).widget()
+            control.setMinimumWidth(90)
+            control.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            if isinstance(control, QComboBox):
+                control.currentTextChanged.connect(control.setToolTip)
+                control.setToolTip(control.currentText())
+
     def _new_label(self, comp) -> QWidget:
         label = QWidget()
         label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum)

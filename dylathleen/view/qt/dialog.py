@@ -6,7 +6,7 @@ from PyQt5.QtWidgets import QMessageBox, QLabel, QWidget, QHBoxLayout, QDialog, 
     QBoxLayout, QCheckBox, QPlainTextEdit, QStyle, QStyleOptionButton, QStylePainter
 
 from dylathleen.api.abstract.view import MessageType
-from dylathleen.view.qt.components import new_spacer
+from dylathleen.view.qt.components import FormQt, new_spacer
 from dylathleen.view.qt import qt_utils
 from dylathleen.view.util.translation import I18n
 
@@ -170,6 +170,14 @@ class ConfirmationDialog(QDialog):
         if container_bottom.sizeHint().width() + margins.left() + margins.right() > width:
             container_bottom.layout().setDirection(QBoxLayout.TopToBottom)
         qt_utils.fit_dialog(self, scroll)
+        if scroll and widgets and len(widgets) == 1 and isinstance(widgets[0], FormQt):
+            self.layout().setGeometry(self.rect())
+            width = scroll.width() - scroll.verticalScrollBar().sizeHint().width()
+            if (container_body.minimumSizeHint().width() > width or
+                    container_body.heightForWidth(width) >= scroll.height() or
+                    self.height() >= qt_utils.dialog_work_area(self).height()):
+                widgets[0].fit_short_form()
+                qt_utils.fit_dialog(self, scroll)
 
     def confirm(self):
         self.confirmed = True

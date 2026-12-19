@@ -46,8 +46,15 @@ class ConfirmationDialogTest(TestCase):
                  'Выберите файл для example v0.29.4')):
             with self.subTest(fields=len(components), body=body):
                 scroll = self._show([FormComponent(components)], body)
+                self.qt.processEvents()
                 self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
                 self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+
+    def test_short_install_forms_fit_high_dpi_work_areas(self):
+        for screen in (QSize(640, 360), QSize(512, 384), QSize(400, 300)):
+            with self.subTest(screen=screen), patch('dylathleen.view.qt.qt_utils.dialog_work_area',
+                                                   return_value=screen - QSize(24, 48)):
+                self.test_short_install_forms_fit_without_scrolling()
 
     def test_short_wrapped_warning_fits_with_the_confirmation_icon(self):
         self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
