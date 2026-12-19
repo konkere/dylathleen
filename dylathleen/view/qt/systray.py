@@ -78,10 +78,10 @@ class UpdateCheck(QThread):
                 if requested or (minutes and (last_check is None or time.monotonic() - last_check >= minutes * 60)):
                     result = list_updates(self.logger)
                     last_check = time.monotonic()
-                    if result is not None:
-                        self.signal.emit(*result)
+                    self.signal.emit(*(result or ([], True, False)))
             except (OSError, ValueError, SubprocessError):
                 self.logger.warning('Could not run the scheduled update check', exc_info=True)
+                self.signal.emit([], True, False)
             self.sleep(5)
 
 
@@ -235,10 +235,10 @@ class TrayIcon(QSystemTrayIcon):
             else:
                 message = f"{self.i18n['tray.action.manage']} ({DISPLAY_NAME})"
 
+            if check_incomplete:
+                message += '\n' + self.i18n['tray.warning.incomplete']
             if review_required:
                 message += '\n' + self.i18n['tray.warning.appimage_review']
-            elif check_incomplete:
-                message += '\n' + self.i18n['tray.warning.incomplete_appimage']
             self.setToolTip(message)
             new_icon = self.icon_updates if self.last_updates else self.icon_default
             if self.icon().cacheKey() != new_icon.cacheKey():

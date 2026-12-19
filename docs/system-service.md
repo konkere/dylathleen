@@ -2,6 +2,8 @@
 
 The DEB installs dylathleend and its activation, policy and timer files. Launch the desktop application as your regular user. Opening or refreshing the installed list reads both bin registries and the native deb-get registrations. User bin commands and release downloads run in the desktop account. The system service commits the selected artifact. AppImage, Flatpak and Snap continue to use their own managers.
 
+The snapshot lists withdrawn direct-download recipes in `unsupported`. A package without an active recipe stays installed and its old candidate is discarded. APT and PPA entries still use the APT candidate. Missing candidates, failed recipe queries and missing Published versions remain unverified in `stale`. The tray treats expired results for checkable entries as stale and reports missing inventory sections.
+
 The system snapshot lives in `/var/lib/dylathleen/inventory.json`. Readers can open it when the service is offline. The daemon replaces it atomically after inventory and after transactions. Each refresh rereads local state. Network results can be reused for five minutes when the installed versions, system bin entries and selected recipes match. A failed source keeps the last candidate for the same installation and marks the row stale. A changed installation invalidates its old candidate. The interactive native catalogue refresh remains available for fetching new recipe definitions.
 
 ## Authorization over SSH

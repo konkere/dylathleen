@@ -34,14 +34,26 @@ ICON_AREA = 80
 
 class InventorySummary:
     KEY = 'inventory/summary_v1'
+    ATTEMPT = 'inventory/attempt_v1'
 
     def __init__(self):
         self.settings = QSettings(str(get_profile().config_dir / 'windows.ini'), QSettings.IniFormat)
-        self.enabled = tuple(BACKEND_GLYPHS)
+        self.enabled = tuple(sorted(NAMES, key=lambda name: NAMES[name].casefold()))
         self.checking = False
         self.saved = {}
         self.states = {}
         self.last_check = None
+        self.last_attempt = None
+        self.attempt_states = {}
+        try:
+            attempt = json.loads(self.settings.value(self.ATTEMPT, ''))
+            states = attempt['states']
+            if isinstance(states, dict) and states.keys() <= NAMES.keys():
+                parsed = {name: InventoryState(value) for name, value in states.items()}
+                self.last_attempt = datetime.fromisoformat(attempt['time'])
+                self.attempt_states = parsed
+        except (ValueError, KeyError, TypeError, RecursionError):
+            pass
         self.counts = {}
         self.installed_models = {}
         try:
@@ -62,7 +74,7 @@ class InventorySummary:
         selected = {BACKENDS[cls] for cls in manager.get_enabled_types() if cls in BACKENDS}
         if selected == set(self.enabled):
             return
-        self.enabled = tuple(name for name in BACKEND_GLYPHS if name in selected)
+        self.enabled = tuple(sorted(selected, key=lambda name: NAMES[name].casefold()))
         removed = self.saved.keys() - selected
         for mapping in (self.states, self.counts, self.saved):
             for name in mapping.keys() - selected:
@@ -77,10 +89,22 @@ class InventorySummary:
             None, InventoryState.FAILED, InventoryState.UNAVAILABLE)
 
     def save_checked(self, result):
-        active = set(self.states.values()) - {InventoryState.UNAVAILABLE}
-        if result.get('requested') or result['installed'] is None or active != {InventoryState.CHECKED}:
+        # A targeted reread (e.g. after a transaction) is not a full check attempt.
+        if result.get('requested'):
             return
-        self.last_check = datetime.now()
+        self.last_attempt = datetime.now()
+        self.attempt_states = self.states.copy()
+        for pkg in result['installed'] or ():
+            if pkg.update_issue and pkg.update_issue.failed:
+                self.attempt_states[pkg.get_type()] = InventoryState.FAILED
+        self.settings.setValue(self.ATTEMPT, json.dumps({
+            'time': self.last_attempt.isoformat(),
+            'states': {name: state.value for name, state in self.attempt_states.items()}}))
+        active = set(self.attempt_states.values()) - {InventoryState.UNAVAILABLE}
+        if result['installed'] is None or active != {InventoryState.CHECKED}:
+            self.settings.sync()
+            return
+        self.last_check = self.last_attempt
         self.saved = {name: {key: self.counts[name][key] for key in ('apps_count', 'updates')}
                       for name, state in self.states.items() if state == InventoryState.CHECKED}
         self._store()
@@ -584,6 +608,15 @@ class PackageInspector(QScrollArea):
         self._field(layout, self.i18n['inspector.last_check'],
                     stamp.strftime('%d.%m.%Y %H:%M') if stamp else self.i18n['inspector.unknown'],
                     self.i18n['inspector.check_scope'])
+        attempt = self.summary.last_attempt
+        if attempt:
+            states = self.summary.attempt_states
+            missing = [f"{NAMES[name]} · {self.i18n['inspector.' + states[name].value]}"
+                       for name in sorted(states, key=lambda key: NAMES[key].casefold())
+                       if states[name] != InventoryState.CHECKED]
+            outcome = ', '.join(missing) or self.i18n['inspector.checked' if states else 'inspector.unknown']
+            self._field(layout, self.i18n['inspector.last_attempt'],
+                        f"{attempt:%d.%m.%Y %H:%M} · {outcome}")
         if any(state != InventoryState.CHECKED for state in self.summary.states.values()) or not stamp:
             layout.addWidget(WrappedLabel(self.i18n['inspector.uncertain'], 'caption'))
 
@@ -771,7 +804,7 @@ class PackageInspector(QScrollArea):
             return
         state = self.summary.states.get(model.get_type())
         ignored = model.is_update_ignored()
-        problem = model.get_update_check_message()
+        _, problem = model.update_check_text(tr)
         uncertain = (problem or ignored or getattr(model, 'update_error', None) or getattr(model, 'pinned', False)
                      or getattr(model, 'update_unverified', False) or row.status == PackageViewStatus.LOADING
                      or state in (InventoryState.FAILED, InventoryState.INCOMPLETE, InventoryState.UNAVAILABLE))

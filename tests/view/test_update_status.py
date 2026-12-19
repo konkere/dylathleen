@@ -27,6 +27,47 @@ class UpdateStatusTest(TestCase):
             cli.list_updates('text')
         self.assertIn('AppImage source or build variant needs review', output.getvalue())
 
+    def test_tray_snapshot_requires_a_recent_successful_service_report(self):
+        from dylathleen.cli.controller import system_snapshot
+        data = {'debget': {'demo': ['1', 'installed', 'apt']}, 'checked': 100}
+        with (patch('dylathleen.cli.controller.load', return_value=data),
+              patch('dylathleen.cli.controller.time.time', return_value=200),
+              patch('dylathleen.cli.controller.version_cache_seconds', return_value=300)):
+            self.assertEqual({'bin'}, set(system_snapshot()['errors']))
+            data['checked'] = -200
+            self.assertEqual(['debget:demo'], system_snapshot()['stale'])
+            data.update(bins={'/bin/tool': {'pinned': True}}, unsupported=['debget:demo'])
+            self.assertEqual([], system_snapshot()['stale'])
+            self.assertEqual({}, system_snapshot()['errors'])
+            self.assertNotIn('errors', data)
+
+    def test_cli_and_tray_keep_other_updates_on_backend_failure(self):
+        from dylathleen.view.core.controller import GenericSoftwareManager
+        from dylathleen.view.core.config import CoreConfigManager
+        from dylathleen.gems.snap.model import SnapApplication
+        from dylathleen.gems.flatpak.model import FlatpakApplication
+        failed, working = Mock(), Mock()
+        for backend, model in ((failed, SnapApplication), (working, FlatpakApplication)):
+            backend.get_managed_types.return_value = {model}
+            backend.can_work.return_value = (True, None)
+        failed.list_updates.side_effect = OSError('unavailable')
+        working.list_updates.return_value = [PackageUpdate('example', '2', 'Flatpak', 'Editor')]
+        working.update_check_status.return_value = UpdateCheckStatus()
+        manager = GenericSoftwareManager([failed, working], Mock(), CoreConfigManager().get_default_config())
+        with redirect_stdout(io.StringIO()) as output:
+            CLIManager(manager).list_updates('json', True)
+        with (patch('dylathleen.view.qt.systray.get_cli_path', return_value='/tmp/dylathleen-cli'),
+              patch('dylathleen.view.qt.systray.system.execute', return_value=(0, output.getvalue()))):
+            updates, incomplete, review = list_updates(Mock())
+        self.assertTrue(incomplete)
+        self.assertFalse(review)
+        self.assertEqual(['Editor'], [u.name for u in updates])
+        tray = Mock(lock_notify=Lock(), last_updates=set(), check_incomplete=False,
+                    check_review_required=False, update_notification=False,
+                    i18n={'notification.update': '{} update', 'tray.warning.incomplete': 'Incomplete'})
+        TrayIcon.notify_updates(tray, updates, incomplete, review)
+        tray.setToolTip.assert_called_once_with('1 update\nIncomplete')
+
     def test_tray_receives_incomplete_check_without_mistaking_it_for_no_updates(self):
         with patch('dylathleen.view.qt.systray.get_cli_path', return_value='/path with spaces/dylathleen-cli'), \
                 patch('dylathleen.view.qt.systray.system.execute',
@@ -51,13 +92,14 @@ class UpdateStatusTest(TestCase):
     def test_tray_notifies_once_when_incomplete_check_becomes_actionable(self):
         tray = Mock(lock_notify=Lock(), last_updates={'AppImage:demo:2'}, check_incomplete=True,
                     check_review_required=False, update_notification=True,
-                    i18n={'tray.action.manage': 'Manage', 'tray.warning.appimage_review': 'Review AppImage'})
+                    i18n={'tray.action.manage': 'Manage', 'tray.warning.incomplete': 'Incomplete',
+                          'tray.warning.appimage_review': 'Review AppImage'})
 
         with patch('dylathleen.view.qt.systray.util.notify_user') as notify:
             TrayIcon.notify_updates(tray, [], True, True)
             TrayIcon.notify_updates(tray, [], True, True)
 
-        notify.assert_called_once_with(msg='Manage (Dylath-Leen)\nReview AppImage')
+        notify.assert_called_once_with(msg='Manage (Dylath-Leen)\nIncomplete\nReview AppImage')
         self.assertEqual({'AppImage:demo:2'}, tray.last_updates)
         tray.show_manage_window.assert_not_called()
 

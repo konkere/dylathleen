@@ -6,5 +6,5 @@ tray.settings=impostazioni
 notification.update={} aggiornamento disponibile
 notification.updates={} aggiornamenti disponibile
 tray.warning.update_available=Nuova versione {} disponibile ({})
-tray.warning.incomplete_appimage=La ricerca di aggiornamenti AppImage è incompleta.
+tray.warning.incomplete=Verifica aggiornamenti incompleta.
 tray.warning.appimage_review=Una fonte o una variante di build AppImage deve essere verificata. Apri Dylath-Leen per sceglierla.

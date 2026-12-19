@@ -640,10 +640,9 @@ class PackagesTable(PackageTableLayout):
                 text = preview
                 tooltip = preview
 
-        check_message = pkg.model.get_update_check_message()
+        status, check_message = pkg.model.update_check_text(self.i18n)
         if check_message:
             tooltip = f'{tooltip}\n{check_message}'
-            status = pkg.model.get_update_check_label()
             if status and not pkg.model.version:
                 text = status
             else:

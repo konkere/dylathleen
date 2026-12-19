@@ -75,6 +75,8 @@ In **Settings → Backends → AppImage**, change the directory for managed inst
 
 ## System service
 
+The inspector shows the last attempt and the last complete check of all checkable installations. Unsupported installations, missing or disabled sources and pinned versions stay visible and do not block that timestamp. A failed check keeps the previous timestamp. In `dylathleen-cli updates --format json --with-status`, the optional `issues` list identifies affected installations, their status and the reason. The tray reports incomplete checks across all five backends.
+
 The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. Set the interval for periodic package checks in **Settings → Updates**. The default is 60 minutes and zero turns periodic checks off. The tray checks user managers and reads the system snapshot. The service checks system bin and deb-get on its own timer. Selected deb-get and system bin updates share one Polkit authorization. [Timer, credentials, system directories and security review](docs/system-service.md)
 
 For SSH with X11 forwarding, connect with `ssh -X -t host` and run `dylathleen` in the foreground. If no graphical Polkit agent is available, look for the password prompt in the SSH terminal. [SSH authorization](docs/system-service.md#authorization-over-ssh)

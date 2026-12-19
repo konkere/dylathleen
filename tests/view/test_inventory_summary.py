@@ -48,6 +48,62 @@ class InventorySummaryTest(TestCase):
         self.profile.config_dir /= 'preview'
         self.assertIsNone(InventorySummary().last_check)
 
+    def test_attempt_persists_after_failure_and_partial_reread_does_not_replace_it(self):
+        summary = InventorySummary()
+        manager = Mock()
+        manager.get_enabled_types.return_value = {FlatpakApplication, SnapApplication}
+        summary.configure(manager)
+        result = dict(installed=[], states={FlatpakApplication: InventoryState.CHECKED,
+                                            SnapApplication: InventoryState.UNCHECKED})
+        summary.record(result)
+        summary.save_checked(result)
+        failed = InventorySummary()
+        self.assertIsNone(failed.last_check)
+        self.assertIsNotNone(failed.last_attempt)
+        self.assertEqual(InventoryState.UNCHECKED, failed.attempt_states['snap'])
+        result['states'][SnapApplication] = InventoryState.CHECKED
+        summary.record(result)
+        summary.recount([])
+        summary.save_checked(result)
+        success = InventorySummary()
+        self.assertEqual(success.last_check, success.last_attempt)
+        self.assertGreater(success.last_check, failed.last_attempt)
+        result.update(installed=None, states={})
+        summary.record(result)
+        summary.save_checked(result)
+        restored = InventorySummary()
+        self.assertEqual(success.last_check, restored.last_check)
+        self.assertGreater(restored.last_attempt, restored.last_check)
+        summary.save_checked(dict(result, requested={SnapApplication}))
+        self.assertEqual(restored.last_attempt, InventorySummary().last_attempt)
+
+    def test_only_checkable_packages_affect_the_date_and_the_uncertainty_marker(self):
+        from dylathleen.api.abstract.model import UpdateIssue
+        from dylathleen.view.qt.view_model import PackageView
+        manager = Mock()
+        manager.get_enabled_types.return_value = {SnapApplication}
+        summary = InventorySummary()
+        summary.configure(manager)
+        local = SnapApplication(name='local', installed=True, app=True)
+        local.update_issue = UpdateIssue.LOCAL_SNAP
+        store = SnapApplication(name='store', installed=True, app=True)
+        store.update = True
+        result = dict(installed=[local, store], states={SnapApplication: InventoryState.CHECKED})
+        summary.record(result)
+        summary.recount([PackageView(pkg, {}) for pkg in result['installed']])
+        summary.save_checked(result)
+        self.assertEqual('2', summary.count('any', 'installed'))
+        self.assertEqual('1', summary.count('any', 'updates'))
+        stamp = summary.last_check
+        self.assertIsNotNone(stamp)
+        result['states'][SnapApplication] = InventoryState.UNCHECKED
+        store.update_issue = UpdateIssue.ERROR
+        summary.record(result)
+        summary.save_checked(result)
+        self.assertEqual('1 ?', summary.count('any', 'updates'))
+        self.assertEqual(stamp, summary.last_check)
+        self.assertEqual(InventoryState.FAILED, InventorySummary().attempt_states['snap'])
+
     def test_disabled_debget_counts_do_not_resurface_on_restart_or_reenable(self):
         manager = Mock()
         manager.get_enabled_types.return_value = {FlatpakApplication, DebGetApplication}

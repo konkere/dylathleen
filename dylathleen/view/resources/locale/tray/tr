@@ -6,5 +6,5 @@ tray.settings=Ayarlar
 notification.update={} güncellemeleri kontrol et
 notification.updates={} güncellemeleri kontrol et
 tray.warning.update_available=Yeni {} sürümü mevcut ({})
-tray.warning.incomplete_appimage=AppImage güncelleme denetimi tamamlanamadı.
+tray.warning.incomplete=Güncelleme denetimi tamamlanmadı.
 tray.warning.appimage_review=Bir AppImage kaynağı veya derleme çeşidi incelenmeli. Seçim yapmak için Dylath-Leen’i açın.

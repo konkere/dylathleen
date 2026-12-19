@@ -66,6 +66,38 @@ class InspectorTest(PackageWindowTest):
             window.show()
         return window
 
+    def test_overview_separates_the_last_attempt_from_the_last_complete_check(self):
+        from datetime import datetime
+        panel = self.full_view()
+        panel.summary.last_check = datetime(2026, 12, 16, 23, 40)
+        panel.summary.last_attempt = datetime(2026, 12, 19, 9, 15)
+        panel.summary.attempt_states = {'snap': InventoryState.CHECKED, 'AppImage': InventoryState.FAILED}
+        panel.render(force=True)
+        self.qt.processEvents()
+        labels = [label.text() for label in panel.widget().findChildren(WrappedLabel)]
+        self.assertIn(panel.i18n['inspector.last_check'], labels)
+        self.assertIn('16.12.2026 23:40', labels)
+        self.assertIn(panel.i18n['inspector.last_attempt'], labels)
+        self.assertIn("19.12.2026 09:15 · AppImage · " + panel.i18n['inspector.failed'], labels)
+        self.assertEqual(0, panel.horizontalScrollBar().maximum())
+
+    def test_uncheckable_installations_have_a_reason_in_the_table_and_inspector(self):
+        from dylathleen.api.abstract.model import UpdateIssue
+        w = self.window
+        panel = self.full_view()
+        app = SnapApplication(id='', name='Local', version='1', installed=True, app=True)
+        app.update_issue = UpdateIssue.LOCAL_SNAP
+        self.refresh_installed([app])
+        panel.summary.states['snap'] = InventoryState.CHECKED
+        w.table_apps.selectRow(0)
+        panel.render(force=True)
+        text, tip, _ = w.table_apps._version_details(w.pkgs[0])
+        self.assertIn(w.i18n['check.unsupported'], text)
+        self.assertIn(w.i18n['check.local_snap'], tip)
+        self.assertTrue(any(w.i18n['check.local_snap'] in label.text()
+                            for label in panel.widget().findChildren(WrappedLabel)))
+        self.assertEqual('uncertain', panel.widget().findChild(QLabel, 'inspector_version').property('detail'))
+
     def test_version_glyphs_and_backend_icons_follow_live_theme(self):
         w = self.window
         panel = self.full_view()
