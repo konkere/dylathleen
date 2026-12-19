@@ -205,7 +205,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
             success = self._upgrade_outcomes(installation, packages, updated, watcher) and success
         return success
 
-    def _upgrade_outcomes(self, scope, packages, success, watcher):
+    def _upgrade_outcomes(self, scope, packages, success, watcher, *, global_update=False):
         try:
             actual = {(row['ref'], row['origin']): row['commit'] for row in inventory(scope, False)}
         except (OSError, subprocess.SubprocessError):
@@ -221,6 +221,9 @@ class FlatpakManager(SoftwareManager, SettingsController):
                 full = flatpak.get_commit(pkg.ref, scope)
                 current = full if full and full.startswith(current) else None
             if current and current != installed and (current == target or success):
+                if global_update:
+                    # Only the temporary global queue owns this model. Record the observed deployment.
+                    pkg.commit = current
                 outcome = Outcome.SUCCESS
             elif current and current == installed and success:
                 outcome = Outcome.SKIPPED
@@ -690,7 +693,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
         return FlatpakApplication(id=ref.get_name(), name=ref.get_appdata_name() or ref.get_name(),
                                   ref=full_ref, installation=scope, origin=ref.get_origin(),
                                   arch=arch, branch=branch, runtime=kind == 'runtime', partial=bool(ref.get_subpaths()),
-                                  commit=ref.get_commit(), target_commit=ref.get_latest_commit())
+                                  commit=ref.get_commit())
 
     def _installed_updates(self):
         import gi
@@ -723,7 +726,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
         success, _ = transaction.run_cli(flatpak.full_update(flatpak.get_version()), watcher)
         combined = success
         for scope, packages in groups.items():
-            combined = self._upgrade_outcomes(scope, packages, success, watcher) and combined
+            combined = self._upgrade_outcomes(scope, packages, success, watcher, global_update=True) and combined
         return combined
 
     @property

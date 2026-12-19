@@ -947,10 +947,17 @@ class CustomAction(AsyncAction):
         self._builds = {}
 
     def set_operation_queue(self, packages):
-        if self.custom_action.manager_method in ('upgrade_one', 'bulk_upgrade', 'full_update'):
+        if self.custom_action.manager_method in ('upgrade_one', 'bulk_upgrade'):
             packages = tuple(packages)
             self._builds = {package_key(pkg): upgrade_build(pkg, target=True) for pkg in packages}
         super().set_operation_queue(packages)
+
+    def finish_items(self, packages, outcome):
+        if outcome is Outcome.SUCCESS and self.custom_action.manager_method == 'full_update':
+            # Flatpak's global command does not commit to a particular remote build in advance.
+            packages = tuple(packages)
+            self._builds.update((package_key(pkg), upgrade_build(pkg, target=False)) for pkg in packages)
+        super().finish_items(packages, outcome)
 
     def run(self):
         res = {'success': False, 'pkg': self.pkg, 'action': self.custom_action, 'error': None, 'error_type': MessageType.ERROR}
