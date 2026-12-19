@@ -1,7 +1,7 @@
 gem.bin.label=bin
 gem.bin.type.bin.label=bin
 gem.bin.info=Aplicativos de linha de comando gerenciados pelo marcosnils/bin
-bin.title=Versões publicadas do bin
+bin.title=Versões disponíveis pelo bin
 bin.unavailable=O marcosnils/bin não foi encontrado em PATH.
 bin.action.install_url=Instalar de um repositório (bin)
 bin.action.read_system=Ler o registro do bin no sistema
@@ -9,7 +9,7 @@ bin.action.pin=Fixar versão
 bin.action.unpin=Desafixar versão
 bin.scope.user=Instalação para o usuário
 bin.scope.system=Instalação para todo o sistema
-bin.pinned=Fixada
+bin.pinned=Versão fixada
 bin.prerelease=Pré-lançamento
 bin.release=Versão publicada
 bin.name=Nome do arquivo instalado

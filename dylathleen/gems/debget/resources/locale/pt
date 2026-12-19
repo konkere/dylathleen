@@ -79,5 +79,5 @@ debget.catalogue_help=Pesquise no catálogo em cache. Para abrir a lista complet
 debget.no_matches=Nenhuma receita corresponde ao filtro.
 debget.all_catalogues=Todos os catálogos
 debget.recipe.resolve=Verificar a versão e o arquivo de uma receita local com o deb-get
-debget.stale=Atualização em cache possivelmente desatualizada
+debget.stale=Dados da atualização em cache podem estar desatualizados
 debget.update_unverified=Falha na verificação
