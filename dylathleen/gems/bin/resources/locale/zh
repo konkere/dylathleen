@@ -33,6 +33,6 @@ bin.info.asset=发布文件
 bin.info.member=归档文件中的文件
 bin.info.update_error=更新检查错误
 bin.info.binary_path=可执行文件路径
-bin.registered=路径 {} 下的二进制文件已注册。
+bin.registered=位于 {} 的二进制文件已注册。
 bin.replace_unregistered=位于 <b>{}</b> 的未注册二进制文件与所选发布版本不同。是否替换该文件？
 bin.update.skipped=已跳过 {}，因为它已是最新版本。
