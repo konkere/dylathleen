@@ -9,6 +9,7 @@ import dbus
 from PyQt5.QtWidgets import QApplication, QWidget
 
 from dylathleen.api.abstract.controller import UpgradeRequirement
+from dylathleen.api.abstract.view import MessageType
 from dylathleen.daemon import client
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.gems.appimage.controller import AppImageManager
@@ -133,6 +134,16 @@ class BulkUpgradeTest(TestCase):
     def assert_bin_scope(self, pkg, watcher, password):
         self.assertIs(client._upgrade_session.get().api, self.api)
         return '2'
+
+    def test_failed_trim_keeps_the_acronym_and_reports_an_error(self):
+        worker = Mock(i18n=self.i18n)
+        with patch('dylathleen.view.qt.thread.ProcessHandler') as handler, \
+                patch('dylathleen.view.qt.thread.SimpleProcess'):
+            handler.return_value.handle_simple.return_value = (False, '')
+            UpgradeSelected._trim_disk(worker, None)
+        worker.change_status.assert_called_once_with('Optimizing disc (TRIM)...')
+        worker.show_message.assert_called_once_with(title='Error', body=self.i18n['action.disk_trim.error'],
+                                                    type_=MessageType.ERROR)
 
     def run_upgrade(self, groups, *, approve=True, sudo=True, explicit=False, before_run=None,
                     on_confirm=None, on_password=None):

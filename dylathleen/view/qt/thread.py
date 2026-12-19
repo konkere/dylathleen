@@ -286,13 +286,13 @@ class UpgradeSelected(AsyncAction):
         return True, None
 
     def _trim_disk(self, root_password: Optional[str]):
-        self.change_status('{}...'.format(self.i18n['action.disk_trim'].capitalize()))
+        self.change_status('{}...'.format(self.i18n['action.disk_trim']))
         self.change_substatus('')
 
         success, output = ProcessHandler(self).handle_simple(SimpleProcess(['fstrim', '/', '-v'], root_password=root_password))
 
         if not success:
-            self.show_message(title=self.i18n['success'].capitalize(),
+            self.show_message(title=self.i18n['error'].capitalize(),
                               body=self.i18n['action.disk_trim.error'],
                               type_=MessageType.ERROR)
 
