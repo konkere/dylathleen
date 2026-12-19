@@ -1,5 +1,5 @@
 Package: dylathleen
-Version: 0.8.0~rc6-1
+Version: 0.8.0~rc7-1
 Conflicts: dylathleen-preview
 Architecture: all
 Section: admin
