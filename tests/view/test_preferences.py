@@ -128,6 +128,20 @@ class PreferencesTest(PackageWindowTest):
         after['ui']['scale_factor'] = 1.5
         self.assertEqual(('locale', 'scale_factor'), p.restart_fields(self.data, after))
 
+    def test_unreviewed_languages_are_marked_without_changing_their_codes(self):
+        page = self.open()
+        chooser = page.findChild(QComboBox, 'locale')
+        self.assertEqual('en', chooser.currentData())
+        for key in get_available_keys():
+            with self.subTest(language=key):
+                index = chooser.findData(key)
+                self.assertGreaterEqual(index, 0)
+                name = page.i18n[f'locale.{key}'].capitalize()
+                self.assertEqual(name if key in ('en', 'ru') else name + ' (unreviewed)',
+                                 chooser.itemText(index))
+        chooser.setCurrentIndex(chooser.findData('ca'))
+        self.assertEqual('ca', chooser.currentData())
+
     def test_languages_and_font_search(self):
         self.assertEqual(set('ca de en es fr it pt ru tr zh'.split()), get_available_keys())
         families = ['Family ' + str(i) for i in range(500)] + ['Ubuntu', 'Long' * 100]

@@ -135,7 +135,7 @@ The project targets Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13. Flatpak 
 
 ## Languages
 
-English and Russian are the maintained interface languages. Catalan, Chinese, French, German, Italian, Portuguese, Spanish and Turkish are partial translations inherited from bauh. Missing strings fall back to English, including throughout bin and deb-get in those eight languages. Corrections from native speakers are welcome. [Translation guide](CONTRIBUTING.md#translations)
+English and Russian are the maintained interface languages. Catalan, Simplified Chinese, French, German, Italian, Portuguese, Spanish and Turkish build on translations inherited from bauh. Machine-assisted additions complete the string catalogues for the main interface, About, the tray and all five backends. These eight languages are marked as unreviewed in **Settings → General**. They have not received manual language review. Corrections from native speakers are welcome. [Translation guide](CONTRIBUTING.md#translations)
 
 ## License
 

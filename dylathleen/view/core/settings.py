@@ -245,8 +245,12 @@ class GenericSettingsManager(SettingsController):
                             InterfacePanel(sub_comps[0], core_config['ui']), None, 'core.ui')
 
     def _gen_general_settings(self, core_config: dict) -> TabComponent:
-        locale_keys = translation.get_available_keys()
-        locale_opts = [InputOption(label=self.i18n[f'locale.{k}'].capitalize(), value=k) for k in locale_keys]
+        locale_opts = []
+        for key in translation.get_available_keys():
+            label = self.i18n[f'locale.{key}'].capitalize()
+            if key not in ('en', 'ru'):
+                label = self.i18n['locale.unreviewed'].format(language=label)
+            locale_opts.append(InputOption(label=label, value=key))
 
         current_locale = None
 

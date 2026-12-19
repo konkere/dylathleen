@@ -1,0 +1,9 @@
+about.title=Hakkında
+about.info.desc=Linux uygulamalarınızı yönetmek için grafik arayüzü
+about.info.link=Daha fazla bilgi için
+about.info.license=Özgür lisans
+about.info.rate.question=Böyle bir araç mı?
+about.info.rate.answer=Projeyi güçlendirmek için GitHub'te bir yıldız verin
+about.info.trouble.question=Herhangi bir sıkıntı mı?
+about.info.trouble.answer=Bir GitHub sorunu açın, böylece geliştiriciler size yardımcı olabilir
+about.version=versiyonu

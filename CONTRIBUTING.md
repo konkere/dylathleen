@@ -76,7 +76,7 @@ The optional argument to `build-deb` sets the output directory. With the same so
 
 ## Translations
 
-English (`en`) and Russian (`ru`) are maintained. The partial translations inherited from bauh use `ca`, `de`, `es`, `fr`, `it`, `pt`, `tr` and `zh`. Missing strings fall back to English. Corrections from native speakers are welcome.
+English (`en`) and Russian (`ru`) are maintained. The translations based on bauh for `ca`, `de`, `es`, `fr`, `it`, `pt`, `tr` and `zh` have full string coverage after machine-assisted additions. They are marked as unreviewed in the language picker and await manual language review. Corrections from native speakers are welcome.
 
 Edit the language file in the directory that owns the string. The files are UTF-8 text with one `key=value` entry per line and a two-letter lowercase filename with no extension.
 
@@ -91,6 +91,6 @@ Edit the language file in the directory that owns the string. The files are UTF-
 | bin | [`dylathleen/gems/bin/resources/locale/`](dylathleen/gems/bin/resources/locale/) |
 | deb-get | [`dylathleen/gems/debget/resources/locale/`](dylathleen/gems/debget/resources/locale/) |
 
-Use the English file in that directory as the key reference. When adding an interface string, add it to both English and Russian. Keep keys unique and preserve substitution fields such as `{}`, `{path}` and `%s`. Keep the order of anonymous fields, and preserve HTML tags, escaped newlines and keyboard mnemonics where present. Keep each entry on one line and avoid extra equals signs because the loader splits on `=`.
+Use the English file in that directory as the key reference. When adding, renaming or deleting a key, update the corresponding files for all ten languages. Keep keys unique and preserve substitution fields such as `{}`, `{path}` and `%s`. Keep the order of anonymous fields, and preserve HTML tags, escaped newlines and keyboard mnemonics where present. Keep each entry on one line and avoid extra equals signs because the loader splits on `=`. Run `/usr/bin/python3 -m unittest tests.view.test_localization` to check the catalogues.
 
-Select the language in **Settings → General**, restart, and check the affected screens, including the tray or About dialog when those files change. Verify placeholders with real values and check that longer text fits at the applicable scales. For a full update of an inherited translation, cover the main interface and all five backends. Identify any machine-assisted text in the pull request and say which strings received native-speaker review. Discuss adding a language to the chooser before expanding the current set.
+Select the language in **Settings → General**, restart, and check the affected screens, including the tray or About dialog when those files change. Verify placeholders with real values and check that longer text fits at the applicable scales. Identify any machine-assisted text in the pull request and say which strings received native-speaker review. Discuss adding a language to the chooser before expanding the current set.

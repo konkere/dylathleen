@@ -1,0 +1,10 @@
+tray.action.manage=应用
+tray.action.exit=退出
+tray.action.about=关于
+tray.action.refreshing=正在刷新
+tray.settings=设置
+notification.update={} 可用更新
+notification.updates={} 可用更新
+tray.warning.update_available=新版{}可用({})
+tray.warning.incomplete_appimage=AppImage 更新检查未完成。
+tray.warning.appimage_review=需要检查某个 AppImage 的来源或构建变体。打开 Dylath-Leen 进行选择。

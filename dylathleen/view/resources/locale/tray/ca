@@ -1,8 +1,10 @@
 tray.action.manage=Aplicacions
 tray.action.exit=Surt
 tray.action.about=Quant a
-tray.action.refreshing=Refrescant
+tray.action.refreshing=S’està actualitzant
 tray.settings=configuració
 notification.update={} actualització disponible
 notification.updates={} actualitzacions disponibles
-tray.warning.update_available=New {} version available ({})
+tray.warning.update_available=Nova versió {} disponible ({})
+tray.warning.incomplete_appimage=La comprovació d’actualitzacions d’AppImage és incompleta.
+tray.warning.appimage_review=Cal revisar la font o la variant de compilació d’un AppImage. Obre Dylath-Leen per triar-la.
