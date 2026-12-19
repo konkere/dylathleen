@@ -1,6 +1,6 @@
 [Русская версия](CHANGELOG.ru.md)
 
-# Dylath-Leen 1.0.0
+# Dylath-Leen 1.0.0 — 2026-12-19
 
 ## Main window and settings
 
