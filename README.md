@@ -12,6 +12,12 @@ Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/re
 
 Use `dylathleen --offline` to open the local inventory, `dylathleen --settings` to open settings directly, or `dylathleen-tray` for update notifications. Configuration, installed AppImage data and caches use separate dylathleen directories. Install any AppImages previously managed by bauh that you want to manage in Dylath-Leen.
 
+### Upgrading from 0.7.x
+
+Finish any package operations and quit the window and tray. Install the new DEB over the existing package with the same APT command. If you already use the Cloudsmith repository, follow the update instructions below. Start Dylath-Leen again as your regular user. No reset or reimport of managed applications is needed.
+
+On the first normal desktop launch, Dylath-Leen saves a copy of an existing `~/.config/dylathleen/config.yml` in `~/.local/share/dylathleen/preview-migration-v1/` before converting settings. Choose Light, Dark or Dracula under **Settings → Appearance**. External themes are no longer loaded.
+
 ### Optional Cloudsmith APT repository
 
 These instructions are for Ubuntu 22.04, 24.04 and 26.04, and Debian 12 and 13 on amd64. The setup checks the repository key's fingerprint and uses `Signed-By` to scope trust to this APT source.
@@ -77,7 +83,7 @@ In **Settings → Backends → AppImage**, change the directory for managed inst
 
 ## System service
 
-The inspector shows the last attempt and the last complete check of all checkable installations. Unsupported installations, missing or disabled sources and pinned versions stay visible and do not block that timestamp. A failed check keeps the previous timestamp. In `dylathleen-cli updates --format json --with-status`, the optional `issues` list identifies affected installations, their status and the reason. The tray reports incomplete checks across all five backends.
+The inspector shows the last attempt and the last complete check of all checkable installations. Unsupported installations, missing or disabled sources and pinned versions stay visible and do not block that timestamp. A failed check keeps the previous timestamp. In `dylathleen-cli updates --format json --with-status`, the optional `issues` list identifies affected installations, their status and the reason. A check mark after an update can confirm the installed build locally. Its tooltip tells you when the source has not been checked again. The tray keeps known updates visible during partial checks and reports a failed check separately.
 
 The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. Set the interval for periodic package checks in **Settings → Updates**. The default is 60 minutes and zero turns periodic checks off. The tray checks user managers and reads the system snapshot. The service checks system bin and deb-get on its own timer. Selected deb-get and system bin updates share one Polkit authorization. [Timer, credentials, system directories and security review](docs/system-service.md)
 
