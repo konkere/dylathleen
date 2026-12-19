@@ -18,6 +18,15 @@ from tests.view.package_window import PackageWindowTest
 
 
 class OperationAreaTest(PackageWindowTest):
+    def test_update_notification_uses_the_translated_count_position(self):
+        w = self.window
+        with patch.object(w, '_can_notify_user', return_value=True), patch.object(w, '_finish_action'), \
+                patch('dylathleen.view.qt.window.util.notify_user') as notify, \
+                patch.dict(w.i18n.current, {'notification.update_selected.success': '已成功更新 {count} 个应用'}):
+            for count in (1, 3):
+                w._finish_upgrade_selected(dict(types=set(), success=True, updated=count))
+                notify.assert_called_with(f'已成功更新 {count} 个应用')
+
     def test_refresh_preserves_commands_and_restores_availability_even_on_failure(self):
         w = self.window
         self.full_view()

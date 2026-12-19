@@ -1539,7 +1539,7 @@ class ManageWindow(QWidget):
 
         if res['success']:
             if self._can_notify_user():
-                util.notify_user('{} {}'.format(res['updated'], self.i18n['notification.update_selected.success']))
+                util.notify_user(self.i18n['notification.update_selected.success'].format(count=res['updated']))
         else:
             if not res['types']:
                 self._show_console_errors()
