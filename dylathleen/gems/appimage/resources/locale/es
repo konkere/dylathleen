@@ -115,6 +115,6 @@ appimage.config.installation_dir.access=Permiso denegado al intentar abrir o cre
 appimage.config.installation_dir.overlap=Los directorios de AppImage «{source}» y «{path}» no pueden estar uno dentro del otro.
 appimage.config.installation_dir.type=«{path}» o alguna de las rutas superiores no corresponde a un directorio.
 appimage.config.installation_dir.owner=El directorio de AppImage «{path}» debe pertenecer a su cuenta.
-appimage.config.installation_dir.mode=El directorio de AppImage «{path}» tiene los permisos {mode}. No se permite el acceso de escritura al grupo ni a otros usuarios. Elija un directorio en el que solo pueda escribir el propietario, por ejemplo, con permisos 0755.
+appimage.config.installation_dir.mode=Los permisos del directorio de AppImage «{path}» ({mode}) permiten que el grupo u otros usuarios escriban en él. Elija un directorio en el que solo pueda escribir el propietario, por ejemplo, con permisos 0755.
 appimage.config.installation_dir.noexec=El sistema de archivos del directorio de AppImage «{path}» no permite ejecutar programas.
 appimage.config.installation_dir.protected=El directorio de AppImage «{path}» está dentro de la ruta protegida de Dylath-Leen «{protected}».
