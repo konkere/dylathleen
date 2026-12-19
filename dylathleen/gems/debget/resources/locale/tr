@@ -1,5 +1,5 @@
-gem.debget.label=deb-get Yorumları
-gem.debget.type.debget.label=deb-get Yorumları
+gem.debget.label=deb-get
+gem.debget.type.debget.label=deb-get
 gem.debget.info=Üçüncü taraf DEB'ler deb-get aracılığıyla yönetildi
 debget.unavailable=deb-get'i /usr/bin/deb-get'te yükleme ve Dylath-Leen'i düzenli bir kullanıcı olarak çalıştırın.
 debget.action.refresh_catalogue=deb-get kataloğunu yenile
