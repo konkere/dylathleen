@@ -79,8 +79,10 @@ class PreviewProfileTest(TestCase):
 
     def test_restart_executes_the_installed_preview_wrapper(self):
         arguments = ['/usr/bin/dylathleen-preview', '--offline']
-        with patch.object(sys, 'argv', arguments), patch.object(util.subprocess, 'Popen') as launch, \
+        with patch.object(sys, 'argv', arguments), patch.object(os, 'execvp') as launch, \
              patch.object(util.QCoreApplication, 'exit') as close:
             util.restart_app()
-        launch.assert_called_once_with(arguments)
-        close.assert_called_once_with()
+            launch.assert_not_called()
+            close.assert_called_once_with(util.RESTART_EXIT_CODE)
+            util.relaunch()
+        launch.assert_called_once_with(arguments[0], arguments)

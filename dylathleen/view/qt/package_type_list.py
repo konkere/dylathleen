@@ -9,11 +9,11 @@ from dylathleen.view.util import resource
 
 
 BACKEND_GLYPHS = {
+    'AppImage': 'briefcase-business',
+    'bin': 'square-terminal',
+    'debget': 'package',
     'flatpak': 'boxes',
     'snap': 'origami',
-    'AppImage': 'briefcase-business',
-    'debget': 'package',
-    'bin': 'square-terminal',
 }
 
 
@@ -84,11 +84,8 @@ class PackageTypeList(QListWidget):
             if available_types != self._available_types:
                 self.clear()
                 self._add_type(ALL_PACKAGE_TYPES, self._all_label, QIcon(resource.get_path('img/workspace/filter.svg')))
-                # The navigation order follows the layout, independent of catalogue result order.
-                order = dict.fromkeys(BACKEND_GLYPHS) | available_types
-                for package_type, info in order.items():
-                    if info is not None:
-                        self._add_type(package_type, info['label'], self._icon(package_type, info['icon']))
+                for package_type, info in sorted(available_types.items(), key=lambda item: item[1]['label'].casefold()):
+                    self._add_type(package_type, info['label'], self._icon(package_type, info['icon']))
                 self._available_types = available_types
                 self.updateGeometry()
 

@@ -94,3 +94,31 @@ class OperationCompletionTest(TestCase):
             tray.child_timer.stop()
             tray.deleteLater()
             app.processEvents()
+
+    def test_tray_keeps_tracking_the_restarted_window_until_close(self):
+        app = QApplication.instance() or QApplication([])
+        config = CoreConfigManager().get_default_config()
+        script = """
+import os, sys
+from dylathleen.view.util.util import relaunch
+sys.argv = ['-c', 'import os; print(os.getpid(), flush=True); input()']
+os.environ.pop('APPIMAGE', None)
+relaunch()
+"""
+        with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as child, patch('dylathleen.view.qt.systray.UpdateCheck.start'), \
+                patch('dylathleen.view.qt.systray.AppUpdateCheck.start'), \
+                patch('dylathleen.view.qt.systray.Popen') as launch:
+            tray = TrayIcon(config, QSize(800, 600), Mock(), child)
+            try:
+                self.assertEqual(str(child.pid), child.stdout.readline().strip())
+                for _ in range(3):
+                    tray.show_manage_window()
+                launch.assert_not_called()
+            finally:
+                child.communicate('\n', timeout=5)
+                tray.child_timer.stop()
+                tray.deleteLater()
+            tray.show_manage_window()
+            launch.assert_called_once()
+            app.processEvents()

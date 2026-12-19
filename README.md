@@ -115,7 +115,7 @@ The **Information** action for installed deb-get applications shows the paths fr
 
 Mark the available updates for the Snap packages you want to update, or choose **Update** in a row to update one package. Dylath-Leen respects **Ignore updates** and follows each installed snap's tracking channel. The main window and tray share update results from snapd, including new revisions with the same version. The window shows progress and refreshes the installed revision when snapd finishes.
 
-If snapd becomes unavailable during an update, Dylath-Leen reconnects to the same change. **Cancel** stops observation. To resume monitoring a pending change, choose **Backend actions → Snap → Observe pending Snap changes**.
+If snapd becomes unavailable during an update, Dylath-Leen reconnects to the same change. **Stop observing** disconnects Dylath-Leen from the change. The operation may continue in snapd. To resume monitoring a pending change, choose **Backend actions → Snap → Observe pending Snap changes**.
 
 **Choose a channel during installation** controls the choice offered when installing a snap. Use **Change channel** in the row menu to change the tracking channel of an installed snap.
 

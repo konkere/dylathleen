@@ -1616,7 +1616,7 @@ class PackageListTest(PackageWindowTest):
                 rows = [] if installed is None else [FlatpakApplication(id='a', name='A', installed=installed)]
                 self.search_catalogue('example', installed=rows if installed else [], new=[] if installed else rows)
                 self.assertTrue(nav.isVisible())
-                self.assertEqual(['any', 'flatpak', 'snap', 'AppImage'],
+                self.assertEqual(['any', 'AppImage', 'flatpak', 'snap'],
                                  [nav.item(i).data(Qt.UserRole) for i in range(nav.count())])
                 if rows:
                     index = w.table_apps.model().index(0, PackageColumn.INSTALLED)
@@ -1641,7 +1641,7 @@ class PackageListTest(PackageWindowTest):
         window.update_pkgs(packages + [runtime], as_installed=True)
 
         types = window.type_navigator
-        self.assertEqual(['All types', 'Flatpak', 'Snap', 'AppImage', 'deb-get', 'bin'],
+        self.assertEqual(['All types', 'AppImage', 'bin', 'deb-get', 'Flatpak', 'Snap'],
                          [types.item(row).text() for row in range(types.count())])
         for pkg in packages:
             with self.subTest(manager=pkg.get_type()):
@@ -1663,7 +1663,8 @@ class PackageListTest(PackageWindowTest):
         self.assertTrue(types.hasFocus())
         QTest.keyClick(types, Qt.Key_Down)
         self.wait_for_action()
-        self.assertEqual('flatpak', types.currentItem().data(Qt.UserRole))
+        self.assertEqual('AppImage', types.currentItem().data(Qt.UserRole))
+        self.select_type('flatpak')
         self.assertTrue(types.hasFocus())
         QTest.mouseClick(types.viewport(), Qt.LeftButton, Qt.ControlModifier,
                          types.visualItemRect(types.currentItem()).center())
@@ -1691,7 +1692,7 @@ class PackageListTest(PackageWindowTest):
 
         self.search_catalogue('paint', installed=[first], new=[second, snap])
         types = window.type_navigator
-        self.assertEqual(['any', 'flatpak', 'snap', 'AppImage'], [types.item(row).data(Qt.UserRole) for row in range(types.count())])
+        self.assertEqual(['any', 'AppImage', 'flatpak', 'snap'], [types.item(row).data(Qt.UserRole) for row in range(types.count())])
         self.assertEqual('any', types.currentItem().data(Qt.UserRole))
         self.select_type('flatpak')
         self.assertEqual([second], [row.model for row in window.pkgs])

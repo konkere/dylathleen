@@ -21,6 +21,7 @@ class InventorySummaryTest(TestCase):
 
     def test_only_complete_checks_replace_the_snapshot(self):
         summary = InventorySummary()
+        self.assertEqual(('AppImage', 'bin', 'debget', 'flatpak', 'snap'), summary.enabled)
         self.assertEqual('—', summary.count('any', 'updates'))
         result = dict(installed=[], states={FlatpakApplication: InventoryState.CHECKED,
                                             SnapApplication: InventoryState.CHECKED})

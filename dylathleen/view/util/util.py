@@ -1,6 +1,5 @@
 import os
 import shutil
-import subprocess
 import sys
 import traceback
 from typing import List, Tuple
@@ -57,15 +56,22 @@ def get_default_icon(system: bool = True) -> Tuple[str, QIcon]:
     return path, QIcon(_TwilightIconEngine())
 
 
+RESTART_EXIT_CODE = 75
+
+
 def restart_app():
+    QCoreApplication.exit(RESTART_EXIT_CODE)
+
+
+def relaunch():
+    # Keep the child PID watched by the tray, including across repeated restarts.
     if get_profile().preview:
         restart_cmd = sys.argv[:]
     else:
         appimage_path = os.getenv('APPIMAGE')
         restart_cmd = [appimage_path] if appimage_path else [sys.executable, *sys.argv]
 
-    subprocess.Popen(restart_cmd)
-    QCoreApplication.exit()
+    os.execvp(restart_cmd[0], restart_cmd)
 
 
 def get_distro():

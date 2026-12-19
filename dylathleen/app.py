@@ -78,6 +78,9 @@ def main(tray: bool = False):
         exit_code = app.exec_()
     finally:
         tty_agent.stop()
+    from dylathleen.view.util.util import RESTART_EXIT_CODE, relaunch
+    if exit_code == RESTART_EXIT_CODE:
+        relaunch()
     sys.exit(exit_code)
 
 

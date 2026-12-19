@@ -229,7 +229,7 @@ class TrayIcon(QSystemTrayIcon):
                 msg = StringIO()
                 msg.write(self.i18n[f"notification.update{'' if len(updates) == 1 else 's'}"].format(len(updates)))
                 if len(ups_by_type) > 1:
-                    for kind, count in sorted(ups_by_type.items()):
+                    for kind, count in sorted(ups_by_type.items(), key=lambda item: item[0].casefold()):
                         msg.write(f'\n  * {kind} ({count})')
                 message = msg.getvalue()
             else:
