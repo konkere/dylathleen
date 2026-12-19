@@ -1,5 +1,5 @@
 tray.action.manage=Aplicativos
-tray.action.exit=Fechar
+tray.action.exit=Sair
 tray.action.about=Sobre
 tray.action.refreshing=Atualizando
 tray.settings=Configurações
@@ -7,4 +7,4 @@ notification.update={} atualização disponível
 notification.updates={} atualizações disponíveis
 tray.warning.update_available=Nova versão do {} disponível ({})
 tray.warning.incomplete=Verificação de atualizações incompleta.
-tray.warning.appimage_review=É necessário revisar a fonte ou variante de compilação de um AppImage. Abra o Dylath-Leen para escolhê-la.
+tray.warning.appimage_review=É preciso revisar a fonte ou a variante de compilação de um AppImage. Abra o Dylath-Leen para fazer sua escolha.
