@@ -1,9 +1,9 @@
 about.title=Über
-about.info.desc=Grafisches Interface, um ihre Linux-Anwendungen zu verwalten
+about.info.desc=Grafische Oberfläche zur Verwaltung Ihrer Linux-Anwendungen
 about.info.link=Mehr Informationen unter
 about.info.license=Freie Lizenz
-about.info.rate.question=Gefällt ihnen diese Anwendung?
-about.info.rate.answer=Unterstützen Sie uns mit einem Stern auf GitHub.
+about.info.rate.question=Gefällt Ihnen diese Anwendung?
+about.info.rate.answer=Unterstützen Sie das Projekt mit einem Stern auf GitHub.
 about.info.trouble.question=Probleme?
-about.info.trouble.answer=Eröffnen Sie ein GitHub-Issue, damit die Entwickler ihnen helfen können.
+about.info.trouble.answer=Erstellen Sie ein Issue auf GitHub, damit die Entwickler Ihnen helfen können.
 about.version=Version
