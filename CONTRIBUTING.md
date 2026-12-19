@@ -62,6 +62,8 @@ The [Build and test workflow](.github/workflows/ci.yml) runs on pull requests, p
 
 ## Build a DEB
 
+The DEB builder does not require a wheel. To check Python package metadata separately, run `python -m pip wheel --no-deps --wheel-dir dist .` in a fresh virtual environment without system site packages. Reading the project metadata requires setuptools 61 or newer.
+
 Run the builder from the checkout as your regular user. It reads the version from `packaging/control` and checks it against the application version.
 
 ```sh
