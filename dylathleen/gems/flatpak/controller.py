@@ -695,8 +695,10 @@ class FlatpakManager(SoftwareManager, SettingsController):
             packages = []
             for ref in refs:
                 full_ref = ref.format_ref()
+                kind, _, arch, branch = full_ref.split('/')
                 packages.append(FlatpakApplication(id=ref.get_name(), name=ref.get_appdata_name() or ref.get_name(),
                                                   ref=full_ref, installation=scope, origin=ref.get_origin(),
+                                                  arch=arch, branch=branch, runtime=kind == 'runtime',
                                                   commit=ref.get_commit(), target_commit=ref.get_latest_commit()))
             if packages:
                 groups[scope] = packages

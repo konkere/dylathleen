@@ -479,6 +479,7 @@ inspector.path=Percorso
 inspector.revision=Revisione
 inspector.available=Disponibile
 inspector.build=Nuova build disponibile
+inspector.upgraded=L’aggiornamento selezionato è stato installato. La fonte non è stata verificata di nuovo.
 inspector.current=Versione aggiornata
 inspector.outdated=Aggiornamento disponibile
 inspector.unverified=Non è confermato che la versione sia aggiornata

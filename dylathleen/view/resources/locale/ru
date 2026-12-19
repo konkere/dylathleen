@@ -483,6 +483,7 @@ inspector.path=Путь
 inspector.revision=Ревизия
 inspector.available=Доступная
 inspector.build=Доступна новая сборка
+inspector.upgraded=Установка выбранного обновления подтверждена. Источник повторно не проверялся.
 inspector.current=Установлена актуальная версия
 inspector.outdated=Доступно обновление
 inspector.unverified=Актуальность версии не подтверждена

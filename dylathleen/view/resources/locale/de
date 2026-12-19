@@ -479,6 +479,7 @@ inspector.path=Pfad
 inspector.revision=Revision
 inspector.available=Verfügbar
 inspector.build=Neuer Build verfügbar
+inspector.upgraded=Das ausgewählte Update wurde installiert. Die Quelle wurde nicht erneut geprüft.
 inspector.current=Aktuell
 inspector.outdated=Aktualisierung verfügbar
 inspector.unverified=Versionsstatus nicht bestätigt

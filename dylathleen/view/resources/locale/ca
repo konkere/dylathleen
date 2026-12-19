@@ -479,6 +479,7 @@ inspector.path=Camí
 inspector.revision=Revisió
 inspector.available=Disponible
 inspector.build=Nova compilació disponible
+inspector.upgraded=S’ha instal·lat l’actualització seleccionada. No s’ha tornat a comprovar la font.
 inspector.current=Al dia
 inspector.outdated=Actualització disponible
 inspector.unverified=No s’ha confirmat si la versió està al dia

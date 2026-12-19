@@ -1534,6 +1534,7 @@ class ManageWindow(QWidget):
 
         if res['types']:
             self._post_transaction_failed = not res['success']
+            self.thread_refresh.upgraded = res.get('upgraded', {})
             self.begin_refresh_packages(pkg_types=res['types'], after_transaction=True)
             notify_tray()
 
@@ -1975,6 +1976,7 @@ class ManageWindow(QWidget):
         if refreshing:
             self._post_transaction_failed = not res['success']
             self.update_custom_actions()
+            self.thread_refresh.upgraded = res.get('upgraded', {})
             self.begin_refresh_packages(pkg_types={type(res['pkg'].model)} if res['pkg'] else None,
                                         after_transaction=True)
             if res['pkg'] or attempted:

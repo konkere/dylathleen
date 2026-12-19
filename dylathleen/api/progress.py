@@ -105,6 +105,9 @@ class OperationQueue:
             if key in self._outcomes and self._outcomes[key] is None:
                 self._outcomes[key] = outcome
 
+    def successful_keys(self):
+        return {key for key, outcome in self._outcomes.items() if outcome is Outcome.SUCCESS}
+
     def snapshot(self):
         count = Counter(self._outcomes.values())
         active = sum(self._outcomes.get(key) is None for key in set(map(package_key, self.active))

@@ -34,7 +34,7 @@ from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
-from dylathleen.view.qt.package_actions import select_upgrade_targets
+from dylathleen.view.qt.package_actions import select_upgrade_targets, upgrade_build
 from dylathleen.view.qt.package_list import PackageFilters, select_packages
 from dylathleen.view.qt.view_model import PackageView, PackageViewStatus
 from dylathleen.view.util.translation import I18n
@@ -89,6 +89,9 @@ class AsyncAction(QThread, ProcessWatcher):
     def set_operation_queue(self, packages):
         self._operation_queue = OperationQueue(packages)
         self._emit_progress()
+
+    def successful_upgrades(self, builds):
+        return {key: builds[key] for key in self._operation_queue.successful_keys() if builds.get(key)}
 
     def queue_progress(self):
         if self._operation_queue is not None:
@@ -474,10 +477,13 @@ class UpgradeSelected(AsyncAction):
 
         self._write_summary_log(upgrade_id, requirements)
 
+        # Capture the approved builds before a backend can mutate the selected models.
+        builds = {package_key(pkg): upgrade_build(pkg, target=True) for pkg in targets}
         try:
             result['success'] = bool(self.manager.upgrade(requirements, root_password, self))
         finally:
             result['types'] = requirements.attempted_types
+            result['upgraded'] = self.successful_upgrades(builds)
             if requirements.outcome_unknown:
                 result['unknown'] = True
             self.change_substatus('')
@@ -494,6 +500,7 @@ class RefreshApps(AsyncAction):
         self.manager = manager
         self.pkg_types = pkg_types
         self.after_transaction = False
+        self.upgraded = {}
 
     def run(self):
         try:
@@ -505,7 +512,8 @@ class RefreshApps(AsyncAction):
                 refreshed_types = self.pkg_types.union(type(pkg) for pkg in (res.installed or ()))
 
             self.notify_finished({'installed': res.installed, 'total': res.total, 'types': refreshed_types,
-                                  'states': res.inventory_states, 'requested': self.pkg_types})
+                                  'states': res.inventory_states, 'requested': self.pkg_types,
+                                  'upgraded': self.upgraded})
         except Exception:
             traceback.print_exc()
             # A failed read cannot establish that the previously installed packages disappeared.
@@ -513,6 +521,7 @@ class RefreshApps(AsyncAction):
         finally:
             self.pkg_types = None
             self.after_transaction = False
+            self.upgraded = {}
 
 
 def _remove_package(manager, icon_cache, pkg, password, watcher):
@@ -935,6 +944,13 @@ class CustomAction(AsyncAction):
         self.pkg = pkg
         self.custom_action = custom_action
         self.root_pwd = root_password
+        self._builds = {}
+
+    def set_operation_queue(self, packages):
+        if self.custom_action.manager_method in ('upgrade_one', 'bulk_upgrade', 'full_update'):
+            packages = tuple(packages)
+            self._builds = {package_key(pkg): upgrade_build(pkg, target=True) for pkg in packages}
+        super().set_operation_queue(packages)
 
     def run(self):
         res = {'success': False, 'pkg': self.pkg, 'action': self.custom_action, 'error': None, 'error_type': MessageType.ERROR}
@@ -967,6 +983,9 @@ class CustomAction(AsyncAction):
             queue = self.queue_progress()
             if queue is not None:
                 res['queue'] = queue
+                if self._builds:
+                    res['upgraded'] = self.successful_upgrades(self._builds)
+            self._builds = {}
             self.notify_finished(res)
 
 

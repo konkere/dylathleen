@@ -12,6 +12,25 @@ from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.view_model import PackageView
 
 
+def upgrade_build(package: SoftwarePackage, *, target: bool):
+    """Match the exact build, including updates whose displayed version does not change."""
+    if package.gem_name == 'snap':
+        revision = getattr(package, 'target_revision' if target else 'rev', None)
+        return (package.id, revision) if package.id and revision else None
+    if package.gem_name == 'flatpak':
+        return getattr(package, 'target_commit' if target else 'commit', None)
+    if package.gem_name == 'appimage':
+        # A direct URL can publish a different artifact under the same version.
+        if target:
+            candidate = getattr(package, 'update_candidate', None)
+            artifact = getattr(candidate[2], 'id', None) if candidate else None
+        else:
+            artifact = (package.current_release or {}).get('artifact_id')
+        if artifact:
+            return 'artifact', artifact
+    return package.latest_version if target else package.version
+
+
 def select_upgrade_targets(packages: Iterable[PackageView], explicit_package: bool = False) -> tuple[SoftwarePackage, ...]:
     selected = (row.model for row in packages if row.model.can_be_updated()
                 and not row.model.is_update_ignored() and (explicit_package or row.update_checked))

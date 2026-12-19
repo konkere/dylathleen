@@ -1,4 +1,6 @@
 from contextlib import ExitStack
+from copy import copy
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PyQt5.QtCore import QRect, QSize, Qt, QTimer
@@ -6,7 +8,8 @@ from PyQt5.QtGui import QFont
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QScrollArea, QLabel, QMenu, QPushButton, QToolButton, QWidget
 
-from dylathleen.api.abstract.controller import InventoryState
+from dylathleen.api.abstract.controller import InventoryState, SearchResult
+from dylathleen.api.progress import package_key
 from dylathleen.api.abstract.model import CustomSoftwareAction
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.commons.app_launch import LaunchState
@@ -17,7 +20,7 @@ from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.qt.inspector import ICON_AREA, WrappedLabel
-from dylathleen.view.qt.package_actions import inspector_actions
+from dylathleen.view.qt.package_actions import inspector_actions, upgrade_build
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.view_model import PackageView
@@ -97,6 +100,57 @@ class InspectorTest(PackageWindowTest):
         self.assertTrue(any(w.i18n['check.local_snap'] in label.text()
                             for label in panel.widget().findChildren(WrappedLabel)))
         self.assertEqual('uncertain', panel.widget().findChild(QLabel, 'inspector_version').property('detail'))
+
+    def test_post_upgrade_confirmation_requires_the_matching_installed_build(self):
+        w = self.window
+        panel = self.full_view()
+        apps = [SnapApplication(id='store', name='chromium', installed=True, app=True, rev='42', version='2'),
+                FlatpakApplication(id='org.demo', name='Demo', installed=True, commit='abc', version='2'),
+                BinApplication('/usr/bin/sample', {'version': '2'}, False, w.i18n),
+                DebGetApplication('demo', None, ('2', 'installed'), 'github', None, {}),
+                AppImage(name='Image', installed=True, install_id='sample', version='2', i18n=w.i18n)]
+        with patch.object(w.manager, 'get_enabled_types', return_value=set(map(type, apps))):
+            for app in apps:
+                with self.subTest(backend=app.get_type()):
+                    target = copy(app)
+                    target.latest_version = '2'
+                    if isinstance(app, SnapApplication):
+                        target.target_revision = '42'
+                    elif isinstance(app, FlatpakApplication):
+                        target.target_commit = 'abc'
+                    elif isinstance(app, AppImage):
+                        target.update_candidate = (None, None, SimpleNamespace(id='new'))
+                        app.current_release = {'artifact_id': 'new'}
+                    approved = {package_key(target): upgrade_build(target, target=True)}
+                    result = SearchResult([app], None, 1)
+                    result.inventory_states = {type(app): InventoryState.UNCHECKED}
+                    with (patch.object(w.manager, 'read_installed', return_value=result),
+                          patch.object(w, 'update_custom_actions'), patch('dylathleen.view.qt.window.notify_tray')):
+                        w._finish_upgrade_selected({'success': False, 'types': {type(app)}, 'upgraded': approved,
+                                                    'cancelled': True})
+                        self.wait_for_action()
+                    self.show_all_packages()
+                    row = next(row for row in w.pkgs if row.model is app)
+                    w.table_apps.selectRow(w.table_apps.model().row_for(row))
+
+                    def tip():
+                        panel.render(force=True)
+                        return panel.widget().findChild(QLabel, 'version_status').toolTip()
+                    self.assertEqual(w.i18n['inspector.upgraded'], tip())
+                    self.assertIsNone(panel.summary.last_check)
+                    self.assertEqual(InventoryState.UNCHECKED, panel.summary.states[app.get_type()])
+                    field = 'rev' if isinstance(app, SnapApplication) else (
+                        'commit' if isinstance(app, FlatpakApplication) else 'version')
+                    if isinstance(app, AppImage):
+                        field = 'current_release'
+                    with patch.object(app, field, {} if isinstance(app, AppImage) else 'different'):
+                        self.assertEqual(w.i18n['inspector.unverified'], tip())
+                    panel.summary.states[app.get_type()] = InventoryState.INCOMPLETE
+                    self.assertEqual(w.i18n['inspector.unverified'], tip())
+                    panel.summary.record({'installed': [app], 'requested': {type(app)}, 'states': result.inventory_states})
+                    self.assertEqual(w.i18n['inspector.unverified'], tip())
+                    panel.summary.states[app.get_type()] = InventoryState.CHECKED
+                    self.assertEqual(w.i18n['inspector.current'], tip())
 
     def test_version_glyphs_and_backend_icons_follow_live_theme(self):
         w = self.window

@@ -479,6 +479,7 @@ inspector.path=Yol
 inspector.revision=Revizyon
 inspector.available=Kullanılabilir
 inspector.build=Yeni derleme var
+inspector.upgraded=Seçilen güncelleme yüklendi. Kaynak tekrar denetlenmedi.
 inspector.current=Güncel
 inspector.outdated=Güncelleme var
 inspector.unverified=Sürümün güncelliği doğrulanamadı

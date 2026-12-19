@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import QApplication, QWidget
 
 from dylathleen.api.abstract.controller import UpgradeRequirement
 from dylathleen.api.abstract.view import MessageType
+from dylathleen.api.progress import package_key
 from dylathleen.daemon import client
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.gems.appimage.controller import AppImageManager
@@ -277,6 +278,8 @@ class BulkUpgradeTest(TestCase):
         self.assertEqual(2, self.debget._native.call_count)
         self.debget._error.assert_called_once()
         self.assertEqual((9, 1, 0), (result['queue'].succeeded, result['queue'].failed, result['queue'].skipped))
+        self.assertNotIn(package_key(self.packages['debget'][0].model), result['upgraded'])
+        self.assertIn(package_key(self.packages['debget'][1].model), result['upgraded'])
         self.assertEqual(10, result['queue'].processed)
         self.assertEqual(2, self.appimage._replace_version.call_count)
 
@@ -289,9 +292,13 @@ class BulkUpgradeTest(TestCase):
         self.bin._update.assert_not_called()
 
     def test_unknown_snap_outcome_is_reported_without_stopping_other_managers(self):
+        for view in self.packages['snap']:
+            view.model.target_revision = '99'
         self.snap._refresh.side_effect = OperationOutcomeUnknown()
         result, _, _ = self.run_upgrade(self.packages)
         self.assertTrue(result['unknown'])
+        for view in self.packages['snap']:
+            self.assertNotIn(package_key(view.model), result['upgraded'])
         self.assertFalse(result['success'])
         self.assertFalse(result['cancelled'])
         self.assertEqual(2, self.appimage._replace_version.call_count)

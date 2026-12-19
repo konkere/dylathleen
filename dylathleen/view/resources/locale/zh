@@ -479,6 +479,7 @@ inspector.path=路径
 inspector.revision=修订版
 inspector.available=可用版本
 inspector.build=有新的构建版本
+inspector.upgraded=已安装所选更新。未再次检查来源。
 inspector.current=已是最新版本
 inspector.outdated=有可用更新
 inspector.unverified=尚未确认版本是否最新

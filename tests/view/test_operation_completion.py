@@ -14,6 +14,8 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QPushButton
 
 from dylathleen.api.abstract.model import CustomSoftwareAction
+from dylathleen.api.progress import Outcome, package_key
+from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.qt.systray import TrayIcon
 from dylathleen.view.qt.thread import AsyncAction, CustomAction, UpgradeSelected
@@ -64,6 +66,24 @@ class OperationCompletionTest(TestCase):
         self.assertEqual(results[0]['error'], 'operation.unexpected_error')
         self.assertIsNone(worker.root_pwd)
         self.assertIsNone(worker.custom_action)
+
+    def test_custom_upgrade_preserves_only_successful_targets(self):
+        packages = [DebGetApplication(name, None, ('1', 'installed'), 'github', '2', {}) for name in ('a', 'b')]
+
+        def execute(watcher, **kwargs):
+            watcher.set_operation_queue(iter(packages))
+            watcher.finish_items(packages[:1], Outcome.SUCCESS)
+            watcher.finish_items(packages[1:], Outcome.UNKNOWN)
+            return False
+
+        manager = Mock()
+        manager.execute_custom_action.side_effect = execute
+        action = CustomSoftwareAction('label', 'status', None, 'bulk_upgrade', True)
+        worker = CustomAction(manager, {}, action)
+        results = []
+        worker.signal_finished.connect(results.append)
+        worker.run()
+        self.assertEqual({package_key(packages[0]): '2'}, results[0]['upgraded'])
 
     def test_upgrade_preflight_exception_always_notifies(self):
         internet = Mock()

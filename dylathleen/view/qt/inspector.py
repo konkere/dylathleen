@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScro
     QToolButton, QVBoxLayout, QWidget
 
 from dylathleen.api.abstract.controller import InventoryState
+from dylathleen.api.progress import package_key
 from dylathleen.commons.html import description_text
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.model import BinApplication
@@ -16,7 +17,7 @@ from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.core.profile import get_profile
-from dylathleen.view.qt.package_actions import inspector_actions
+from dylathleen.view.qt.package_actions import inspector_actions, upgrade_build
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES, summarize_packages
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
 from dylathleen.view.qt.runtime_usage import (DEPENDENCY_GLYPHS, RuntimeUsage, dependency_count_label,
@@ -42,6 +43,7 @@ class InventorySummary:
         self.checking = False
         self.saved = {}
         self.states = {}
+        self.upgraded = {}
         self.last_check = None
         self.last_attempt = None
         self.attempt_states = {}
@@ -121,6 +123,14 @@ class InventorySummary:
         self.checking = False
         requested = result.get('requested')
         states = result.get('states', {})
+        # Local confirmation is valid only for this reread of the affected backends.
+        self.upgraded = {key: build for key, build in self.upgraded.items() if requested and key[0] not in requested}
+        if result.get('upgraded'):
+            for model in result['installed'] or ():
+                key = package_key(model)
+                target = result['upgraded'].get(key)
+                if target and target == upgrade_build(model, target=False):
+                    self.upgraded[key] = (model, target)
         if not requested:
             self.states.clear()
         for cls in requested or BACKENDS:
@@ -808,14 +818,19 @@ class PackageInspector(QScrollArea):
         uncertain = (problem or ignored or getattr(model, 'update_error', None) or getattr(model, 'pinned', False)
                      or getattr(model, 'update_unverified', False) or row.status == PackageViewStatus.LOADING
                      or state in (InventoryState.FAILED, InventoryState.INCOMPLETE, InventoryState.UNAVAILABLE))
+        confirmed = False
         if model.update and not uncertain:
             role, icon = 'outdated', 'circle-arrow-up'
-        elif (not uncertain and version and state == InventoryState.CHECKED
-              and self.summary.installed_models.get(row.key) is model):
-            role, icon = 'current', 'circle-check'
         else:
             role, icon = 'uncertain', 'circle-help'
-        self._version(layout, tr['version'].capitalize(), version or '—', role, icon)
+            if not uncertain and version and self.summary.installed_models.get(row.key) is model:
+                previous, build = self.summary.upgraded.get(package_key(model), (None, None))
+                confirmed = (state == InventoryState.UNCHECKED and previous is model
+                             and build == upgrade_build(model, target=False))
+                if state == InventoryState.CHECKED or confirmed:
+                    role, icon = 'current', 'circle-check'
+        self._version(layout, tr['version'].capitalize(), version or '—', role, icon,
+                      tr['inspector.upgraded'] if confirmed else None)
         if model.update:
             available = tr['inspector.build'] if target and target == version else target or tr['inspector.unknown']
             self._version(layout, tr['inspector.available'], available,
@@ -823,7 +838,7 @@ class PackageInspector(QScrollArea):
         if ignored or problem:
             layout.addWidget(WrappedLabel(problem or tr['version.updates_ignored'], 'caption'))
 
-    def _version(self, layout, caption, value, role='body', icon=None):
+    def _version(self, layout, caption, value, role='body', icon=None, tip=None):
         line = QHBoxLayout()
         line.setSpacing(6)
         label = QLabel(caption)
@@ -835,7 +850,7 @@ class PackageInspector(QScrollArea):
         else:
             line.addWidget(label, 0, Qt.AlignTop)
         if icon:
-            tip = self.i18n['inspector.unverified' if role == 'uncertain' else 'inspector.' + role]
+            tip = tip or self.i18n['inspector.unverified' if role == 'uncertain' else 'inspector.' + role]
             version.setToolTip(tip)
             version.setAccessibleDescription(tip)
             glyph = QLabel()

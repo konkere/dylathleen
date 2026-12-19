@@ -483,6 +483,7 @@ inspector.path=Path
 inspector.revision=Revision
 inspector.available=Available
 inspector.build=New build available
+inspector.upgraded=The selected update was installed. The source was not checked again.
 inspector.current=Up to date
 inspector.outdated=Update available
 inspector.unverified=Version status unconfirmed
