@@ -21,9 +21,10 @@ from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_
 MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
 
 
-def read_file(path):
+def read_file(path, *, follow_links=True):
     # Opening a FIFO must not strand a worker, even if a file was replaced since discovery.
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as stream:
+    flags = os.O_RDONLY | os.O_NONBLOCK | (0 if follow_links else os.O_NOFOLLOW)
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
         info = os.fstat(stream.fileno())
         if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_LOCAL_BYTES:
             return stream.read(MAX_LOCAL_BYTES + 1)
@@ -58,6 +59,10 @@ class IconSource:
     local: LocalIcons | None
     repository: RepositorySource | None
 
+    @property
+    def remote_location(self):
+        return self.path if self.repository else self.url
+
     @classmethod
     def from_model(cls, model):
         path = model.get_disk_icon_path() if model.installed and model.supports_disk_cache() else None
@@ -83,6 +88,8 @@ class IconRequest:
     icon: QIcon
     choice: IconChoice | None = None
     theme_icon: QIcon | None = None
+    location: str | None = None
+    preview: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,6 +109,7 @@ class _Load(QRunnable):
         self.cancelled = Event()
         self.choices = choices
         self.choice = None
+        self.path = None
 
     def _candidates(self):
         path, local = self.location.path, self.location.local
@@ -132,6 +140,8 @@ class _Load(QRunnable):
                 if not self.cancelled.is_set():
                     image = decode(content)
                     if image is not None:
+                        if not isinstance(candidate, bytes):
+                            self.path = str(candidate)
                         return image
             except (OSError, ValueError):
                 continue
@@ -249,6 +259,22 @@ class ApplicationIcons(QObject):
         if request and request.model is row.model:
             return request.choice
 
+    def location(self, row):
+        request = self._rows.get(id(row))
+        if request and request.model is row.model:
+            return request.choice.location if request.choice else request.location
+
+    def automatic_preview(self, row):
+        """Use the ordinary local resolver and warm cache without touching the displayed row."""
+        preview = copy(row)
+        self.request(preview, preview=True)
+        return preview
+
+    def release_preview(self, preview):
+        request = self._rows.get(id(preview))
+        if request and request.preview:
+            del self._rows[id(preview)]
+
     def save_choice(self, row, image, source, location):
         if not isinstance(image, QImage):
             raise ValueError('Expected an application icon image')
@@ -260,7 +286,8 @@ class ApplicationIcons(QObject):
     def _change_choice(self, row, selection):
         request = self._rows.get(id(row))
         key = icon_key(row.model)
-        if not key or not request or request.model is not row.model or request.source.choice_key != key:
+        if (not key or not request or request.preview or request.model is not row.model
+                or request.source.choice_key != key):
             raise ValueError('Missing or stale installation')
         self._writes.start(_ChangeChoice(self.choices, key, selection, self._written))
 
@@ -275,14 +302,14 @@ class ApplicationIcons(QObject):
                     job.cancelled.set()
                     del self._pending[location]
             for request in list(self._rows.values()):
-                if request.source.choice_key == key and icon_key(request.row.model) == key:
+                if not request.preview and request.source.choice_key == key and icon_key(request.row.model) == key:
                     self.request(request.row)
                     self.changed.emit(request.row)
         self.choice_finished.emit(key, error)
 
-    def request(self, row):
+    def request(self, row, *, preview=False):
         source = IconSource.from_model(row.model)
-        request = IconRequest(row, row.model, source, self.placeholder)
+        request = IconRequest(row, row.model, source, self.placeholder, preview=preview)
         self._rows[id(row)] = request
         path = source.path
         local = source.local
@@ -292,14 +319,16 @@ class ApplicationIcons(QObject):
             if not icon.isNull() and not icon.pixmap(16, 16).isNull():
                 request.theme_icon = icon
                 local = None
-        if path or local or source.choice_key:
-            self._enqueue(request, _LocalSource(path, local, source.choice_key), remote=False)
+        choice_key = None if preview else source.choice_key
+        if path or local or choice_key:
+            self._enqueue(request, _LocalSource(path, local, choice_key), remote=False)
         else:
             self._fallback(request)
 
     def _fallback(self, request):
         if request.theme_icon is not None:
             request.icon = request.theme_icon
+            request.location = request.source.path
             return
         remote = request.source.repository or request.source.url
         if remote:
@@ -307,8 +336,11 @@ class ApplicationIcons(QObject):
             icon = data.get('icon') if isinstance(data, dict) else None
             if isinstance(icon, QIcon) and not icon.pixmap(16, 16).isNull():
                 request.icon = icon
-                self._save_download(request, data.get('bytes'))
-            elif self.downloads and request.source.ready and not (self.internet_checker and self.internet_checker.offline):
+                request.location = request.source.remote_location
+                if not request.preview:
+                    self._save_download(request, data.get('bytes'))
+            elif (not request.preview and self.downloads and request.source.ready
+                  and not (self.internet_checker and self.internet_checker.offline)):
                 self._enqueue(request, remote, remote=True)
 
     def _save_download(self, request, content):
@@ -348,6 +380,9 @@ class ApplicationIcons(QObject):
                 request.icon = icon
                 request.choice = job.choice
                 if job.remote:
+                    request.location = request.source.remote_location
                     self._save_download(request, content)
+                else:
+                    request.location = job.path or request.model.icon_url
             if request.icon is not self.placeholder:
                 self.changed.emit(request.row)

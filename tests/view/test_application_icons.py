@@ -147,6 +147,35 @@ class ApplicationIconsTest(PackageWindowTest):
         self.qt.processEvents()
         self.settle()
 
+    def test_automatic_preview_is_read_only_and_never_starts_an_extra_download(self):
+        row = self.row()
+        path = self.directory / 'system'
+        path.write_bytes(png(Qt.green))
+        self.table.update_packages([row])
+        self.settle()
+        self.assertEqual(str(path), self.icons.location(row))
+        self.icons.save_choice(row, QImage.fromData(png(Qt.blue)), 'theme', 'player')
+        self.finish_choices()
+        with (patch.object(application_icons, 'download') as download,
+              patch.object(self.window.manager, 'cache_to_disk') as cache):
+            preview = self.icons.automatic_preview(row)
+            self.settle()
+            self.assertEqual(str(path), self.icons.location(preview))
+            self.assertEqual(Qt.green, center(self.icons.icon(preview).pixmap(16, 16)))
+            self.assertEqual('player', self.icons.location(row))
+            self.assertEqual(Qt.blue, center(self.icons.icon(row).pixmap(16, 16)))
+            with self.assertRaises(ValueError):
+                self.icons.reset_choice(preview)
+            self.icons.release_preview(preview)
+            self.assertIsNone(self.icons.location(preview))
+            path.unlink()
+            preview = self.icons.automatic_preview(row)
+            self.settle()
+            self.assertIs(self.icons.placeholder, self.icons.icon(preview))
+            self.icons.release_preview(preview)
+            download.assert_not_called()
+            cache.assert_not_called()
+
     def test_choice_replaces_and_resets_only_one_of_two_plex_installations(self):
         inspector = self.full_view()
         self.window.context.internet_checker.offline = True
