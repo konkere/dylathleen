@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PyQt5.QtCore import QSize, Qt, QThreadPool
 from PyQt5.QtGui import QIcon, QPixmap
-from PyQt5.QtWidgets import QHBoxLayout, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
 from dylathleen.commons.icon_choices import icon_key
 from dylathleen.commons.icons import PREVIEW_SIDE
@@ -100,7 +100,11 @@ class IconPickerPage(WorkspacePage):
         self.target = IconDropTarget()
         self.target.setObjectName('icon_drop')
         self.target.setAttribute(Qt.WA_StyledBackground)
-        QVBoxLayout(self.target).addWidget(FormLabel(self.i18n['icons.drop']), 0, Qt.AlignVCenter)
+        file_layout = QHBoxLayout(self.target)
+        self.browse = QPushButton(self.i18n['icons.browse'])
+        self.browse.clicked.connect(self._browse)
+        file_layout.addWidget(self.browse)
+        file_layout.addWidget(FormLabel(self.i18n['icons.drop']), 1, Qt.AlignVCenter)
         self.target.dropped.connect(self._drop)
         self.tabs.addTab(self.target, self.i18n['icons.file'])
         self.form.rows.addWidget(self.tabs)
@@ -202,6 +206,13 @@ class IconPickerPage(WorkspacePage):
         self.tabs.setCurrentIndex(0)
         self._show(self.icons.icon(self.automatic), self.i18n['icons.auto'])
         self.save.setEnabled(True)
+
+    def _browse(self):
+        path, _ = QFileDialog.getOpenFileName(self, self.i18n['icons.browse'], '',
+                                              'PNG, SVG (*.png *.svg *.PNG *.SVG)',
+                                              options=QFileDialog.DontResolveSymlinks)
+        if path:
+            self._drop(Path(path))
 
     def _drop(self, payload):
         self._clear()

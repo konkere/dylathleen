@@ -570,3 +570,4 @@ icons.drop=En fazla 16 MiB ve 4096×4096 piksel boyutunda bir PNG veya SVG dosya
 icons.unavailable=Sistem temasından seçim henüz kullanılamıyor.
 icons.invalid=Görsel okunamadı. Başka bir PNG veya SVG deneyin.
 icons.failed=Simge kaydedilemedi. Yeniden deneyin veya değişikliği iptal edin.
+icons.browse=Dosya seç…

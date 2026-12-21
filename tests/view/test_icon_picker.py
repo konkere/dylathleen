@@ -1,4 +1,5 @@
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -8,9 +9,10 @@ from unittest.mock import patch
 from PyQt5.QtCore import QMimeData, QPoint, QSize, Qt, QThreadPool, QUrl
 from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QImage
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QMenu, QPushButton
+from PyQt5.QtWidgets import QFileDialog, QMenu, QPushButton
 
 from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE
+from dylathleen.commons.icon_import import import_image
 from dylathleen.context import apply_style_sheet, set_theme
 from dylathleen.view.qt import icon_drop
 from dylathleen.view.qt.icon_picker import IconPickerPage
@@ -22,6 +24,19 @@ from tests.view.test_application_icons import IconWindowTest, center, png, sized
 
 
 class IconDropTest(TestCase):
+    def test_external_image_rejects_animation_references_and_timeout(self):
+        image = png(Qt.green)
+        self.assertIsNone(import_image(image[:33] + b'\0\0\0\0acTLabcd' + image[33:], 'png'))
+        self.assertIsNone(import_image(image[:-12], 'png'))
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="32">%s</svg>'
+        for content in (b'<animate/>', b'<style>@import "logo.css"</style>',
+                        b'<rect fill="url(https://example.invalid/icon)"/>'):
+            self.assertIsNone(import_image(svg % content, 'svg'))
+        self.assertEqual(256, import_image(svg % b'<rect width="4096" height="32"/>', 'svg').width())
+        self.assertIsNotNone(import_image(svg % b'<text x="1" y="12">A</text>', 'svg'))
+        with patch('subprocess.run', side_effect=subprocess.TimeoutExpired('decoder', 5)):
+            self.assertIsNone(import_image(image, 'png'))
+
     def test_only_bounded_local_png_and_static_svg_are_rendered(self):
         svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48">%s</svg>'
         with TemporaryDirectory() as folder:
@@ -158,6 +173,34 @@ class IconPickerTest(IconWindowTest):
         self.finish_choices()
         self.check_row(Qt.green)
         self.assertIsNone(self.icons.choice(self.first))
+
+    def test_file_dialog_and_drop_use_the_same_checked_preview(self):
+        page = self.open()
+        page.tabs.setCurrentIndex(2)
+        vector = self.directory / 'icon.SVG'
+        vector.write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">'
+                           b'<rect width="80" height="80" fill="blue"/></svg>')
+        link = self.directory / 'link.png'
+        link.symlink_to(self.original)
+        for path, color in ((self.original, Qt.red), (link, None), (vector, Qt.blue)):
+            with patch.object(QFileDialog, 'getOpenFileName', return_value=(str(path), '')):
+                page.browse.click()
+                self.wait_drop()
+            self.assertEqual(color is not None, page.save.isEnabled())
+            preview = page.large.pixmap().toImage()
+            self.drop(page.target, path)
+            self.assertEqual(preview, page.large.pixmap().toImage())
+            self.assertEqual(color is not None, page.save.isEnabled())
+            if color is not None:
+                self.assertEqual(color, center(page.small.pixmap()))
+        with patch.object(QFileDialog, 'getOpenFileName', return_value=('', '')):
+            page.browse.click()
+        self.assertEqual(Qt.blue, center(page.large.pixmap()))
+        self.assertIsNone(self.icons.choice(self.first))
+        page.save.click()
+        self.finish_choices()
+        self.assertEqual(str(vector), self.icons.choice(self.first).location)
+        self.check_row(Qt.blue)
 
     def test_reject_remote_multiple_move_and_invalid_and_retry_failed_save(self):
         target = self.panel.widget().findChild(icon_drop.IconDropTarget)

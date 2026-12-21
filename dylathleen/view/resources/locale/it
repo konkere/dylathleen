@@ -570,3 +570,4 @@ icons.drop=Trascina qui un PNG o SVG fino a 16 MiB e 4096×4096 pixel.
 icons.unavailable=La selezione dal tema di sistema non è ancora disponibile.
 icons.invalid=Immagine illeggibile. Prova un altro PNG o SVG.
 icons.failed=Impossibile salvare l’icona. Riprova o annulla la modifica.
+icons.browse=Scegli file…

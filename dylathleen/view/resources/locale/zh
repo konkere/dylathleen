@@ -570,3 +570,4 @@ icons.drop=将 PNG 或 SVG 拖到此处，最大 16 MiB，尺寸不超过 4096×
 icons.unavailable=暂不支持从系统主题中选择。
 icons.invalid=无法读取图片。请尝试其他 PNG 或 SVG 文件。
 icons.failed=无法保存图标。请重试或取消更改。
+icons.browse=选择文件…

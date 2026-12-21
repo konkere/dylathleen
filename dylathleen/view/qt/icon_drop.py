@@ -1,11 +1,12 @@
 """Receive a single image as a draft. The source always keeps its copy."""
 from pathlib import Path
 
-from PyQt5.QtCore import QObject, QRunnable, Qt, QXmlStreamReader, pyqtSignal
+from PyQt5.QtCore import QObject, QRunnable, Qt, pyqtSignal
 from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import QWidget
 
-from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, decode_with_format
+from dylathleen.commons.icon_import import import_image
+from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE
 from dylathleen.view.qt.application_icons import read_file
 
 
@@ -39,41 +40,14 @@ class IconDropTarget(QWidget):
             self.dropped.emit(_local_path(mime) if mime.hasUrls() else mime.imageData())
 
 
-def _static_svg(content):
-    # Reject external resources and entities before invoking Qt's SVG renderer.
-    reader = QXmlStreamReader(content)
-    root = False
-    while not reader.atEnd():
-        reader.readNext()
-        if reader.isDTD() or reader.isEntityReference() or reader.isProcessingInstruction():
-            return False
-        if reader.isStartElement():
-            name = reader.name().lower()
-            if not root and name != 'svg':
-                return False
-            root = True
-            if name in ('image', 'script', 'foreignobject', 'set') or name.startswith('animate'):
-                return False
-            for attribute in reader.attributes():
-                if attribute.name().lower() == 'href' and not attribute.value().startswith('#'):
-                    return False
-    return root and not reader.hasError()
-
-
 def read_image(payload):
     if isinstance(payload, QImage):
         if (not payload.isNull() and max(payload.width(), payload.height()) <= MAX_SIDE
                 and payload.sizeInBytes() <= MAX_LOCAL_BYTES):
             return payload
-    elif isinstance(payload, Path):
-        content = read_file(payload, follow_links=False)
-        if content and len(content) <= MAX_LOCAL_BYTES:
-            fmt = payload.suffix.lower()[1:]
-            if ((fmt == 'png' and content.startswith(b'\x89PNG\r\n\x1a\n'))
-                    or (fmt == 'svg' and _static_svg(content))):
-                image, detected = decode_with_format(content)
-                if detected == fmt:
-                    return image
+    elif (isinstance(payload, Path) and payload.is_absolute() and payload.suffix.lower() in ('.png', '.svg')
+          and not payload.is_symlink() and payload.is_file()):
+        return import_image(read_file(payload, follow_links=False), payload.suffix.lower()[1:])
 
 
 class DropResult(QObject):
