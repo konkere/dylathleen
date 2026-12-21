@@ -60,7 +60,8 @@ def _tokens(line):
         yield ''.join(parts)
 
 
-def _argv(line, name, icon, path):
+def desktop_argv(line, name, icon, path):
+    """Parse an Exec value and expand desktop field codes without running the command."""
     result = []
     for token in _tokens(line):
         if token == '%i':
@@ -138,7 +139,7 @@ class DesktopEntry:
                 return None
             name = _name(entry, path)
             icon = unescape(entry.get('Icon', ''))
-            return cls(path, name, _argv(entry['Exec'], name, icon, path),
+            return cls(path, name, desktop_argv(entry['Exec'], name, icon, path),
                        unescape(entry.get('TryExec', '')), entry.get('Terminal') == 'true',
                        unescape(entry.get('Path', '')) or None, icon)
         except (OSError, UnicodeError, configparser.Error, KeyError, ValueError):

@@ -6,7 +6,6 @@ import shlex
 import shutil
 import sqlite3
 import stat
-from configparser import ConfigParser, Error as ConfigError
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
@@ -31,6 +30,7 @@ from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.commons.installed_files import InstalledFiles
 from dylathleen.commons.html import bold
+from dylathleen.commons.icons import confined_file
 from dylathleen.commons.update_schedule import version_cache_seconds
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
 from dylathleen.gems.appimage import appdir, artifact, installation, replacement, tracking, INSTALLATION_DIR, SYMLINKS_DIR, \
@@ -43,7 +43,6 @@ from dylathleen.gems.appimage.transport import SourceError, https_url
 from dylathleen.gems.appimage.config import AppImageConfigManager
 from dylathleen.gems.appimage.launchers import AppImageTarget
 from dylathleen.gems.appimage.model import AppImage
-from dylathleen.gems.appimage.util import replace_desktop_entry_exec_command
 from dylathleen.gems.appimage.worker import CatalogueUpdater, SymlinksVerifier
 
 RE_APPIMAGE_NAME = re.compile(r'(.+)\.appimage', flags=re.IGNORECASE)
@@ -694,24 +693,14 @@ class AppImageManager(SoftwareManager, SettingsController):
         if not extracted.is_dir() or extracted.is_symlink():
             raise ValueError('Missing extracted AppImage directory')
         extracted = extracted.resolve()
-        app_run = extracted / 'AppRun'
-        if not app_run.resolve().is_relative_to(extracted) or not app_run.is_file() or not os.access(app_run, os.X_OK):
+        app_run = confined_file(extracted / 'AppRun', extracted)
+        if not app_run or not os.access(app_run, os.X_OK):
             raise ValueError('Missing or invalid AppRun in extracted AppImage')
-        entry = appdir.desktop_file(extracted, candidate.name)
-        content = replace_desktop_entry_exec_command(entry.read_text(), candidate.name, str(image))
-        fields = ConfigParser(interpolation=None, strict=False, delimiters=('=',))
-        fields.optionxform = str
-        try:
-            fields.read_string(content)
-        except ConfigError as error:
-            raise ValueError('Invalid AppImage desktop entry') from error
-        if (fields.get('Desktop Entry', 'Type', fallback='') != 'Application'
-                or util.desktop_exec(image) not in fields.get('Desktop Entry', 'Exec', fallback='')):
-            raise ValueError('Invalid AppImage application desktop entry')
+        entry = appdir.launcher(extracted, candidate.name, image)
+        content = entry.content
 
         contents = {}
-        declared = fields.get('Desktop Entry', 'Icon', fallback='')
-        icon = appdir.application_icon(extracted, entry, declared)
+        icon = appdir.application_icon(extracted, entry.desktop, entry.icon)
         if icon:
             data, extension = icon
             target = image.parent / f'logo.{extension}'
@@ -720,11 +709,9 @@ class AppImageManager(SoftwareManager, SettingsController):
                 staged.write(data)
             candidate.icon_path = str(target)
             contents[target] = source
-        elif candidate.icon_path:
-            previous = Path(candidate.icon_path)
-            if previous.parent != image.parent or previous.is_symlink() or not previous.is_file():
-                candidate.icon_path = None
-        if candidate.icon_path or '/' in declared:
+        elif not appdir.usable_previous_icon(image.parent, candidate.icon_path):
+            candidate.icon_path = None
+        if candidate.icon_path or '/' in entry.icon:
             # Keep action-specific icons intact. Localized entries and field
             # codes are preserved by editing only the main section's Icon key.
             parts = re.split(r'(?=^\[)', content, flags=re.M)
@@ -738,7 +725,8 @@ class AppImageManager(SoftwareManager, SettingsController):
             content = ''.join(parts)
         candidate.icon_url = candidate.icon_path
         launcher = work / 'launcher.desktop'
-        launcher.write_text(content)
+        with launcher.open('x', encoding='utf-8') as staged:
+            staged.write(content)
         contents[desktop] = launcher
         return contents
 

@@ -8,6 +8,13 @@ from dylathleen.view.util.translation import get_locale_keys
 
 class TestUtil(TestCase):
 
+    def test_command_replacement_preserves_names_and_independent_desktop_action_arguments(self):
+        source = ('[Desktop Entry]\nName=Exec=demo\nExec=demo\n'
+                  '[Desktop Action Help]\nExec=demo --help\n')
+        expected = ('[Desktop Entry]\nName=Exec=demo\nExec="/a/demo"\n'
+                    '[Desktop Action Help]\nExec="/a/demo" --help\n')
+        self.assertEqual(expected, replace_desktop_entry_exec_command(source, 'demo', '/a/demo'))
+
     def test_supported_locale_labels_for_source_actions(self):
         directory = str(Path(appimage.__file__).parent / 'resources' / 'locale')
         for locale in ('en', 'ru'):
