@@ -1,4 +1,6 @@
 """Local icon sources are immutable snapshots. Only workers perform I/O."""
+import zlib
+from hashlib import sha256
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -8,6 +10,37 @@ from typing import Iterator, Protocol
 MAX_LOCAL_BYTES = 16 * 1024 * 1024
 MAX_SIDE = 4096
 PREVIEW_SIDE = 256  # 80 logical pixels in the inspector, including high DPI displays.
+
+# Uncompressed 3144-byte sRGB profile rejected by libpng, independent of the PNG encoder.
+_INCORRECT_SRGB = '2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e'
+
+
+def _png_for_qt(content):
+    """Omit only the known bad iCCP chunk in the reader's copy. Leave other diagnostics to libpng."""
+    offset = 8
+    while offset + 12 <= len(content):
+        size = int.from_bytes(content[offset:offset + 4], 'big')
+        kind = content[offset + 4:offset + 8]
+        end = offset + size + 12
+        if end > len(content) or kind in (b'IDAT', b'IEND'):
+            break
+        if kind == b'iCCP':
+            chunk = content[offset + 4:end - 4]
+            separator = chunk.find(b'\0', 4, 84)
+            if (separator <= 4 or chunk[separator + 1:separator + 2] != b'\0'
+                    or zlib.crc32(chunk) != int.from_bytes(content[end - 4:end], 'big')):
+                break
+            stream = zlib.decompressobj()
+            try:
+                profile = stream.decompress(chunk[separator + 2:], 3145)
+            except zlib.error:
+                break
+            if (stream.eof and not stream.unused_data and len(profile) == 3144
+                    and sha256(profile).hexdigest() == _INCORRECT_SRGB):
+                return content[:offset] + content[end:]
+            break
+        offset = end
+    return content
 
 
 def decode(content, *, limit=MAX_LOCAL_BYTES):
@@ -23,6 +56,8 @@ def decode_with_format(content, *, limit=MAX_LOCAL_BYTES):
 
     if not content or len(content) > limit:
         return None, None
+    if content.startswith(b'\x89PNG\r\n\x1a\n'):
+        content = _png_for_qt(content)
     buffer = QBuffer()
     buffer.setData(content)
     buffer.open(QIODevice.ReadOnly)

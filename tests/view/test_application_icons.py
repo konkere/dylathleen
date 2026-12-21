@@ -1,6 +1,7 @@
 import os
 import struct
 import zlib
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, get_ident
@@ -9,13 +10,14 @@ from unittest.mock import Mock, patch
 
 import requests
 from PyQt5.QtCore import QBuffer, QIODevice, Qt
-from PyQt5.QtGui import QIcon, QImage, QPixmap
+from PyQt5.QtGui import QColorSpace, QIcon, QImage, QPixmap
 from PyQt5.QtTest import QSignalSpy, QTest
 
 from dylathleen.api.abstract.model import PackageStatus
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.commons.icon_choices import IconChoices, icon_key
+from dylathleen.commons.icons import _png_for_qt
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.icons import ReleaseIcon
 from dylathleen.gems.bin.model import BinApplication
@@ -58,6 +60,36 @@ def center(pixmap):
 
 
 class IconDataTest(TestCase):
+    def test_only_the_known_incorrect_profile_is_removed_from_the_reader_copy(self):
+        image = QImage.fromData(png(Qt.green))
+        image.setColorSpace(QColorSpace(QColorSpace.AdobeRgb))
+        buffer = QBuffer()
+        buffer.open(QIODevice.WriteOnly)
+        self.assertTrue(image.save(buffer, 'PNG'))
+        valid = bytes(buffer.data())
+        self.assertIn(b'iCCP', valid)
+        self.assertEqual(valid, _png_for_qt(valid))
+        self.assertEqual(image.colorSpace(), application_icons.decode(valid).colorSpace())
+
+        original = png(Qt.red)
+        profile = bytes(3144)
+
+        def insert(data, crc_error=0):
+            chunk = b'iCCPTest\0\0' + data
+            return (original[:33] + struct.pack('>I', len(chunk) - 4) + chunk
+                    + struct.pack('>I', zlib.crc32(chunk) ^ crc_error) + original[33:])
+
+        with patch('dylathleen.commons.icons._INCORRECT_SRGB', sha256(profile).hexdigest()):
+            for level in (1, 9):
+                source = insert(zlib.compress(profile, level))
+                self.assertEqual(original, _png_for_qt(source))
+                self.assertEqual(application_icons.decode(original), application_icons.decode(source))
+                self.assertIn(b'iCCP', source)
+                self.assertIsNone(application_icons.decode(source, limit=len(source) - 1))
+            for other in (insert(zlib.compress(profile), 1), insert(b'invalid'), insert(zlib.compress(profile) + b'x'),
+                          insert(zlib.compress(bytes(3145))), insert(zlib.compress(b'a' * 3144)), source[:45]):
+                self.assertEqual(other, _png_for_qt(other))
+
     def test_limit_input_dimensions_and_preview_before_display(self):
         self.assertIsNone(application_icons.decode(b'<html>not an image</html>'))
         self.assertIsNone(application_icons.decode(b'x' * (application_icons.MAX_LOCAL_BYTES + 1)))
