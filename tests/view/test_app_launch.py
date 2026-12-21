@@ -145,7 +145,7 @@ class LaunchViewTest(TestCase):
         event = QContextMenuEvent(QContextMenuEvent.Mouse, local, QPoint(10, 10))
         with patch.object(table, 'show_pkg_actions') as menu:
             self.qt.sendEvent(table.viewport(), event)
-        menu.assert_called_once_with(view, QPoint(10, 10), batch=((), False), context=True)
+        menu.assert_called_once_with(view, QPoint(10, 10), context=True)
         self.launcher.profiles.save(self.launcher.key(pkg), LaunchProfile(mode='gui'))
         self.launcher.populate(pkg, DesktopCatalogue(()), self.launcher.profiles.read(), managed_path=program)
         table.update_package(view)

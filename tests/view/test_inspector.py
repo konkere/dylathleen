@@ -3,8 +3,8 @@ from copy import copy
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PyQt5.QtCore import QRect, QSize, Qt, QTimer
-from PyQt5.QtGui import QFont
+from PyQt5.QtCore import QItemSelectionModel, QRect, QSize, Qt, QTimer
+from PyQt5.QtGui import QContextMenuEvent, QFont
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QScrollArea, QLabel, QMenu, QPushButton, QToolButton, QWidget
 
@@ -20,7 +20,7 @@ from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.qt.inspector import ICON_AREA, WrappedLabel
-from dylathleen.view.qt.package_actions import inspector_actions, upgrade_build
+from dylathleen.view.qt.package_actions import inspector_actions, select_upgrade_targets, upgrade_build
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.view_model import PackageView
@@ -607,6 +607,84 @@ class InspectorTest(PackageWindowTest):
                 QToolButton, 'bt_install'), Qt.LeftButton)
             install.assert_called_once_with(window.pkgs[1])
             self.assertEqual(MessageType.INFO, confirmation.call_args.kwargs['confirmation_icon_type'])
+
+    def _context_menu(self, trigger, row, choose=None):
+        table = self.window.table_apps
+        labels = []
+
+        def capture(menu, pos):
+            for action in menu.actions():
+                labels.append(action.button.text())
+                if labels[-1] == choose:
+                    action.trigger()
+
+        queue = select_upgrade_targets(self.window.matched_packages)
+        with patch.object(QMenu, 'exec_', capture):
+            if trigger == 'mouse':
+                index = table.model().index(row, PackageColumn.NAME)
+                point = table.visualRect(index).center()
+                viewport = table.viewport()
+                QTest.mouseClick(viewport, Qt.RightButton, pos=point)
+                self.qt.sendEvent(viewport, QContextMenuEvent(QContextMenuEvent.Mouse, point,
+                                                               viewport.mapToGlobal(point)))
+            elif trigger == 'menu':
+                QTest.keyClick(table, Qt.Key_Menu)
+            else:
+                # Qt 5's keyClick with Shift leaves the modifier active for later row selections.
+                QTest.keyPress(table, Qt.Key_F10, Qt.ShiftModifier)
+                QTest.keyRelease(table, Qt.Key_F10)
+        self.assertEqual(queue, select_upgrade_targets(self.window.matched_packages))
+        return labels
+
+    def _install_three_updates(self):
+        self.full_view()
+        self.refresh_installed([FlatpakApplication(id=f'org.example.{name}', name=name, installed=True,
+                                                   update=True, version='1', latest_version='2',
+                                                   ref=f'app/org.example.{name}/x86_64/stable',
+                                                   arch='x86_64', branch='stable') for name in 'ABC'])
+        self.assertEqual(3, len(select_upgrade_targets(self.window.matched_packages)))
+        table = self.window.table_apps
+        first = table.model().index(0, PackageColumn.NAME)
+        table.selectionModel().setCurrentIndex(first, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+
+    def test_single_row_context_menu_ignores_update_marks(self):
+        self._install_three_updates()
+        window = self.window
+        table = window.table_apps
+        row = table.active_package()
+        expected = [item.label for item in inspector_actions(row, window.i18n)]
+        for state in ('default', 'explicit', 'hidden'):
+            if state == 'explicit':
+                self.update_toggle(2).click()
+                self.assertEqual('Update (2)', self.inspector_control('batch_upgrade').text())
+            elif state == 'hidden':
+                table.setColumnHidden(PackageColumn.UPDATES, True)
+            for trigger in ('mouse', 'menu', 'shift-f10'):
+                with self.subTest(state=state, trigger=trigger), patch.object(window, 'show_icon_picker') as picker:
+                    labels = self._context_menu(trigger, 0, window.i18n['icons.change'])
+                    self.assertEqual(expected, labels)
+                    picker.assert_called_once_with(row)
+                    self.assertEqual((row,), table.selected_packages())
+
+    def test_multiple_row_context_menu_targets_only_selection_even_with_other_updates_marked(self):
+        self._install_three_updates()
+        table = self.window.table_apps
+        self.update_toggle(1).click()
+        second = table.model().index(1, PackageColumn.NAME)
+        table.selectionModel().select(second, QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        selected = table.selected_packages()
+        self.assertEqual([True, False], [row.update_checked for row in selected])
+        for hidden in (False, True):
+            table.setColumnHidden(PackageColumn.UPDATES, hidden)
+            expected = ['Update (2)', 'Remove (2)']
+            if not hidden:
+                expected += ['Mark for update (1)', 'Clear update marks (1)']
+            for trigger in ('mouse', 'menu', 'shift-f10'):
+                with self.subTest(hidden=hidden, trigger=trigger), patch.object(self.window, '_start_upgrade') as run:
+                    # A right click outside the selection must keep the original two targets.
+                    self.assertEqual(expected, self._context_menu(trigger, 2, 'Update (2)'))
+                    run.assert_called_once_with(selected, explicit_package=True)
+                    self.assertEqual(selected, table.selected_packages())
 
     def test_selection_and_update_marks_limit_batch_actions(self):
         w = self.window

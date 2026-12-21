@@ -223,13 +223,14 @@ class PackagesTable(PackageTableLayout):
             return tuple(row for row in self._measurement_rows if row.update_checked)
         return ()
 
-    def batch(self, context=None):
+    def batch(self):
+        """The inspector can also show the update queue after an explicit toggle."""
         rows = self.selected_packages()
         if len(rows) > 1:
             return rows, False
-        elif self._show_marks or context is not None:
+        if self._show_marks:
             rows = self.marked_updates()
-            if len(rows) > 1 and (context is None or any(row is context for row in rows)):
+            if len(rows) > 1:
                 return rows, True
         return (), False
 
@@ -334,13 +335,12 @@ class PackagesTable(PackageTableLayout):
         pkg = index.data(PackageTableModel.PackageRole)
         if pkg is None or not self.isEnabled():
             return False
-        rows, marks = self.batch(pkg)
         if position is None:
             self.scrollTo(index)
             position = self.viewport().mapToGlobal(self.visualRect(index).bottomLeft())
-        return self.show_pkg_actions(pkg, position, batch=(rows, marks), context=True)
+        return self.show_pkg_actions(pkg, position, context=True)
 
-    def show_pkg_actions(self, pkg: PackageView, position=None, *, batch=((), False), context=False):
+    def show_pkg_actions(self, pkg: PackageView, position=None, *, context=False):
         menu_row = QMenu()
         menu_row.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
         menu_row.setObjectName('app_actions')
@@ -348,9 +348,9 @@ class PackagesTable(PackageTableLayout):
 
         names = {'history': 'app_history', 'downgrade': 'app_downgrade',
                  'ignore_updates': 'ignore_updates', 'revert_ignore_updates': 'revert_ignore_updates'}
-        rows, marks = batch
-        if rows:
-            for name, label, glyph, callback in self.batch_actions(rows, marks):
+        rows = self.selected_packages() if context else ()
+        if len(rows) > 1:
+            for name, label, glyph, callback in self.batch_actions(rows, marks=False):
                 menu_row.addAction(QCustomMenuAction(menu_row, label, callback, 'batch_' + name,
                                                      glyph_icon(glyph, self.colors['muted'])))
             actions = ()
