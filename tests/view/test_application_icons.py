@@ -15,6 +15,8 @@ from PyQt5.QtTest import QSignalSpy, QTest
 from dylathleen.api.abstract.model import PackageStatus
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.gems.snap.model import SnapApplication
+from dylathleen.gems.snap.snapd import SnapdClient
 from dylathleen.view.qt import application_icons
 from dylathleen.view.qt.inspector import LaunchIcon
 from dylathleen.view.qt.package_table_model import PackageColumn
@@ -192,6 +194,45 @@ class ApplicationIconsTest(PackageWindowTest):
                 self.assertEqual(color, center(self.table.application_icon(row).pixmap(16)))
             self.assertIsNone(self.table.icon_cache.get(URL))
             download.assert_not_called()
+
+    def test_offline_snap_instances_prefer_socket_then_local_file_over_store_cache(self):
+        self.window.context.internet_checker.offline = True
+        self.table.set_download_icons(False)
+        rows = [PackageView(SnapApplication(name=name, id='same-store-id', app=True, installed=True, rev='42',
+                                            icon_url=f'/v2/icons/{name}/icon'), self.window.i18n)
+                for name in ('player', 'player_work')]
+        threads = []
+
+        def icon(instance, limit, cancelled):
+            threads.append(get_ident())
+            return png(Qt.red) if instance == 'player' else b'<html/>'
+
+        with (patch('dylathleen.api.abstract.model.CACHE_DIR', str(self.directory)),
+              patch('dylathleen.gems.snap.snap.SNAP_MOUNTS', (self.directory,)),
+              patch.object(SnapdClient, 'icon', side_effect=icon) as socket,
+              patch.object(application_icons, 'download') as download):
+            active = self.directory / 'player_work/42'
+            logo = active / 'meta/gui/icon.png'
+            logo.parent.mkdir(parents=True)
+            logo.write_bytes(png(Qt.blue))
+            (active.parent / 'current').symlink_to(active)
+            for row in rows:
+                path = Path(row.model.get_disk_icon_path())
+                path.parent.mkdir(parents=True)
+                path.write_bytes(png(Qt.yellow))
+            self.table.update_packages(rows)
+            self.settle()
+            for row, color in zip(rows, (Qt.red, Qt.blue)):
+                self.assertEqual(color, center(self.table.application_icon(row).pixmap(16)))
+            self.assertNotIn(get_ident(), threads)
+            self.assertEqual(2, socket.call_count)
+            download.assert_not_called()
+            self.table.update_package(rows[0])
+            self.assertTrue(self.icons._files.waitForDone(2000))
+            rows[0].model.rev = '43'
+            ready = QSignalSpy(self.icons.changed)
+            self.qt.processEvents()
+            self.assertEqual(0, len(ready))
 
     def test_disk_precedes_url_cache_and_cannot_poison_other_rows(self):
         first, second = self.row(), self.row(scope='user')

@@ -1,6 +1,7 @@
 """Local icon sources are immutable snapshots. Only workers perform I/O."""
 from pathlib import Path
 from threading import Event
+from time import monotonic
 from typing import Iterator, Protocol
 
 
@@ -21,3 +22,15 @@ def confined_file(path: Path, directory: Path) -> Path | None:
             return resolved
     except (OSError, RuntimeError, ValueError):
         return None
+
+
+def read_response(response, limit, cancelled, deadline):
+    """Bound streamed images even without a reliable Content-Length."""
+    if response.status_code != 200 or int(response.headers.get('Content-Length', 0)) > limit:
+        return
+    data = bytearray()
+    for chunk in response.iter_content(65536):
+        if cancelled.is_set() or monotonic() >= deadline or len(data) + len(chunk) > limit:
+            return
+        data.extend(chunk)
+    return bytes(data)

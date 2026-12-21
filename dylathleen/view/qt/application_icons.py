@@ -12,7 +12,7 @@ from PyQt5.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, QThr
 from PyQt5.QtGui import QIcon, QImageReader, QPixmap
 
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
-from dylathleen.commons.icons import LocalIcons
+from dylathleen.commons.icons import LocalIcons, read_response
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
 
@@ -46,14 +46,7 @@ def download(url, cancelled):
                     if parts.scheme == 'https' and urlsplit(url).scheme != 'https':
                         return
                     continue
-                if response.status_code != 200 or int(response.headers.get('Content-Length', 0)) > MAX_DOWNLOAD_BYTES:
-                    return
-                data = bytearray()
-                for chunk in response.iter_content(65536):
-                    if cancelled.is_set() or monotonic() >= deadline or len(data) + len(chunk) > MAX_DOWNLOAD_BYTES:
-                        return
-                    data.extend(chunk)
-                return bytes(data)
+                return read_response(response, MAX_DOWNLOAD_BYTES, cancelled, deadline)
 
 
 def decode(content, *, limit=MAX_LOCAL_BYTES):
