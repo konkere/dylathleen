@@ -56,7 +56,8 @@ def github_token():
 
 
 class Repository:
-    def __init__(self, url, session=None, existing=False):
+    @staticmethod
+    def parse(url, existing=False):
         url = url.strip()
         parsed = urlsplit(url if '://' in url else f'https://{url}')
         path = parsed.path.strip('/').split('/')
@@ -65,9 +66,14 @@ class Repository:
                 or len(path) < 2 or not existing and len(path) != 2
                 or not all(re.fullmatch(r'[A-Za-z0-9_.-]+', part) and part not in ('.', '..') for part in path[:2])):
             raise BinError('Enter an HTTPS repository URL from GitHub, Codeberg or GitLab.')
-        self.host = host
-        self.owner, self.name = path[:2]
-        self.name = self.name.removesuffix('.git')
+        name = path[1].removesuffix('.git')
+        if name in ('', '.', '..'):
+            raise BinError('Invalid repository name.')
+        return host, path[0], name
+
+    def __init__(self, url, session=None, existing=False):
+        self.host, self.owner, self.name = self.parse(url, existing)
+        host = self.host
         self.url = f'https://{host}/{self.owner}/{self.name}'
         api_path = f'/repos/{self.owner}/{self.name}/releases'
         self.headers = {}

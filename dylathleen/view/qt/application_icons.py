@@ -13,7 +13,7 @@ from PyQt5.QtGui import QIcon, QImageReader, QPixmap
 
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
 from dylathleen.commons.desktop_icons import DesktopIcons
-from dylathleen.commons.icons import LocalIcons, read_response
+from dylathleen.commons.icons import LocalIcons, RepositorySource, read_response
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
 
@@ -76,19 +76,23 @@ class IconSource:
     url: str | None
     ready: bool
     local: LocalIcons | None
+    repository: RepositorySource | None
 
     @classmethod
     def from_model(cls, model):
         path = model.get_disk_icon_path() if model.installed and model.supports_disk_cache() else None
         if path and path in (model.get_default_icon_path(), model.get_type_icon_path()):
             path = None
+        repository = model.get_icon_repository()
+        if repository:
+            path = str(repository.path)
         local = model.get_local_icons()
         if isinstance(local, DesktopIcons):
             local = replace(local, theme=QIcon.themeName())
         url = model.icon_url
         return cls(package_view_key(model), model.installed, path,
                    url if isinstance(url, str) and RE_URL.match(url) else None, model.status == PackageStatus.READY,
-                   local)
+                   local, repository)
 
 
 @dataclass(eq=False)
@@ -137,9 +141,16 @@ class _Load(QRunnable):
         image = content = None
         try:
             if self.remote:
-                content = download(self.location, self.cancelled)
+                repository = None if isinstance(self.location, str) else self.location
+                content = (repository.download(MAX_DOWNLOAD_BYTES, self.cancelled) if repository
+                           else download(self.location, self.cancelled))
                 if not self.cancelled.is_set():
                     image = decode(content, limit=MAX_DOWNLOAD_BYTES)
+                    if repository and content and not self.cancelled.is_set():
+                        if image is None:
+                            repository.invalid_image()
+                        else:
+                            repository.store(content)
             else:
                 image = self._local_image()
         except FileNotFoundError:
@@ -179,7 +190,7 @@ class ApplicationIcons(QObject):
         self.downloads = downloads
         self.internet_checker = internet_checker
         self._rows: dict[int, IconRequest] = {}
-        self._pending: dict[str | tuple, tuple[_Load, dict[int, IconRequest]]] = {}
+        self._pending: dict[object, tuple[_Load, dict[int, IconRequest]]] = {}
         # Slow network requests must not hold up local files.
         self._files = QThreadPool(self)
         self._files.setMaxThreadCount(2)
@@ -222,14 +233,14 @@ class ApplicationIcons(QObject):
             self._fallback(request)
 
     def _fallback(self, request):
-        url = request.source.url
-        if url:
-            data = self.cache.get(url) if self.cache else None
+        remote = request.source.repository or request.source.url
+        if remote:
+            data = self.cache.get(str(remote)) if self.cache else None
             icon = data.get('icon') if isinstance(data, dict) else None
             if isinstance(icon, QIcon) and not icon.pixmap(16, 16).isNull():
                 request.icon = icon
             elif self.downloads and request.source.ready and not (self.internet_checker and self.internet_checker.offline):
-                self._enqueue(request, url, remote=True)
+                self._enqueue(request, remote, remote=True)
 
     def _enqueue(self, request, location, remote):
         if location not in self._pending:
@@ -258,9 +269,10 @@ class ApplicationIcons(QObject):
                 if icon is None:
                     icon = QIcon(QPixmap.fromImage(image))
                     if job.remote and self.cache:
-                        self.cache.add(job.location, {'icon': icon, 'bytes': content})
+                        self.cache.add(str(job.location), {'icon': icon, 'bytes': content})
                 request.icon = icon
-                if job.remote and self.manager and request.source.path and os.path.isabs(request.source.path):
+                if (job.remote and not request.source.repository and self.manager and request.source.path
+                        and os.path.isabs(request.source.path)):
                     self._files.start(_Save(self.manager, request.model, content, self.logger))
             if request.icon is not self.placeholder:
                 self.changed.emit(request.row)

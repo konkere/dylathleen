@@ -5,6 +5,19 @@ from time import monotonic
 from typing import Iterator, Protocol
 
 
+class RepositorySource(Protocol):
+    path: Path
+
+    def download(self, limit: int, cancelled: Event) -> bytes | None:
+        ...
+
+    def store(self, content: bytes):
+        ...
+
+    def invalid_image(self):
+        ...
+
+
 class LocalIcons(Protocol):
     cache_first: bool
 

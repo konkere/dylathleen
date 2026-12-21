@@ -6,6 +6,7 @@ from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage,
 from dylathleen.commons.app_launch import LaunchablePackage
 from dylathleen.commons.desktop_icons import DesktopIcons, selected_icon
 from dylathleen.commons.repository import repository_publisher
+from dylathleen.gems.bin.icons import ReleaseIcon
 from dylathleen.gems.bin.registry import BinError, expanded_path
 
 ICON = str(Path(__file__).with_name('resources') / 'img' / 'bin.svg')
@@ -59,6 +60,10 @@ class BinApplication(LaunchablePackage, SoftwarePackage):
         name = selected_icon(self)
         if name:
             return DesktopIcons(name)
+
+    def get_icon_repository(self):
+        if self.installed:
+            return ReleaseIcon.for_entry(self.scope, self.key, self.entry)
 
     def supports_disk_cache(self):
         return False

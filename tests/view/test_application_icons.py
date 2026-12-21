@@ -14,6 +14,8 @@ from PyQt5.QtTest import QSignalSpy, QTest
 
 from dylathleen.api.abstract.model import PackageStatus
 from dylathleen.gems.appimage.model import AppImage
+from dylathleen.gems.bin.icons import ReleaseIcon
+from dylathleen.gems.bin.model import BinApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.gems.snap.snapd import SnapdClient
@@ -233,6 +235,47 @@ class ApplicationIconsTest(PackageWindowTest):
             ready = QSignalSpy(self.icons.changed)
             self.qt.processEvents()
             self.assertEqual(0, len(ready))
+
+    def test_bin_release_cache_offline_gates_and_late_update(self):
+        entry = dict(url='https://github.com/user/repo', version='v1', hash='one')
+        model = BinApplication('/usr/bin/tool', entry, True, self.window.i18n)
+        row = PackageView(model, self.window.i18n)
+        self.table.icon_cache.set_expiration(0)
+        with (patch('dylathleen.gems.bin.icons.CACHE_DIR', str(self.directory)),
+              patch.object(ReleaseIcon, 'download', return_value=png(Qt.red)) as fetch,
+              patch.object(self.window.manager, 'cache_to_disk') as save):
+            self.table.set_download_icons(False)
+            self.table.update_packages([row])
+            self.settle()
+            self.window.context.internet_checker.offline = True
+            self.table.set_download_icons(True)
+            self.settle()
+            fetch.assert_not_called()
+            self.window.context.internet_checker.offline = False
+            self.table.update_package(row)
+            self.settle()
+            self.assertEqual(Qt.red, center(self.table.application_icon(row).pixmap(16)))
+            self.window.context.internet_checker.offline = True
+            self.table.update_packages([row])
+            self.settle()
+            self.assertEqual(Qt.red, center(self.table.application_icon(row).pixmap(16)))
+            fetch.assert_called_once()
+            save.assert_not_called()
+            entry['hash'] = 'two'
+            self.window.context.internet_checker.offline = False
+            self.table.update_package(row)
+            self.assertTrue(self.icons._files.waitForDone(2000))
+            self.qt.processEvents()
+            self.assertTrue(self.icons._network.waitForDone(2000))
+            entry['hash'] = 'three'
+            self.qt.processEvents()
+            self.assertIs(self.table.placeholder_icon, self.table.application_icon(row))
+            self.assertFalse(model.get_icon_repository().path.exists())
+            fetch.return_value = b'broken'
+            self.table.update_package(row)
+            self.settle()
+            self.assertFalse(model.get_icon_repository().path.exists())
+            self.assertTrue(model.get_icon_repository().path.with_suffix('.error').exists())
 
     def test_disk_precedes_url_cache_and_cannot_poison_other_rows(self):
         first, second = self.row(), self.row(scope='user')
