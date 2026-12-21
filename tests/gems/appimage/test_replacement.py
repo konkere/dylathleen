@@ -19,6 +19,7 @@ from dylathleen.gems.appimage.catalogue import CatalogueEntry, CatalogueIndex, C
 from dylathleen.gems.appimage.sources import Artifact, Release, ReleaseResult, UpdateSource
 from dylathleen.gems.appimage.tracking import select_current
 from dylathleen.gems.appimage.transport import SourceError
+from tests.gems.appimage.test_appdir import PNG, SVG
 from tests.gems.appimage.test_sources import image_bytes
 
 
@@ -289,14 +290,19 @@ class ReplacementTest(TestCase):
 
     def test_catalogue_search_reads_index_without_resolving_releases(self):
         adapter = Mock(id='appimagehub')
+        icon = 'https://appimage.github.io/database/Other/icons/demo.png'
+        screenshot = 'https://appimage.github.io/Other/screenshot.png'
         adapter.fetch.return_value = CatalogueSnapshot(
-            (CatalogueEntry('test', 'Other', 'An editor', 'example/other'),), 'test')
+            (CatalogueEntry('test', 'Other', 'An editor', 'example/other', icon=icon, screenshot=screenshot),), 'test')
         self.manager.catalogue.refresh(adapter, 0)
 
         result = self.manager.search('editor', None)
 
         self.assertEqual(1, result.total)
         self.assertEqual('example/other', result.new[0].update_source.location)
+        self.assertEqual(icon, result.new[0].icon_url)
+        self.assertTrue(result.new[0].has_screenshots())
+        self.assertEqual([screenshot], list(self.manager.get_screenshots(result.new[0])))
         self.assertIsNone(result.new[0].url_download)
         self.manager.resolvers.releases.assert_not_called()
 
@@ -347,7 +353,7 @@ class ReplacementTest(TestCase):
         self.assertEqual(8, installed.update_source.repository_id)
         self.assertEqual(['different'], [item.catalogue_id for item in result.new])
 
-    def prepare_candidate(self):
+    def prepare_candidate(self, customize=None):
         self.source.write_bytes(image_bytes())
 
         def extract(cmd, cwd):
@@ -357,7 +363,9 @@ class ReplacementTest(TestCase):
             entry = root / 'usr' / 'share' / 'applications' / 'demo.desktop'
             entry.parent.mkdir(parents=True)
             entry.write_text('[Desktop Entry]\nType=Application\nName=Demo\nExec=demo %f\nIcon=demo\nCategories=Game;\n')
-            (root / 'demo.png').write_bytes(b'new icon')
+            (root / 'demo.png').write_bytes(PNG)
+            if customize:
+                customize(root)
             return MagicMock()
 
         self.stack.enter_context(patch.object(controller, 'SimpleProcess', side_effect=extract))
@@ -385,7 +393,7 @@ class ReplacementTest(TestCase):
         self.assertEqual(str(self.image), os.readlink(self.link))
         self.assertEqual(self.image.read_bytes(), self.link.read_bytes())
         self.assertTrue(os.access(self.image, os.X_OK))
-        self.assertEqual(b'new icon', self.icon.read_bytes())
+        self.assertEqual(PNG, self.icon.read_bytes())
         self.assertIn(f'Exec="{self.image}" %f', self.desktop.read_text())
         self.assertIn(f'Icon={self.icon}', self.desktop.read_text())
         self.assertIn('Categories=Game;\n', self.desktop.read_text())
@@ -396,6 +404,67 @@ class ReplacementTest(TestCase):
         self.prepare_candidate()
         self.assertTrue(self.upgrade())
         self.assert_updated('2')
+
+    def assert_icon(self, pkg, path, content):
+        self.assertEqual(content, path.read_bytes())
+        self.assertFalse(path.is_symlink())
+        self.assertEqual(str(path), pkg.get_disk_icon_path())
+        self.assertEqual(str(path), pkg.icon_url)
+        self.assertEqual(str(path), json.loads(Path(pkg.get_disk_data_path()).read_text())['icon_path'])
+        desktop = Path(self.manager._gen_desktop_entry_path(pkg)).read_text()
+        self.assertIn(f'\nIcon={path}\n', desktop)
+
+    def test_upgrade_and_downgrade_follow_main_icon_and_keep_action_icons(self):
+        def custom(root):
+            (root / 'app.desktop').write_text('[Desktop Entry]\nType=Application\nName=Demo\nExec=demo %f\n'
+                                              'Icon=primary\nIcon[ru]=localized\n'
+                                              '[Desktop Action Help]\nIcon=demo\nExec=demo --help\n')
+            (root / 'primary.svg').write_bytes(SVG)
+            (root / '.DirIcon').symlink_to('demo.png')
+
+        self.prepare_candidate(custom)
+        self.assertTrue(self.upgrade())
+        self.assert_icon(self.pkg, self.live / 'logo.svg', SVG)
+        self.assertIn('Icon[ru]=localized\n', self.desktop.read_text())
+        self.assertIn('[Desktop Action Help]\nIcon=demo\n', self.desktop.read_text())
+        self.prepare_candidate()
+        self.assertTrue(self.downgrade())
+        self.assert_icon(self.pkg, self.icon, PNG)
+        self.assert_icon(self.manager.read_installed(None).installed[0], self.icon, PNG)
+
+    def test_move_then_upgrade_without_usable_icon_keeps_moved_logo(self):
+        self.icon.write_bytes(PNG)
+        view = self._move_settings()
+        self.pkg, = self.manager.read_installed(None).installed
+        self.pkg.update_candidate = self.update_source, self.new_release, self.new_asset
+        self.assertEqual((True, None), view.save(self.watcher))
+        moved = self.target / self.live.name / 'logo.png'
+        self.assert_icon(self.manager.read_installed(None).installed[0], moved, PNG)
+        self.prepare_candidate(lambda root: (root / 'demo.png').write_bytes(b'broken'))
+        self.assertTrue(self.upgrade())
+        self.assert_icon(self.pkg, moved, PNG)
+        self.assert_icon(self.manager.read_installed(None).installed[0], moved, PNG)
+
+    def test_failed_switch_to_diricon_restores_previous_logo_and_manifest(self):
+        def custom(root):
+            (root / 'demo.png').unlink()
+            (root / '.DirIcon').write_bytes(SVG)
+
+        self.prepare_candidate(custom)
+        replace = os.replace
+        published = []
+
+        def fail_commit(src, dst):
+            if dst == self.image:
+                published.append((self.live / 'logo.svg').read_bytes())
+                raise OSError('injected commit failure')
+            replace(src, dst)
+
+        with patch.object(os, 'replace', side_effect=fail_commit):
+            self.assertFalse(self.upgrade())
+        self.assertEqual([SVG], published)
+        self.assertFalse((self.live / 'logo.svg').exists())
+        self.assert_original()
 
     def test_downgrade_with_newer_release_available(self):
         self.prepare_candidate()
@@ -750,10 +819,38 @@ class ReplacementTest(TestCase):
         self.assertNotIn('update_source', data)
         desktop = Path(self.manager._gen_desktop_entry_path(installed))
         self.assertIn('Categories=Game;', desktop.read_text())
+        self.assert_icon(installed, Path(installed.install_dir) / 'logo.png', PNG)
         data_before = self.source.read_bytes()
         self.assertTrue(self.manager.uninstall(installed, None, self.watcher).success)
         self.assertFalse(desktop.exists())
         self.assertEqual(data_before, self.source.read_bytes())
+
+    def test_cancelled_install_keeps_catalogue_icon_and_retry_ignores_external_resources(self):
+        outside = self.source.parent / 'outside.png'
+        outside.write_bytes(PNG)
+
+        def custom(root):
+            (root / 'demo.desktop').write_text('[Desktop Entry]\nType=Application\nName=Demo\nExec=demo\n'
+                                               f'Icon={outside}\n')
+            (root / 'demo.png').unlink()
+            (root / '.DirIcon').symlink_to(outside)
+            (root / 'unrelated.svg').write_bytes(SVG)
+
+        url = 'https://appimage.github.io/database/Demo/icons/demo.png'
+        pkg = AppImage(name='Demo', version='2', manual_update=True, local_file_path=str(self.source), url_icon=url)
+        self.prepare_candidate()
+        with patch.object(controller.SymlinksVerifier, 'create_symlink'):
+            self.watcher.should_stop.return_value = True
+            self.assertFalse(self.manager.install(pkg, None, None, self.watcher).success)
+            self.assertIsNone(pkg.icon_path)
+            self.assertEqual(url, pkg.icon_url)
+            self.watcher.should_stop.return_value = False
+            self.prepare_candidate(custom)
+            self.assertTrue(self.manager.install(pkg, None, None, self.watcher).success)
+        self.assertIsNone(pkg.icon_path)
+        self.assertNotIn('icon_path', json.loads(Path(pkg.get_disk_data_path()).read_text()))
+        self.assertNotIn('Icon=', Path(self.manager._gen_desktop_entry_path(pkg)).read_text())
+        self.assertEqual(PNG, outside.read_bytes())
 
     def test_new_same_name_installation_has_independent_update_preferences(self):
         self.prepare_candidate()

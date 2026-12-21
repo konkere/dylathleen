@@ -6,7 +6,7 @@ import shlex
 import shutil
 import sqlite3
 import stat
-from configparser import ConfigParser
+from configparser import ConfigParser, Error as ConfigError
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
@@ -33,7 +33,7 @@ from dylathleen.commons.installed_files import InstalledFiles
 from dylathleen.commons.html import bold
 from dylathleen.commons.update_schedule import version_cache_seconds
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
-from dylathleen.gems.appimage import artifact, installation, replacement, tracking, INSTALLATION_DIR, SYMLINKS_DIR, \
+from dylathleen.gems.appimage import appdir, artifact, installation, replacement, tracking, INSTALLATION_DIR, SYMLINKS_DIR, \
     UPDATES_IGNORED_FILE, util, get_default_manual_installation_file_dir, \
     APPIMAGE_CACHE_DIR, get_icon_path
 from dylathleen.gems.appimage.catalogue import AppImageHub, CatalogueIndex, github_repository
@@ -46,7 +46,6 @@ from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.appimage.util import replace_desktop_entry_exec_command
 from dylathleen.gems.appimage.worker import CatalogueUpdater, SymlinksVerifier
 
-RE_ICON_ENDS_WITH = re.compile(r'.+\.(png|svg)$')
 RE_APPIMAGE_NAME = re.compile(r'(.+)\.appimage', flags=re.IGNORECASE)
 
 
@@ -622,6 +621,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                     raise ValueError(f'Installed version of {pkg.name} changed. Refresh the package list.')
 
                 candidate.install_dir = str(live)
+                candidate.icon_path = previous.get('icon_path')
                 candidate.symlink = previous.get('symlink')
                 if candidate.symlink and not os.path.lexists(candidate.symlink):
                     candidate.symlink = None
@@ -636,6 +636,8 @@ class AppImageManager(SoftwareManager, SettingsController):
                     candidate.update_candidate = None
                     candidate.source_problem = None
                     metadata_fields = {**previous, **candidate.get_data_to_cache()}
+                    if not candidate.icon_path:
+                        metadata_fields.pop('icon_path', None)
                     if not candidate.current_release:
                         metadata_fields.pop('current_release', None)
                     if not candidate.symlink:
@@ -695,34 +697,43 @@ class AppImageManager(SoftwareManager, SettingsController):
         app_run = extracted / 'AppRun'
         if not app_run.resolve().is_relative_to(extracted) or not app_run.is_file() or not os.access(app_run, os.X_OK):
             raise ValueError('Missing or invalid AppRun in extracted AppImage')
-        entry = self._find_desktop_file(str(extracted))
-        if not entry or not (extracted / entry).is_file() or not (extracted / entry).resolve().is_relative_to(extracted):
-            raise ValueError('Missing or invalid AppImage desktop entry')
-        content = replace_desktop_entry_exec_command((extracted / entry).read_text(), candidate.name, str(image))
+        entry = appdir.desktop_file(extracted, candidate.name)
+        content = replace_desktop_entry_exec_command(entry.read_text(), candidate.name, str(image))
         fields = ConfigParser(interpolation=None, strict=False, delimiters=('=',))
         fields.optionxform = str
-        fields.read_string(content)
+        try:
+            fields.read_string(content)
+        except ConfigError as error:
+            raise ValueError('Invalid AppImage desktop entry') from error
         if (fields.get('Desktop Entry', 'Type', fallback='') != 'Application'
                 or util.desktop_exec(image) not in fields.get('Desktop Entry', 'Exec', fallback='')):
             raise ValueError('Invalid AppImage application desktop entry')
 
         contents = {}
-        icon = self._find_icon_file(str(extracted))
+        declared = fields.get('Desktop Entry', 'Icon', fallback='')
+        icon = appdir.application_icon(extracted, entry, declared)
         if icon:
-            source = Path(icon)
-            if not source.resolve().is_relative_to(extracted) or not source.is_file():
-                raise ValueError(f'Invalid AppImage icon: {source}')
-            target = image.parent / ('logo' + source.suffix)
+            data, extension = icon
+            target = image.parent / f'logo.{extension}'
+            source = work / target.name
+            with source.open('xb') as staged:
+                staged.write(data)
             candidate.icon_path = str(target)
             contents[target] = source
-        if icon or (candidate.icon_path and Path(candidate.icon_path).is_file()):
+        elif candidate.icon_path:
+            previous = Path(candidate.icon_path)
+            if previous.parent != image.parent or previous.is_symlink() or not previous.is_file():
+                candidate.icon_path = None
+        if candidate.icon_path or '/' in declared:
             # Keep action-specific icons intact. Localized entries and field
             # codes are preserved by editing only the main section's Icon key.
             parts = re.split(r'(?=^\[)', content, flags=re.M)
             for index, section in enumerate(parts):
                 if section.startswith('[Desktop Entry]'):
-                    section = re.sub(r'^Icon\s*=.*\n?', '', section, flags=re.M)
-                    parts[index] = section.rstrip('\n') + f'\nIcon={util.desktop_string(candidate.icon_path)}\n'
+                    section = re.sub(r'^[ \t]*Icon[ \t]*=.*\n?', '', section, flags=re.M)
+                    if candidate.icon_path:
+                        section = section.rstrip('\n') + f'\nIcon={util.desktop_string(candidate.icon_path)}\n'
+                    parts[index] = section
                     break
             content = ''.join(parts)
         candidate.icon_url = candidate.icon_path
@@ -809,18 +820,6 @@ class AppImageManager(SoftwareManager, SettingsController):
                             '1_published_at': release.published_at or '', '2_url_download': '\n'.join(a.url for a in assets)})
         return PackageHistory(pkg, entries, status)
 
-    def _find_desktop_file(self, folder: str) -> Optional[str]:
-        for r, d, files in os.walk(folder):
-            for f in files:
-                if f.endswith('.desktop'):
-                    return os.path.relpath(os.path.join(r, f), folder)
-
-    def _find_icon_file(self, folder: str) -> Optional[str]:
-        for root, _, files in os.walk(folder):
-            for name in files:
-                if RE_ICON_ENDS_WITH.match(name):
-                    return os.path.join(root, name)
-
     def install(self, pkg: AppImage, root_password: Optional[str], disk_loader: Optional[DiskCacheLoader],
                 watcher: ProcessWatcher) -> TransactionResult:
         if not pkg.manual_update and not pkg.selected_artifact:
@@ -857,9 +856,10 @@ class AppImageManager(SoftwareManager, SettingsController):
                 try:
                     with replacement.staging(root, desktop_dir) as work:
                         self._prepare_image(pkg, work, image, watcher)
-                        files = self._stage_integration(work, image, desktop, pkg)
+                        candidate = copy(pkg)
+                        files = self._stage_integration(work, image, desktop, candidate)
                         metadata = work / 'data.json'
-                        metadata.write_text(json.dumps(pkg.get_data_to_cache()))
+                        metadata.write_text(json.dumps(candidate.get_data_to_cache()))
                         if watcher.should_stop():
                             raise artifact.Cancelled(self.i18n['cancel'].capitalize())
                         watcher.report_progress(Progress(Phase.APPLYING, pkg.name, stop_mode=StopMode.AFTER_CURRENT))
@@ -868,6 +868,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                         if specific != current_ignored:
                             self._write_ignored_updates(specific)
                         replacement.publish(work, image, desktop, {**files, out / 'data.json': metadata})
+                        pkg.icon_path, pkg.icon_url = candidate.icon_path, candidate.icon_url
                 finally:
                     if not image.exists() and out.is_dir() and not any(out.iterdir()):
                         out.rmdir()

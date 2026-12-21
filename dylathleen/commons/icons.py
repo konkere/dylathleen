@@ -11,25 +11,32 @@ PREVIEW_SIDE = 256  # 80 logical pixels in the inspector, including high DPI dis
 
 
 def decode(content, *, limit=MAX_LOCAL_BYTES):
+    image, _ = decode_with_format(content, limit=limit)
+    return image
+
+
+def decode_with_format(content, *, limit=MAX_LOCAL_BYTES):
     """Bound the input and declared dimensions before asking Qt to allocate the preview."""
     # Import Qt only for callers rendering or validating an image.
     from PyQt5.QtCore import QBuffer, QIODevice, QSize, Qt
     from PyQt5.QtGui import QImageReader
 
     if not content or len(content) > limit:
-        return
+        return None, None
     buffer = QBuffer()
     buffer.setData(content)
     buffer.open(QIODevice.ReadOnly)
     reader = QImageReader(buffer)
     size = reader.size()
     if size.isEmpty() or max(size.width(), size.height()) > MAX_SIDE:
-        return
+        return None, None
+    image_format = bytes(reader.format()).decode('ascii')
     if max(size.width(), size.height()) > PREVIEW_SIDE:
         reader.setScaledSize(size.scaled(QSize(PREVIEW_SIDE, PREVIEW_SIDE), Qt.KeepAspectRatio))
     image = reader.read()
     if not image.isNull():
-        return image
+        return image, image_format
+    return None, None
 
 
 class RepositorySource(Protocol):
