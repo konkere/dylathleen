@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QHelpEvent, QIcon, QPainter, QPixmap
-from PyQt5.QtTest import QTest
+from PyQt5.QtTest import QSignalSpy, QTest
 from PyQt5.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButton, QScrollArea, QStyle, QStyleOptionButton, \
     QStyleOptionViewItem, QToolButton, QToolTip, QWidget
 
@@ -956,6 +956,8 @@ class PackageListTest(PackageWindowTest):
             table.icon_cache.add(url, {'icon': QIcon(pixmap), 'bytes': None})
             views = [PackageView(model, self.window.i18n) for model in (image, flatpak)]
             table.update_packages(views)
+            self.assertTrue(table.icons._files.waitForDone(2000))
+            self.qt.processEvents()
 
             def rendered_icon(row):
                 index = table.model().index(row, PackageColumn.ICON)
@@ -967,6 +969,8 @@ class PackageListTest(PackageWindowTest):
                 self.assertEqual(Qt.red, icon.pixelColor(icon.width() // 2, icon.height() // 2))
             path.write_bytes(b'broken image')
             table.update_package(views[0])
+            self.assertTrue(table.icons._files.waitForDone(2000))
+            self.qt.processEvents()
             self.assertNotEqual(rendered_icon(0), rendered_icon(1))
             self.assertFalse(rendered_icon(0).isNull())
 
@@ -1122,32 +1126,42 @@ class PackageListTest(PackageWindowTest):
             package.icon_url = url
         self.refresh_installed(scopes)
         first = window.pkgs[0]
-        window.next_page.click()
-        second = window.pkgs[0]
-        self.assertIs(second.model, scopes[1])
-        inspector = self.full_view()
-        table.setCurrentIndex(table.model().index(0, PackageColumn.NAME))
-        self.assertIs(inspector.active, second)
-        self.assertIs(table.active_package(), second)
-        card = inspector.widget()
         svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle r="6"/></svg>'
-        table.download_icons = True
-
-        with (patch.object(table, 'update_package', wraps=table.update_package) as update,
-              patch.object(table, '_update_icon', wraps=table._update_icon) as paint,
+        window.context.internet_checker.offline = False
+        with (patch('dylathleen.view.qt.application_icons.download', return_value=svg),
               patch.object(window.manager, 'cache_to_disk') as cache):
-            window._update_package_data(first)
-            table._update_pkg_icon(url, svg, (first, first.model))
-            update.assert_not_called()
-            paint.assert_not_called()
-            cache.assert_not_called()
-            self.assertIs(card, inspector.widget())
+            # Leave the first reply queued on the GUI thread while changing scope.
+            table.set_download_icons(True)
+            self.assertTrue(table.icons._files.waitForDone(2000))
+            self.qt.processEvents()
+            self.assertTrue(table.icons._network.waitForDone(2000))
+            window.next_page.click()
+            second = window.pkgs[0]
+            self.assertIs(second.model, scopes[1])
+            inspector = self.full_view()
+            table.setCurrentIndex(table.model().index(0, PackageColumn.NAME))
+            self.assertIs(inspector.active, second)
+            self.assertIs(table.active_package(), second)
+            card = inspector.widget()
+            with (patch.object(table, 'update_package', wraps=table.update_package) as update,
+                  patch.object(table, '_update_icon', wraps=table._update_icon) as paint):
+                window._update_package_data(first)
+                update.assert_not_called()
+                paint.assert_not_called()
+                cache.assert_not_called()
+                self.assertIs(card, inspector.widget())
 
-            table._update_pkg_icon(url, svg, (second, second.model))
-            label = table.indexWidget(table.model().index(0, PackageColumn.ICON))
-            self.assertIs(label, paint.call_args.args[0])
-            self.assertIsNot(card, inspector.widget())
-            self.assertIs(second, inspector.active)
+                ready = QSignalSpy(table.icons.changed)
+                self.assertTrue(ready.wait(2000))
+                self.assertEqual(1, len(ready))
+                self.assertIs(second, ready[0][0])
+                label = table.indexWidget(table.model().index(0, PackageColumn.ICON))
+                self.assertIs(label, paint.call_args.args[0])
+                self.assertIsNot(card, inspector.widget())
+                self.assertIs(second, inspector.active)
+                self.assertTrue(table.icons._files.waitForDone(2000))
+                cache.assert_called_once()
+                self.assertEqual('user', cache.call_args.kwargs['pkg'].installation)
 
     def test_active_row_returns_after_paging_and_filtering_independently_of_marks(self):
         window = self.window

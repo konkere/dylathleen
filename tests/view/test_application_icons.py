@@ -1,0 +1,280 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, get_ident
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import requests
+from PyQt5.QtCore import QBuffer, QIODevice, Qt
+from PyQt5.QtGui import QIcon, QImage, QPixmap
+from PyQt5.QtTest import QSignalSpy, QTest
+
+from dylathleen.api.abstract.model import PackageStatus
+from dylathleen.gems.appimage.model import AppImage
+from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.view.qt import application_icons
+from dylathleen.view.qt.inspector import LaunchIcon
+from dylathleen.view.qt.package_table_model import PackageColumn
+from dylathleen.view.qt.view_model import PackageView
+from tests.view.package_window import PackageWindowTest
+
+URL = 'https://example.invalid/icon.png'
+
+
+def png(color, side=96):
+    image = QImage(side, side, QImage.Format_ARGB32)
+    image.fill(color)
+    buffer = QBuffer()
+    buffer.open(QIODevice.WriteOnly)
+    image.save(buffer, 'PNG')
+    return bytes(buffer.data())
+
+
+def center(pixmap):
+    return pixmap.toImage().pixelColor(pixmap.width() // 2, pixmap.height() // 2)
+
+
+class IconDataTest(TestCase):
+    def test_limit_input_dimensions_and_preview_before_display(self):
+        self.assertIsNone(application_icons.decode(b'<html>not an image</html>'))
+        self.assertIsNone(application_icons.decode(b'x' * (application_icons.MAX_BYTES + 1)))
+        self.assertIsNone(application_icons.decode(b'<svg xmlns="http://www.w3.org/2000/svg" width="5000" height="2"/>'))
+        self.assertEqual(256, application_icons.decode(png(Qt.red, 512)).width())
+
+    def test_file_size_and_special_files(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'icon'
+            os.mkfifo(path)
+            self.assertIsNone(application_icons.read_file(path))
+            path.unlink()
+            with path.open('wb') as stream:
+                stream.truncate(application_icons.MAX_BYTES + 1)
+            self.assertIsNone(application_icons.read_file(path))
+
+    def test_http_status_redirect_size_and_cancellation(self):
+        with patch('dylathleen.view.qt.application_icons.requests.Session') as factory:
+            get = factory.return_value.__enter__.return_value.get
+            response = get.return_value.__enter__.return_value
+            response.is_redirect = False
+            response.headers = {}
+            response.status_code = 404
+            cancelled = Event()
+            self.assertIsNone(application_icons.download(URL, cancelled))
+            response.status_code = 200
+            response.headers = {'Content-Length': str(application_icons.MAX_BYTES + 1)}
+            self.assertIsNone(application_icons.download(URL, cancelled))
+            response.iter_content.assert_not_called()
+            response.headers = {}
+            response.iter_content.return_value = [b'x' * application_icons.MAX_BYTES, b'y']
+            self.assertIsNone(application_icons.download(URL, cancelled))
+            response.iter_content.return_value = [b'a', b'b']
+            self.assertEqual(b'ab', application_icons.download(URL, cancelled))
+            get.reset_mock()
+            response.is_redirect = True
+            response.headers = {'Location': 'http://example.invalid/icon'}
+            self.assertIsNone(application_icons.download(URL, cancelled))
+            get.assert_called_once()
+            cancelled.set()
+            self.assertIsNone(application_icons.download(URL, cancelled))
+            get.assert_called_once()
+
+
+class ApplicationIconsTest(PackageWindowTest):
+    def setUp(self):
+        super().setUp()
+        self.table = self.window.table_apps
+        self.icons = self.table.icons
+        self.window.context.internet_checker.offline = False
+        self.table.set_download_icons(True)
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name)
+
+    def row(self, name='Plex', scope='system', installed=True):
+        model = FlatpakApplication(id='org.example.' + name, name=name, installed=installed,
+                                   installation=scope, branch='stable', arch='x86_64')
+        model.icon_url = URL
+        model.get_disk_icon_path = Mock(return_value=str(self.directory / scope))
+        return PackageView(model, self.window.i18n)
+
+    def settle(self):
+        # Local miss -> queued GUI reply -> remote -> queued GUI reply -> optional disk write.
+        for pool in (self.icons._files, self.icons._network, self.icons._files):
+            self.assertTrue(pool.waitForDone(2000))
+            self.qt.processEvents()
+
+    def test_one_result_for_row_and_inspector_with_zero_ttl(self):
+        self.table.icon_cache.set_expiration(0)
+        inspector = self.full_view()
+        row = self.row()
+        content = png(Qt.green)
+        with (patch.object(application_icons, 'download', return_value=content) as download,
+              patch.object(self.window.manager, 'cache_to_disk') as save):
+            self.table.update_packages([row])
+            self.table.selectRow(0)
+            geometry = self.table.size(), inspector.geometry()
+            self.settle()
+            label = self.table.indexWidget(self.table.model().index(0, PackageColumn.ICON))
+            self.assertEqual(Qt.green, center(label.pixmap()))
+            self.assertEqual(Qt.green, center(inspector.widget().findChild(LaunchIcon).pixmap))
+            inspector.render(force=True)
+            self.assertEqual(Qt.green, center(inspector.widget().findChild(LaunchIcon).pixmap))
+            self.assertEqual(geometry, (self.table.size(), inspector.geometry()))
+            self.assertIsNone(self.table.icon_cache.get(URL))
+            download.assert_called_once()
+            save.assert_called_once()
+            self.assertEqual(content, save.call_args.kwargs['icon_bytes'])
+
+    def test_disk_precedes_url_cache_and_cannot_poison_other_rows(self):
+        first, second = self.row(), self.row(scope='user')
+        (self.directory / 'system').write_bytes(png(Qt.red))
+        (self.directory / 'user').write_bytes(b'broken')
+        pixmap = QPixmap(32, 32)
+        pixmap.fill(Qt.blue)
+        self.table.icon_cache.add(URL, {'icon': QIcon(pixmap), 'bytes': None})
+        with patch.object(application_icons, 'download') as download:
+            self.table.update_packages([first, second])
+            self.settle()
+            self.assertEqual(Qt.red, center(self.table.application_icon(first).pixmap(16)))
+            self.assertEqual(Qt.blue, center(self.table.application_icon(second).pixmap(16)))
+            self.assertEqual(Qt.blue, center(self.table.icon_cache.get(URL)['icon'].pixmap(16)))
+            download.assert_not_called()
+
+    def test_invalid_disk_falls_through_to_download_without_overwriting_existing_file(self):
+        path = self.directory / 'system'
+        path.write_bytes(b'not a PNG')
+        row = self.row()
+        with (patch.object(application_icons, 'download', return_value=png(Qt.green)),
+              patch.object(self.window.manager, 'cache_to_disk') as save):
+            self.table.update_packages([row])
+            self.settle()
+            self.assertEqual(Qt.green, center(self.table.application_icon(row).pixmap(16)))
+            save.assert_not_called()
+            self.assertEqual(b'not a PNG', path.read_bytes())
+
+    def test_unavailable_theme_falls_back_and_valid_theme_skips_network(self):
+        row = self.row()
+        row.model.get_disk_icon_path.return_value = 'theme-example'
+        pixmap = QPixmap(32, 32)
+        pixmap.fill(Qt.red)
+        with (patch.object(QIcon, 'fromTheme', side_effect=[QIcon(pixmap), QIcon()]),
+              patch.object(application_icons, 'download', return_value=png(Qt.green)) as download):
+            self.table.update_packages([row])
+            self.assertEqual(Qt.red, center(self.table.application_icon(row).pixmap(16)))
+            download.assert_not_called()
+            self.table.update_package(row)
+            self.settle()
+            self.assertEqual(Qt.green, center(self.table.application_icon(row).pixmap(16)))
+
+    def test_offline_disabled_loading_and_local_api_paths_never_start_http(self):
+        row = self.row(installed=False)
+        self.table.set_download_icons(False)
+        with patch.object(application_icons, 'download') as download:
+            self.table.update_packages([row])
+            self.window.context.internet_checker.offline = True
+            self.table.set_download_icons(True)
+            self.settle()
+            self.assertIs(self.table.placeholder_icon, self.table.application_icon(row))
+            self.window.context.internet_checker.offline = False
+            row.model.status = PackageStatus.LOADING_DATA
+            self.table.set_download_icons(False)
+            self.table.set_download_icons(True)
+            self.settle()
+            row.model.status = PackageStatus.READY
+            row.model.icon_url = '/v2/icons/example/icon'
+            self.table.update_package(row)
+            self.settle()
+            download.assert_not_called()
+
+    def test_shared_download_and_warm_cache_do_not_repeat_http(self):
+        rows = [self.row(name, installed=False) for name in ('First', 'Second')]
+        with patch.object(application_icons, 'download', return_value=png(Qt.green)) as download:
+            for _ in range(2):
+                self.table.update_packages(rows)
+                self.settle()
+                for row in rows:
+                    self.assertEqual(Qt.green, center(self.table.application_icon(row).pixmap(16)))
+            download.assert_called_once()
+
+    def test_bad_cache_entry_and_cancelled_refresh_with_the_same_row(self):
+        row = self.row(installed=False)
+        self.table.icon_cache.add(URL, {'icon': QIcon(), 'bytes': b'broken'})
+        with patch.object(application_icons, 'download', side_effect=[png(Qt.red), png(Qt.green)]):
+            self.table.update_packages([row])
+            self.assertTrue(self.icons._network.waitForDone(2000))
+            # Reuse the exact row and source before the first completion reaches the GUI.
+            self.table.update_packages([row])
+            ready = QSignalSpy(self.icons.changed)
+            self.settle()
+            self.assertEqual(1, len(ready))
+            self.assertEqual(Qt.green, center(self.table.application_icon(row).pixmap(16)))
+            self.assertEqual(Qt.green, center(self.table.icon_cache.get(URL)['icon'].pixmap(16)))
+            self.table.stop_file_downloader()
+            self.assertEqual(Qt.green, center(self.table.application_icon(row).pixmap(16)))
+
+    def test_invalid_image_and_timeout_do_not_enter_cache(self):
+        row = self.row(installed=False)
+        with patch.object(application_icons, 'download', side_effect=[b'<html/>', requests.Timeout()]):
+            for _ in range(2):
+                self.table.update_packages([row])
+                self.settle()
+                self.assertIs(self.table.placeholder_icon, self.table.application_icon(row))
+                self.assertIsNone(self.table.icon_cache.get(URL))
+
+    def test_queued_reply_rechecks_model_identity_source_and_generation(self):
+        with patch.object(application_icons, 'download', return_value=png(Qt.red)):
+            for change in ('scope', 'model', 'url', 'reset', 'disabled'):
+                with self.subTest(change=change):
+                    row = self.row(installed=False)
+                    self.table.update_packages([row])
+                    self.assertTrue(self.icons._network.waitForDone(2000))
+                    ready = QSignalSpy(self.icons.changed)
+                    if change == 'scope':
+                        row.model.installation = 'user'
+                    elif change == 'model':
+                        row.update_model(self.row(installed=False).model)
+                    elif change == 'url':
+                        row.model.icon_url = URL + '?v=2'
+                    elif change == 'reset':
+                        self.table.update_packages([])
+                    else:
+                        self.table.set_download_icons(False)
+                    self.qt.processEvents()
+                    self.assertEqual(0, len(ready))
+                    self.assertIsNone(self.table.icon_cache.get(URL))
+                    self.assertIs(self.table.placeholder_icon, self.table.application_icon(row))
+
+    def test_slow_download_does_not_block_local_decode_or_the_gui(self):
+        gate, entered = Event(), Event()
+        worker_threads = []
+        original_decode = application_icons.decode
+
+        def slow_download(url, cancelled):
+            entered.set()
+            gate.wait(3)
+            return png(Qt.red)
+
+        def decode(content):
+            worker_threads.append(get_ident())
+            return original_decode(content)
+
+        path = self.directory / 'logo.png'
+        path.write_bytes(png(Qt.blue))
+        local = PackageView(AppImage(name='Local', installed=True, icon_path=str(path)), self.window.i18n)
+        remote = self.row(installed=False)
+        with (patch.object(application_icons, 'decode', side_effect=decode),
+              patch.object(application_icons, 'download', side_effect=slow_download)):
+            try:
+                self.table.update_packages([remote, local])
+                self.assertTrue(entered.wait(1))
+                self.assertTrue(self.icons._files.waitForDone(2000))
+                QTest.qWait(20)
+                self.assertEqual(Qt.blue, center(self.table.application_icon(local).pixmap(16)))
+                self.assertIs(self.table.placeholder_icon, self.table.application_icon(remote))
+            finally:
+                gate.set()
+            self.settle()
+            self.assertEqual(Qt.red, center(self.table.application_icon(remote).pixmap(16)))
+            self.assertEqual(2, len(worker_threads))
+            self.assertNotIn(get_ident(), worker_threads)

@@ -3,7 +3,6 @@ import re
 import sys
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -11,7 +10,6 @@ from html import escape
 from io import StringIO
 from logging import Logger
 from pathlib import Path
-from queue import Queue
 from typing import List, Type, Set, Tuple, Optional, Pattern
 
 import requests
@@ -28,7 +26,6 @@ from dylathleen.api.abstract.view import UpgradePreview, MessageType, MultipleSe
 from dylathleen.api.exception import NoInternetException, OperationOutcomeUnknown
 from dylathleen.api.progress import OperationQueue, Outcome, Phase, Progress, ProgressEvent, package_key
 from dylathleen.commons.internet import InternetChecker
-from dylathleen.commons.regex import RE_URL
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
 from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled
@@ -1033,67 +1030,3 @@ class IgnorePackageUpdates(AsyncAction):
             finally:
                 self.pkg = None
                 self.notify_finished(res)
-
-
-class URLFileDownloader(QThread):
-
-    signal_downloaded = pyqtSignal(str, bytes, object)
-
-    def __init__(self, logger: Logger, max_workers: int = 50, request_timeout: int = 30, inactivity_timeout: int = 3,
-                 max_downloads: int = -1, parent: Optional[QWidget] = None):
-        super().__init__(parent)
-        self._logger = logger
-        self._queue = Queue()
-        self._max_workers = max_workers
-        self._request_timeout = request_timeout
-        self._inactivity_timeout = inactivity_timeout
-        self._max_downloads = max_downloads
-        self._stop = False
-
-    def _get(self, url_: str, id_: Optional[object]):
-        if self._stop:
-            self._logger.info(f"File '{url_}' download cancelled")
-            return
-
-        try:
-            res = requests.get(url=url_, timeout=self._request_timeout)
-            content = res.content if res.status_code == 200 else None
-            self.signal_downloaded.emit(url_, content, id_)
-        except Exception as e:
-            self._logger.error(f"[ERROR] could not download file from '{url_}': "
-                               f"{e.__class__.__name__}({str(e.args)})\n")
-
-    def run(self) -> None:
-        download_count = 0
-        futures = []
-        with ThreadPoolExecutor(max_workers=self._max_workers) as executor:
-            while not self._stop and (self._max_downloads <= 0 or download_count < self._max_downloads):
-                try:
-                    url_, id_ = self._queue.get(timeout=self._inactivity_timeout)
-                    futures.append(executor.submit(self._get, url_, id_))
-                    download_count += 1
-                except Exception:
-                    self._stop = True
-
-            cancelled_count = 0
-            for f in futures:
-                if not f.done():
-                    f.cancel()
-                    cancelled_count += 1
-
-            if cancelled_count > 0:
-                self._logger.info(f"{cancelled_count} file downloads cancelled")
-
-        self._logger.info(f"Finished to download files (count={download_count})")
-
-    def stop(self) -> None:
-        self._stop = True
-
-    def get(self, url: str, id_: Optional[object]):
-        final_url = url.strip() if url else None
-
-        if final_url:
-            if RE_URL.match(final_url):
-                self._queue.put((final_url, id_))
-            else:
-                self.signal_downloaded.emit(final_url, None, id_)

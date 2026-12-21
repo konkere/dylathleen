@@ -419,6 +419,7 @@ class ManageWindow(QWidget):
         self.table_apps = PackagesTable(parent=self,
                                         icon_cache=self.icon_cache,
                                         download_icons=bool(self.config['download']['icons']),
+                                        manager=self.manager, internet_checker=context.internet_checker,
                                         logger=logger)
         self._normal_sort = PackageSort.load(window_settings)
         self._sort = self._normal_sort
@@ -1354,7 +1355,6 @@ class ManageWindow(QWidget):
         page = paginate_packages(self.matched_packages, self.page_index, self.display_limit)
         self.page_index = page.index
         self.pkgs = page.packages
-        self.table_apps.stop_file_downloader()
         self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check, page=page.index, top=top)
         self.inspector.render(force=True)
         self.pager.show()
