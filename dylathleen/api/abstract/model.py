@@ -9,6 +9,7 @@ from dylathleen.api.paths import CACHE_DIR
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from dylathleen.api.abstract.controller import SoftwareManager
+    from dylathleen.commons.icons import LocalIcons
 
 
 @dataclass(frozen=True, order=True)
@@ -227,6 +228,13 @@ class SoftwarePackage(ABC):
     def get_view_identity(self) -> tuple | None:
         """Return the fields that identify a package across list snapshots."""
         return (self.id,) if self.id else None
+
+    def get_cache_key(self) -> str:
+        return str(self.id)
+
+    def get_local_icons(self) -> LocalIcons | None:
+        """Describe additional backend sources without accessing the filesystem."""
+        return None
 
     def get_disk_icon_path(self):
         path = self.get_disk_cache_path()

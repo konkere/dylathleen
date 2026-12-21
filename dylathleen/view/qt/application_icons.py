@@ -12,6 +12,7 @@ from PyQt5.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, QThr
 from PyQt5.QtGui import QIcon, QImageReader, QPixmap
 
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
+from dylathleen.commons.icons import LocalIcons
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
 
@@ -80,6 +81,7 @@ class IconSource:
     path: str | None
     url: str | None
     ready: bool
+    local: LocalIcons | None
 
     @classmethod
     def from_model(cls, model):
@@ -88,7 +90,8 @@ class IconSource:
             path = None
         url = model.icon_url
         return cls(package_view_key(model), model.installed, path,
-                   url if isinstance(url, str) and RE_URL.match(url) else None, model.status == PackageStatus.READY)
+                   url if isinstance(url, str) and RE_URL.match(url) else None, model.status == PackageStatus.READY,
+                   model.get_local_icons())
 
 
 @dataclass(eq=False)
@@ -108,12 +111,40 @@ class _Load(QRunnable):
         self.logger = logger
         self.cancelled = Event()
 
+    def _candidates(self):
+        path, local = self.location
+        if path and (not local or local.cache_first):
+            yield path
+        if local and not self.cancelled.is_set():
+            try:
+                yield from local.candidates(MAX_LOCAL_BYTES, self.cancelled)
+            except Exception as error:
+                self.logger.debug('Could not locate application icons (%s)', type(error).__name__)
+        if path and local and not local.cache_first:
+            yield path
+
+    def _local_image(self):
+        for candidate in self._candidates():
+            if self.cancelled.is_set():
+                return
+            try:
+                content = candidate if isinstance(candidate, bytes) else read_file(candidate)
+                if not self.cancelled.is_set():
+                    image = decode(content)
+                    if image is not None:
+                        return image
+            except (OSError, ValueError):
+                continue
+
     def run(self):
         image = content = None
         try:
-            content = download(self.location, self.cancelled) if self.remote else read_file(self.location)
-            if not self.cancelled.is_set():
-                image = decode(content, limit=MAX_DOWNLOAD_BYTES if self.remote else MAX_LOCAL_BYTES)
+            if self.remote:
+                content = download(self.location, self.cancelled)
+                if not self.cancelled.is_set():
+                    image = decode(content, limit=MAX_DOWNLOAD_BYTES)
+            else:
+                image = self._local_image()
         except FileNotFoundError:
             pass
         except Exception as error:
@@ -151,7 +182,7 @@ class ApplicationIcons(QObject):
         self.downloads = downloads
         self.internet_checker = internet_checker
         self._rows: dict[int, IconRequest] = {}
-        self._pending: dict[str, tuple[_Load, dict[int, IconRequest]]] = {}
+        self._pending: dict[str | tuple, tuple[_Load, dict[int, IconRequest]]] = {}
         # Slow network requests must not hold up local files.
         self._files = QThreadPool(self)
         self._files.setMaxThreadCount(2)
@@ -181,15 +212,17 @@ class ApplicationIcons(QObject):
         source = IconSource.from_model(row.model)
         request = IconRequest(row, row.model, source, self.placeholder)
         self._rows[id(row)] = request
-        if source.path:
-            if os.path.isabs(source.path):
-                self._enqueue(request, source.path, remote=False)
-                return
-            icon = QIcon.fromTheme(source.path)
+        path = source.path
+        if path and not os.path.isabs(path):
+            icon = QIcon.fromTheme(path)
+            path = None
             if not icon.isNull() and not icon.pixmap(16, 16).isNull():
                 request.icon = icon
                 return
-        self._fallback(request)
+        if path or source.local:
+            self._enqueue(request, (path, source.local), remote=False)
+        else:
+            self._fallback(request)
 
     def _fallback(self, request):
         url = request.source.url

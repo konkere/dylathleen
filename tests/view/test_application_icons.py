@@ -155,6 +155,44 @@ class ApplicationIconsTest(PackageWindowTest):
             save.assert_called_once()
             self.assertEqual(content, save.call_args.kwargs['icon_bytes'])
 
+    def test_offline_flatpak_warm_cache_cold_svg_and_broken_candidates(self):
+        self.window.context.internet_checker.offline = True
+        self.table.set_download_icons(False)
+        models = [FlatpakApplication(id='com.plexamp.Plexamp', name='Plexamp', installed=True, installation=scope,
+                                     branch=branch, origin='flathub', arch='x86_64', commit='a' * 12)
+                  for scope, branch in (('system', 'stable'), ('user', 'stable'), ('user', 'beta'))]
+        rows = [PackageView(model, self.window.i18n) for model in models]
+        with (patch('dylathleen.api.abstract.model.CACHE_DIR', str(self.directory)),
+              patch.dict(os.environ, FLATPAK_SYSTEM_DIR=str(self.directory / 'system'),
+                         FLATPAK_USER_DIR=str(self.directory / 'user')),
+              patch.object(application_icons, 'download') as download):
+            legacy = self.directory / 'flatpak/installed/com.plexamp.Plexamp/icon.png'
+            legacy.parent.mkdir(parents=True)
+            legacy.write_bytes(png(Qt.yellow))
+            warm = Path(models[0].get_disk_icon_path())
+            warm.parent.mkdir(parents=True)
+            warm.write_bytes(png(Qt.red))
+            for model in models:
+                model.icon_url = URL
+                branch = self.directory / model.installation / 'app' / model.id / model.arch / model.branch
+                active = branch / ('a' * 64)
+                active.mkdir(parents=True)
+                (branch / 'active').symlink_to(active)
+                svg = active / 'export/share/icons/hicolor/scalable/apps/com.plexamp.Plexamp.svg'
+                svg.parent.mkdir(parents=True)
+                svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
+                               '<rect width="32" height="32" fill="#0000ff"/></svg>')
+            svg.write_bytes(b'broken')
+            fallback = active / 'files/share/app-info/icons/flatpak/128x128/com.plexamp.Plexamp.png'
+            fallback.parent.mkdir(parents=True)
+            fallback.write_bytes(png(Qt.green))
+            self.table.update_packages(rows)
+            self.settle()
+            for row, color in zip(rows, (Qt.red, Qt.blue, Qt.green)):
+                self.assertEqual(color, center(self.table.application_icon(row).pixmap(16)))
+            self.assertIsNone(self.table.icon_cache.get(URL))
+            download.assert_not_called()
+
     def test_disk_precedes_url_cache_and_cannot_poison_other_rows(self):
         first, second = self.row(), self.row(scope='user')
         (self.directory / 'system').write_bytes(png(Qt.red))

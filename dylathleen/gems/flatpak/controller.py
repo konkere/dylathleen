@@ -59,7 +59,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
         app = FlatpakApplication(**app_json, i18n=self.i18n)
         app.installed = installed
-        api_data = self.api_cache.get(app_json['id'])
+        api_data = self.api_cache.get(app.get_cache_key())
 
         expired_data = api_data and api_data.get('expires_at') and api_data['expires_at'] <= datetime.utcnow()
 
@@ -164,7 +164,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
     def clean_cache_for(self, pkg: FlatpakApplication):
         super(FlatpakManager, self).clean_cache_for(pkg)
-        self.api_cache.delete(pkg.id)
+        self.api_cache.delete(pkg.get_cache_key())
 
     def upgrade(self, requirements: UpgradeRequirements, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         flatpak_version = flatpak.get_version()
