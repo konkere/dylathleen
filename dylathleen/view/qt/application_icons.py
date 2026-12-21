@@ -15,7 +15,8 @@ from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
 
-MAX_BYTES = 4 * 1024 * 1024
+MAX_LOCAL_BYTES = 16 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
 MAX_SIDE = 4096
 # The largest consumer is the 80 logical pixel inspector, including high DPI displays.
 PREVIEW_SIZE = QSize(256, 256)
@@ -25,8 +26,8 @@ def read_file(path):
     # Opening a FIFO must not strand a worker, even if a file was replaced since discovery.
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as stream:
         info = os.fstat(stream.fileno())
-        if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_BYTES:
-            return stream.read(MAX_BYTES + 1)
+        if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_LOCAL_BYTES:
+            return stream.read(MAX_LOCAL_BYTES + 1)
 
 
 def download(url, cancelled):
@@ -44,19 +45,19 @@ def download(url, cancelled):
                     if parts.scheme == 'https' and urlsplit(url).scheme != 'https':
                         return
                     continue
-                if response.status_code != 200 or int(response.headers.get('Content-Length', 0)) > MAX_BYTES:
+                if response.status_code != 200 or int(response.headers.get('Content-Length', 0)) > MAX_DOWNLOAD_BYTES:
                     return
                 data = bytearray()
                 for chunk in response.iter_content(65536):
-                    if cancelled.is_set() or monotonic() >= deadline or len(data) + len(chunk) > MAX_BYTES:
+                    if cancelled.is_set() or monotonic() >= deadline or len(data) + len(chunk) > MAX_DOWNLOAD_BYTES:
                         return
                     data.extend(chunk)
                 return bytes(data)
 
 
-def decode(content):
+def decode(content, *, limit=MAX_LOCAL_BYTES):
     """Bound the input and declared dimensions before asking Qt to allocate the preview."""
-    if not content or len(content) > MAX_BYTES:
+    if not content or len(content) > limit:
         return
     buffer = QBuffer()
     buffer.setData(content)
@@ -112,7 +113,7 @@ class _Load(QRunnable):
         try:
             content = download(self.location, self.cancelled) if self.remote else read_file(self.location)
             if not self.cancelled.is_set():
-                image = decode(content)
+                image = decode(content, limit=MAX_DOWNLOAD_BYTES if self.remote else MAX_LOCAL_BYTES)
         except FileNotFoundError:
             pass
         except Exception as error:

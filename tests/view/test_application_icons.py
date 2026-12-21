@@ -1,4 +1,6 @@
 import os
+import struct
+import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, get_ident
@@ -31,6 +33,17 @@ def png(color, side=96):
     return bytes(buffer.data())
 
 
+def sized_png(length):
+    # Keep private ancillary chunks below libpng's per-chunk allocation limit.
+    image = png(Qt.green)
+    size, extra = divmod(length - len(image), 16)
+    chunks = [image[:-12]]
+    for index in range(16):
+        data = b'paDd' + bytes(size + (index < extra) - 12)
+        chunks.append(struct.pack('>I', len(data) - 4) + data + struct.pack('>I', zlib.crc32(data)))
+    return b''.join(chunks) + image[-12:]
+
+
 def center(pixmap):
     return pixmap.toImage().pixelColor(pixmap.width() // 2, pixmap.height() // 2)
 
@@ -38,9 +51,25 @@ def center(pixmap):
 class IconDataTest(TestCase):
     def test_limit_input_dimensions_and_preview_before_display(self):
         self.assertIsNone(application_icons.decode(b'<html>not an image</html>'))
-        self.assertIsNone(application_icons.decode(b'x' * (application_icons.MAX_BYTES + 1)))
+        self.assertIsNone(application_icons.decode(b'x' * (application_icons.MAX_LOCAL_BYTES + 1)))
         self.assertIsNone(application_icons.decode(b'<svg xmlns="http://www.w3.org/2000/svg" width="5000" height="2"/>'))
         self.assertEqual(256, application_icons.decode(png(Qt.red, 512)).width())
+
+    def test_local_png_caprica_size_and_inclusive_limit(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'plexamp.png'
+            for size in (4_202_638, 16_777_216, 16_777_217):
+                with self.subTest(size=size):
+                    content = sized_png(size)
+                    self.assertEqual(size, path.write_bytes(content))
+                    data = application_icons.read_file(path)
+                    if size <= 16_777_216:
+                        self.assertEqual(content, data)
+                        self.assertEqual(Qt.green, application_icons.decode(data).pixelColor(0, 0))
+                    else:
+                        self.assertIsNone(data)
+                        self.assertIsNone(application_icons.decode(content))
+                    self.assertIsNone(application_icons.decode(content, limit=application_icons.MAX_DOWNLOAD_BYTES))
 
     def test_file_size_and_special_files(self):
         with TemporaryDirectory() as directory:
@@ -49,7 +78,7 @@ class IconDataTest(TestCase):
             self.assertIsNone(application_icons.read_file(path))
             path.unlink()
             with path.open('wb') as stream:
-                stream.truncate(application_icons.MAX_BYTES + 1)
+                stream.truncate(application_icons.MAX_LOCAL_BYTES + 1)
             self.assertIsNone(application_icons.read_file(path))
 
     def test_http_status_redirect_size_and_cancellation(self):
@@ -62,11 +91,11 @@ class IconDataTest(TestCase):
             cancelled = Event()
             self.assertIsNone(application_icons.download(URL, cancelled))
             response.status_code = 200
-            response.headers = {'Content-Length': str(application_icons.MAX_BYTES + 1)}
+            response.headers = {'Content-Length': str(application_icons.MAX_DOWNLOAD_BYTES + 1)}
             self.assertIsNone(application_icons.download(URL, cancelled))
             response.iter_content.assert_not_called()
             response.headers = {}
-            response.iter_content.return_value = [b'x' * application_icons.MAX_BYTES, b'y']
+            response.iter_content.return_value = [b'x' * 4_194_304, b'y']
             self.assertIsNone(application_icons.download(URL, cancelled))
             response.iter_content.return_value = [b'a', b'b']
             self.assertEqual(b'ab', application_icons.download(URL, cancelled))
@@ -255,9 +284,9 @@ class ApplicationIconsTest(PackageWindowTest):
             gate.wait(3)
             return png(Qt.red)
 
-        def decode(content):
+        def decode(content, **kwargs):
             worker_threads.append(get_ident())
-            return original_decode(content)
+            return original_decode(content, **kwargs)
 
         path = self.directory / 'logo.png'
         path.write_bytes(png(Qt.blue))
