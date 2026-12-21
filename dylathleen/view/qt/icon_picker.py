@@ -9,6 +9,7 @@ from dylathleen.commons.icon_choices import icon_key
 from dylathleen.commons.icons import PREVIEW_SIDE
 from dylathleen.view.qt.dialog import DialogButton, add_dialog_buttons
 from dylathleen.view.qt.icon_drop import DropResult, IconDropTarget, ReadDrop
+from dylathleen.view.qt.icon_theme import ThemePicker
 from dylathleen.view.qt.inspector import ICON_AREA, NAMES
 from dylathleen.view.qt.pages import WorkspacePage
 from dylathleen.view.qt.settings_form import FormLabel, FormPage
@@ -19,7 +20,7 @@ def _card():
     card.setObjectName('preference')
     card.setAttribute(Qt.WA_StyledBackground)
     layout = QHBoxLayout(card)
-    layout.setContentsMargins(14, 10, 14, 10)
+    layout.setContentsMargins(14, 8, 14, 8)
     layout.setSpacing(14)
     return card
 
@@ -52,6 +53,7 @@ class IconPickerPage(WorkspacePage):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
         self.form = FormPage(self.i18n['icons.change'], self.i18n)
+        self.form.rows.setSpacing(6)
         layout.addWidget(self.form)
         self._header()
         self._sources()
@@ -94,9 +96,9 @@ class IconPickerPage(WorkspacePage):
         self.origin = FormLabel('', 'hint')
         layout.addWidget(self.origin, 1, Qt.AlignVCenter)
         self.tabs.addTab(found, self.i18n['icons.found'])
-        self.tabs.addTab(QWidget(), self.i18n['icons.system'])
-        self.tabs.setTabEnabled(1, False)
-        self.tabs.setTabToolTip(1, self.i18n['icons.unavailable'])
+        self.theme = ThemePicker(self.i18n)
+        self.theme.chosen.connect(self._choose_theme)
+        self.tabs.addTab(self.theme, self.i18n['icons.system'])
         self.target = IconDropTarget()
         self.target.setObjectName('icon_drop')
         self.target.setAttribute(Qt.WA_StyledBackground)
@@ -107,7 +109,19 @@ class IconPickerPage(WorkspacePage):
         file_layout.addWidget(FormLabel(self.i18n['icons.drop']), 1, Qt.AlignVCenter)
         self.target.dropped.connect(self._drop)
         self.tabs.addTab(self.target, self.i18n['icons.file'])
+        self.tabs.currentChanged.connect(self._fit_sources)
         self.form.rows.addWidget(self.tabs)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_sources()
+
+    def _fit_sources(self):
+        # Reserve the current icon, preview and footer. Only the results scroll inside the grid.
+        height = self.tabs.minimumSizeHint().height()
+        if self.tabs.currentWidget() is self.theme:
+            height = max(height, self.height() - 390)
+        self.tabs.setFixedHeight(height)
 
     def _preview(self):
         widget = _card()
@@ -183,7 +197,9 @@ class IconPickerPage(WorkspacePage):
         elif not self.generation:
             self._show(current, self.i18n[source])
 
-    def _clear(self):
+    def _clear(self, *, keep_theme=False):
+        if not keep_theme:
+            self.theme.grid.clearSelection()
         self.generation += 1
         self.selection = None
         self.resetting = False
@@ -194,10 +210,19 @@ class IconPickerPage(WorkspacePage):
         icon = self.icons.icon(self.automatic)
         if icon is self.icons.placeholder:
             return
-        self._clear()
+        self._choose(icon, 'automatic', self.icons.location(self.automatic) or 'automatic', self.i18n['icons.personal'])
+
+    def _choose_theme(self, icon, name):
+        self._choose(icon, 'theme', name, name)
+
+    def _choose(self, icon, source, location, label):
+        self._clear(keep_theme=source == 'theme')
         image = icon.pixmap(PREVIEW_SIDE, PREVIEW_SIDE).toImage()
-        self.selection = image, 'automatic', self.icons.location(self.automatic) or 'automatic'
-        self._show(QIcon(QPixmap.fromImage(image)), self.i18n['icons.personal'])
+        if image.isNull():
+            self._show(self.icons.icon(self.row), self.i18n['icons.invalid'])
+            return
+        self.selection = image, source, location
+        self._show(QIcon(QPixmap.fromImage(image)), label)
         self.save.setEnabled(True)
 
     def _reset(self):
@@ -261,6 +286,7 @@ class IconPickerPage(WorkspacePage):
     def can_leave(self, after_save=None):
         if self.saving:
             return False
+        self.theme.cancelled.set()
         if self.automatic is not self.row:
             self.icons.release_preview(self.automatic)
         return True

@@ -133,3 +133,8 @@ QCheckBox#upgrade_details_toggle { border-top-color: $line; padding-top: 4px; }
 
 QFrame#runtime_usage { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
 QLabel#runtime_usage_title { color: $accent; font-size: ${title}px; font-weight: $strong; }
+QListView#icon_grid { background: $surface; border: 0; outline: 0; }
+QListView#icon_grid::item { border-radius: ${radius}px; color: $text; }
+QListView#icon_grid::item:hover { background: $hover; }
+QListView#icon_grid::item:selected { background: $selected; color: $text; }
+QListView#icon_grid::item:focus { border: 1px solid $accent; }

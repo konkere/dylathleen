@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from PyQt5.QtCore import QMimeData, QPoint, QSize, Qt, QThreadPool, QUrl
-from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QImage
+from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QIcon, QImage
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QFileDialog, QMenu, QPushButton
 
@@ -16,6 +16,7 @@ from dylathleen.commons.icon_import import import_image
 from dylathleen.context import apply_style_sheet, set_theme
 from dylathleen.view.qt import icon_drop
 from dylathleen.view.qt.icon_picker import IconPickerPage
+from dylathleen.view.qt.icon_theme import theme_files
 from dylathleen.view.qt.inspector import LaunchIcon
 from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
@@ -202,6 +203,54 @@ class IconPickerTest(IconWindowTest):
         self.assertEqual(str(vector), self.icons.choice(self.first).location)
         self.check_row(Qt.blue)
 
+    def test_theme_inheritance_search_preview_and_saved_pixels(self):
+        root = self.directory / 'icons'
+        for theme, parent, color in (('Primary', 'Parent', Qt.red), ('Parent', 'Primary', Qt.blue),
+                                     ('hicolor', '', Qt.yellow), ('Unrelated', '', Qt.gray)):
+            folder = root / theme / '96x96/apps'
+            folder.mkdir(parents=True)
+            (folder.parent.parent / 'index.theme').write_text(
+                f'[Icon Theme]\nName={theme}\nInherits={parent}\nDirectories=96x96/apps,../outside\n'
+                '[96x96/apps]\nSize=96\nType=Fixed\n')
+            (folder / f'{theme}.png').write_bytes(png(color))
+            (folder / 'shared.png').write_bytes(png(color))
+        files = theme_files('Primary', '', [str(root)], Event())
+        self.assertEqual({'Primary', 'Parent', 'hicolor', 'shared'}, set(files))
+        self.assertEqual(str(root / 'Primary/96x96/apps/shared.png'), files['shared'])
+        self.addCleanup(QIcon.setThemeName, QIcon.themeName())
+        self.addCleanup(QIcon.setThemeSearchPaths, QIcon.themeSearchPaths())
+        QIcon.setThemeSearchPaths([str(root)])
+        QIcon.setThemeName('Primary')
+        page = self.open()
+        theme = page.theme
+        self.assertFalse(theme.started)
+        page.tabs.setCurrentWidget(theme)
+        theme.search.setText('missing')
+        self.wait_drop()
+        self.assertTrue(theme.message.isVisible())
+        self.assertFalse(page.save.isEnabled())
+        theme.search.setText('P')
+        theme.grid.setCurrentIndex(theme.model.index(0, 0))
+        QTest.keyClick(theme.grid, Qt.Key_Right)
+        self.assertEqual('Primary', page.status.text())
+        self.assertEqual(Qt.red, center(page.small.pixmap()))
+        theme.search.setText('pAR')
+        self.assertEqual(['Parent'], theme.model.visible)
+        self.qt.processEvents()
+        index = theme.model.index(0, 0)
+        QTest.mouseClick(theme.grid.viewport(), Qt.LeftButton, pos=theme.grid.visualRect(index).center())
+        self.assertEqual('Parent', page.status.text())
+        self.assertEqual(Qt.blue, center(page.large.pixmap()))
+        self.check_row(Qt.green)
+        page.save.click()
+        self.finish_choices()
+        choice = self.icons.choice(self.first)
+        self.assertEqual(('theme', 'Parent'), (choice.source, choice.location))
+        QIcon.setThemeName('Unrelated')
+        self.icons.request(self.first)
+        self.settle()
+        self.check_row(Qt.blue)
+
     def test_reject_remote_multiple_move_and_invalid_and_retry_failed_save(self):
         target = self.panel.widget().findChild(icon_drop.IconDropTarget)
         local = QUrl.fromLocalFile(str(self.original))
@@ -260,7 +309,7 @@ class IconPickerTest(IconWindowTest):
             for theme in WORKSPACE_PALETTES:
                 set_theme(theme, self.qt, self.window.logger)
                 apply_workspace_style(self.window, theme)
-                for index in (0, 2):
+                for index in (0, 1, 2):
                     with self.subTest(language=language, theme=theme, tab=index):
                         page.tabs.setCurrentIndex(index)
                         QTest.qWait(20)
