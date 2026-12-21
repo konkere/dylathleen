@@ -5,6 +5,33 @@ from time import monotonic
 from typing import Iterator, Protocol
 
 
+MAX_LOCAL_BYTES = 16 * 1024 * 1024
+MAX_SIDE = 4096
+PREVIEW_SIDE = 256  # 80 logical pixels in the inspector, including high DPI displays.
+
+
+def decode(content, *, limit=MAX_LOCAL_BYTES):
+    """Bound the input and declared dimensions before asking Qt to allocate the preview."""
+    # Import Qt only for callers rendering or validating an image.
+    from PyQt5.QtCore import QBuffer, QIODevice, QSize, Qt
+    from PyQt5.QtGui import QImageReader
+
+    if not content or len(content) > limit:
+        return
+    buffer = QBuffer()
+    buffer.setData(content)
+    buffer.open(QIODevice.ReadOnly)
+    reader = QImageReader(buffer)
+    size = reader.size()
+    if size.isEmpty() or max(size.width(), size.height()) > MAX_SIDE:
+        return
+    if max(size.width(), size.height()) > PREVIEW_SIDE:
+        reader.setScaledSize(size.scaled(QSize(PREVIEW_SIDE, PREVIEW_SIDE), Qt.KeepAspectRatio))
+    image = reader.read()
+    if not image.isNull():
+        return image
+
+
 class RepositorySource(Protocol):
     path: Path
 

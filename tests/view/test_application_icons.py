@@ -13,9 +13,12 @@ from PyQt5.QtGui import QIcon, QImage, QPixmap
 from PyQt5.QtTest import QSignalSpy, QTest
 
 from dylathleen.api.abstract.model import PackageStatus
+from dylathleen.commons.app_launch import ApplicationLauncher
+from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.icons import ReleaseIcon
 from dylathleen.gems.bin.model import BinApplication
+from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.gems.snap.snapd import SnapdClient
@@ -235,6 +238,31 @@ class ApplicationIconsTest(PackageWindowTest):
             ready = QSignalSpy(self.icons.changed)
             self.qt.processEvents()
             self.assertEqual(0, len(ready))
+
+    def test_bound_desktop_supplies_table_and_inspector_before_repository(self):
+        launcher = ApplicationLauncher(self.window.i18n)
+        inspector = self.full_view()
+        binary = self.directory / 'tool'
+        binary.touch(mode=0o755)
+        desktop = binary.with_suffix('.desktop')
+        logo = binary.with_suffix('.png')
+        logo.write_bytes(png(Qt.blue))
+        desktop.write_text(f'[Desktop Entry]\nType=Application\nName=Tool\nExec={binary}\nIcon={logo}\n')
+        pkg = DebGetApplication('sunflower', None, ('1', 'installed'), 'github', None, {})
+        launcher.populate(pkg, DesktopCatalogue(()), {}, files=[str(binary), str(desktop)])
+        tool = BinApplication(str(binary), dict(url='https://github.com/user/repo', version='v1'),
+                              False, self.window.i18n)
+        launcher.populate(tool, DesktopCatalogue(()), {}, managed_path=str(binary))
+        with (patch('dylathleen.gems.bin.icons.CACHE_DIR', str(self.directory)),
+              patch.object(ReleaseIcon, 'download') as fetch):
+            for model in (pkg, tool):
+                row = PackageView(model, self.window.i18n)
+                self.table.update_packages([row])
+                self.table.selectRow(0)
+                self.settle()
+                self.assertEqual(Qt.blue, center(self.table.application_icon(row).pixmap(16)))
+                self.assertEqual(Qt.blue, center(inspector.widget().findChild(LaunchIcon).pixmap))
+            fetch.assert_not_called()
 
     def test_bin_release_cache_offline_gates_and_late_update(self):
         entry = dict(url='https://github.com/user/repo', version='v1', hash='one')

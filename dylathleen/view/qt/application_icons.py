@@ -8,20 +8,16 @@ from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 import requests
-from PyQt5.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, QThreadPool, pyqtSignal
-from PyQt5.QtGui import QIcon, QImageReader, QPixmap
+from PyQt5.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
+from PyQt5.QtGui import QIcon, QPixmap
 
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
 from dylathleen.commons.desktop_icons import DesktopIcons
-from dylathleen.commons.icons import LocalIcons, RepositorySource, read_response
+from dylathleen.commons.icons import MAX_LOCAL_BYTES, LocalIcons, RepositorySource, decode, read_response
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
 
-MAX_LOCAL_BYTES = 16 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
-MAX_SIDE = 4096
-# The largest consumer is the 80 logical pixel inspector, including high DPI displays.
-PREVIEW_SIZE = QSize(256, 256)
 
 
 def read_file(path):
@@ -48,24 +44,6 @@ def download(url, cancelled):
                         return
                     continue
                 return read_response(response, MAX_DOWNLOAD_BYTES, cancelled, deadline)
-
-
-def decode(content, *, limit=MAX_LOCAL_BYTES):
-    """Bound the input and declared dimensions before asking Qt to allocate the preview."""
-    if not content or len(content) > limit:
-        return
-    buffer = QBuffer()
-    buffer.setData(content)
-    buffer.open(QIODevice.ReadOnly)
-    reader = QImageReader(buffer)
-    size = reader.size()
-    if size.isEmpty() or max(size.width(), size.height()) > MAX_SIDE:
-        return
-    if max(size.width(), size.height()) > PREVIEW_SIZE.width():
-        reader.setScaledSize(size.scaled(PREVIEW_SIZE, Qt.KeepAspectRatio))
-    image = reader.read()
-    if not image.isNull():
-        return image
 
 
 @dataclass(frozen=True)

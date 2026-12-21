@@ -139,7 +139,7 @@ class Repository:
         endpoint = '/' if self.host == 'gitlab.com' else '/tags/'
         return self._release(self._get(f'{self.api}{endpoint}{quote(version, safe="")}').json())
 
-    def archive_members(self, asset, should_stop=None, watcher=None):
+    def archive_members(self, asset, should_stop=None, watcher=None, icons=None):
         if should_stop and should_stop():
             raise Cancelled()
         # Do not forward the repository token to arbitrary release links.
@@ -175,25 +175,32 @@ class Repository:
                     progress.update(archive.tell(), final=True)
                     watcher.report_progress(Progress(Phase.EXTRACTING, asset.name))
                 archive.seek(0)
-                return archive_members(archive, should_stop)
+                return archive_members(archive, should_stop, icons)
 
 
-def archive_members(stream, should_stop=None):
+def archive_members(stream, should_stop=None, icons=None):
     def entries(archive):
         for entry in archive:
             if should_stop and should_stop():
                 raise Cancelled()
             yield entry
 
+    members = []
     if zipfile.is_zipfile(stream):
         with zipfile.ZipFile(stream) as archive:
-            members = [(entry.filename, entry.external_attr >> 16)
-                       for entry in entries(archive.infolist()) if not entry.is_dir()
-                       and (entry.external_attr >> 28) in (0, 8)]
+            for entry in entries(archive.infolist()):
+                if not entry.is_dir() and (entry.external_attr >> 28) in (0, 8):
+                    members.append((entry.filename, entry.external_attr >> 16))
+                    if icons:
+                        icons.capture(entry.filename, entry.file_size, lambda: archive.open(entry))
     else:
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode='r|*') as archive:
-            members = [(entry.name, entry.mode) for entry in entries(archive) if entry.isfile()]
+            for entry in entries(archive):
+                if entry.isfile():
+                    members.append((entry.name, entry.mode))
+                    if icons:
+                        icons.capture(entry.name, entry.size, lambda: archive.extractfile(entry))
     candidates = [(name, mode) for name, mode in members if name and not name.startswith('/')
                   and '..' not in PurePosixPath(name).parts and '\x00' not in name]
     executables = [name for name, mode in candidates if mode & 0o111]

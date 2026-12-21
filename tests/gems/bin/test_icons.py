@@ -1,4 +1,6 @@
+import io
 import json
+import zipfile
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +10,8 @@ from unittest.mock import patch
 
 from requests import Response
 
+from dylathleen.gems.bin.archive_icons import ArchiveIcons
+from dylathleen.gems.bin.releases import archive_members
 from dylathleen.gems.bin.icons import ReleaseIcon, icon_path
 
 DESKTOP = b'[Desktop Entry]\nType=Application\nExec=tool %F\nIcon=tool\n'
@@ -117,3 +121,28 @@ class ReleaseIconTest(TestCase):
             self.assertIsNone(self.source.download(32, self.cancelled))
             get.assert_called_once()
             self.assertFalse(self.source.path.exists())
+
+    def test_zip_skips_links_bad_paths_and_invalid_images(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            binary = zipfile.ZipInfo('tool-v1/tool')
+            binary.external_attr = 0o100755 << 16
+            archive.writestr(binary, b'binary')
+            archive.writestr('tool-v1/tool.desktop', DESKTOP)
+            archive.writestr('tool-v1/tool.png', b'not an image')
+            archive.writestr('../tool.desktop', DESKTOP)
+            link = zipfile.ZipInfo('tool-v1/tool.svg')
+            link.external_attr = 0o120777 << 16
+            archive.writestr(link, b'/etc/passwd')
+        icons = ArchiveIcons()
+        self.assertEqual(['tool-v1/tool'], archive_members(data, icons=icons))
+        self.assertEqual({'tool-v1/tool.desktop', 'tool-v1/tool.png'}, set(icons.files))
+        icons.store('user', '/bin/custom', self.entry)
+        self.assertFalse(self.source.path.exists())
+
+    def test_archive_rejects_duplicate_resources_and_bounds_expansion(self):
+        for size in (2, 17 * 1024 * 1024):
+            icons = ArchiveIcons()
+            icons.capture('tool.svg', 2, lambda: io.BytesIO(b'ok'))
+            icons.capture('tool.svg' if size == 2 else 'other.svg', size, lambda: self.fail('unexpected read'))
+            self.assertEqual(0, icons.remaining)
