@@ -19,6 +19,13 @@ get_github_releases "owner/project" latest
 
 
 class CatalogueTest(TestCase):
+    def test_icon_identity_needs_one_installed_architecture(self):
+        with mock.patch.object(catalogue.subprocess, 'run') as query:
+            query.return_value.returncode = 0
+            query.return_value.stdout = ('player\tamd64\tinstalled\nplayer\ti386\tinstalled\n'
+                                         'tool\tamd64\tinstalled\ntool\ti386\tconfig-files\n')
+            self.assertEqual({'tool': 'amd64'}, catalogue.installed_architectures(['tool', 'player']))
+
     def test_detect_reports_the_native_version_without_a_warning(self):
         manager = DebGetManager(SimpleNamespace(i18n={}, logger=mock.Mock()))
         for version in ('0.4.7', '0.4.8'):

@@ -148,6 +148,23 @@ def apt_candidate(name):
     return match[1] if match and match[1] != '(none)' else None
 
 
+def installed_architectures(names):
+    """The inventory is keyed by unqualified name. Skip ambiguous multiarch installations."""
+    names = {package(name) for name in names}
+    if not names:
+        return {}
+    result = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${Package}\t${Architecture}\t${db:Status-Status}\n',
+                             '--', *sorted(names)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    if result.returncode not in (0, 1):
+        return {}
+    arches = {}
+    for line in result.stdout.splitlines():
+        parts = line.split('\t')
+        if len(parts) == 3 and parts[0] in names and parts[2] == 'installed':
+            arches.setdefault(parts[0], set()).add(parts[1])
+    return {name: next(iter(values)) for name, values in arches.items() if len(values) == 1}
+
+
 def installed_files(name):
     result = subprocess.run(['/usr/bin/dpkg-query', '-L', '--', package(name)], stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=10)

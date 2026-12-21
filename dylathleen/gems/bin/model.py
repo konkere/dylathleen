@@ -8,6 +8,7 @@ from dylathleen.commons.desktop_icons import DesktopIcons, selected_icon
 from dylathleen.commons.repository import repository_publisher
 from dylathleen.gems.bin.icons import ReleaseIcon
 from dylathleen.gems.bin.registry import BinError, expanded_path
+from dylathleen.gems.bin.releases import Repository
 
 ICON = str(Path(__file__).with_name('resources') / 'img' / 'bin.svg')
 
@@ -55,6 +56,14 @@ class BinApplication(LaunchablePackage, SoftwarePackage):
 
     def is_application(self):
         return True
+
+    def get_icon_identity(self):
+        # A different repository can reuse the same command path.
+        if isinstance(self.source, str) and self.source:
+            try:
+                return self.scope, self.key, *Repository.parse(self.source, existing=True)
+            except (BinError, ValueError):
+                return None
 
     def get_local_icons(self):
         name = selected_icon(self)

@@ -6,6 +6,7 @@ import shlex
 import shutil
 import sqlite3
 import stat
+from collections import Counter
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
@@ -513,6 +514,8 @@ class AppImageManager(SoftwareManager, SettingsController):
                     if not isinstance(data.get('name'), str) or not data['name'].strip():
                         raise ValueError('Missing AppImage name')
                     pkg = AppImage(installed=True, i18n=self.i18n, **data)
+                    if pkg.install_id and not isinstance(pkg.install_id, str):
+                        raise ValueError('Invalid AppImage installation ID')
                     pkg.install_dir = str(path.parent)
                     pkg.install_id = pkg.id = installation.installation_id(path, pkg.install_id)
                     pkg.icon_url = pkg.icon_path
@@ -521,9 +524,12 @@ class AppImageManager(SoftwareManager, SettingsController):
                 except (OSError, ValueError, TypeError, AttributeError):
                     complete = False
                     self.logger.warning('Could not read AppImage metadata at %s', path)
+        # A filter or page limit must not make a duplicated manifest ID appear unique.
+        counts = Counter(pkg.install_id for pkg, _, _ in installed)
         if limit > 0:
             installed = installed[:limit]
         for pkg, path, data in installed:
+            pkg.ambiguous_install_id = counts[pkg.install_id] > 1
             if data.get('update_source') is not None and not pkg.update_source and not pkg.updates_ignored:
                 pkg.source_problem = 'source_invalid'
                 continue

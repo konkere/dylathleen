@@ -54,6 +54,14 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
         self.channel = channel
         self.app = app
         self.installed_size = installed_size
+        self.install_date = None
+
+    def get_icon_identity(self):
+        if self.supports_disk_cache():
+            if self.id:
+                return self.name, 'store', self.id
+            if self.install_date:
+                return self.name, 'local', self.install_date
 
     def supports_disk_cache(self):
         return self.installed and bool(snap.INSTANCE.fullmatch(self.name or ''))

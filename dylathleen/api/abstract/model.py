@@ -236,6 +236,10 @@ class SoftwarePackage(ABC):
         """Describe additional backend sources without accessing the filesystem."""
         return None
 
+    def get_icon_identity(self) -> tuple[str, ...] | None:
+        """Stable installation fields for a personal icon, independent of the current release."""
+        return None
+
     def get_icon_repository(self):
         """Optional versioned source with its own local cache and a network fallback."""
         return None

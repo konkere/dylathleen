@@ -22,6 +22,7 @@ from dylathleen.api.user import is_root
 from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
+from dylathleen.commons.icon_choices import IconChoices, icon_key
 from dylathleen.gems.bin.archive_icons import ArchiveIcons
 from dylathleen.gems.bin.client import BinCommand, BinRegistry, Cancelled, ChoiceRequired
 from dylathleen.gems.bin.model import ICON, BinApplication
@@ -503,9 +504,12 @@ class BinManager(SoftwareManager, SettingsController):
                     try:
                         registry = self.registries[system]
                         native = self._system_call(registry.read, watcher=watcher) if system else registry.read()
-                        paths = [BinApplication(key, entry, system, self.i18n).path
-                                 for key, entry in native['bins'].items()]
-                        with self.launcher.profiles.relocate_bin(scope, paths, directories[scope]):
+                        apps = [BinApplication(key, entry, system, self.i18n) for key, entry in native['bins'].items()]
+                        paths = [app.path for app in apps]
+                        moves = {icon_key(app): icon_key(BinApplication(
+                            str(directories[scope] / Path(app.path).name), app.entry, system, self.i18n)) for app in apps}
+                        with (self.launcher.profiles.relocate_bin(scope, paths, directories[scope]),
+                              IconChoices().relocate(moves)):
                             if system:
                                 result = self._system_call(registry.migrate, directories[scope], watcher=watcher)
                                 self.system_entries = result['bins']

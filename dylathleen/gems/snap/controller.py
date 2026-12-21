@@ -756,6 +756,7 @@ class SnapManager(SoftwareManager, SettingsController):
                               app_type=app_json.get('type'),
                               installed_size=app_json.get('installed-size'))
 
+        app.install_date = app_json.get('install-date')
         app.status = PackageStatus.READY
         return app
 

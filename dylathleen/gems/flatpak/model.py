@@ -90,6 +90,12 @@ class FlatpakApplication(SoftwarePackage):
         identity = json.dumps((self.get_view_identity(), self.commit)).encode()
         return hashlib.sha256(identity).hexdigest()
 
+    def get_icon_identity(self):
+        try:
+            return FlatpakTarget.for_package(self).key, self.origin or ''
+        except LauncherError:
+            return None
+
     def get_disk_cache_path(self):
         return f'{super().get_disk_cache_path()}/deployments/{self.get_cache_key()}'
 
