@@ -88,6 +88,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 QWidget#about_page, QWidget#about_content, QWidget#form_body, QWidget#preferences, QWidget#backend_actions { background: $background; }
 QWidget#preference { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
+QWidget#icon_drop { border: 1px dashed $muted; border-radius: ${radius}px; }
 QWidget#form_body QLabel[detail="heading"] { font-size: ${title}px; font-weight: $strong; }
 QWidget#form_body QLabel[detail="group"] { color: $accent; font-weight: $medium; }
 QWidget#form_body QLabel[detail="field"] { font-weight: $medium; }

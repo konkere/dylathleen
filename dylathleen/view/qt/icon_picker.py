@@ -1,0 +1,255 @@
+"""Edit a per-installation icon without modifying the package view until confirmation."""
+from pathlib import Path
+
+from PyQt5.QtCore import QSize, Qt, QThreadPool
+from PyQt5.QtGui import QIcon, QPixmap
+from PyQt5.QtWidgets import QHBoxLayout, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget
+
+from dylathleen.commons.icon_choices import icon_key
+from dylathleen.commons.icons import PREVIEW_SIDE
+from dylathleen.view.qt.dialog import DialogButton, add_dialog_buttons
+from dylathleen.view.qt.icon_drop import DropResult, IconDropTarget, ReadDrop
+from dylathleen.view.qt.inspector import ICON_AREA, NAMES
+from dylathleen.view.qt.pages import WorkspacePage
+from dylathleen.view.qt.settings_form import FormLabel, FormPage
+
+
+def _card():
+    card = QWidget()
+    card.setObjectName('preference')
+    card.setAttribute(Qt.WA_StyledBackground)
+    layout = QHBoxLayout(card)
+    layout.setContentsMargins(14, 10, 14, 10)
+    layout.setSpacing(14)
+    return card
+
+
+def _image(side, label):
+    image = QLabel()
+    image.setFixedSize(side, side)
+    image.setAccessibleName(label)
+    image.setAlignment(Qt.AlignCenter)
+    return image
+
+
+class IconPickerPage(WorkspacePage):
+    def __init__(self, window, row, dropped=None):
+        super().__init__(window)
+        self.i18n = window.i18n
+        self.row = row
+        self.key = icon_key(row.model)
+        self.icons = window.table_apps.icons
+        self.automatic = row
+        self.saving = False
+        self.selection = None
+        self.resetting = False
+        self.generation = 0
+        self.result = DropResult()
+        self.result.loaded.connect(self._loaded, Qt.QueuedConnection)
+        self.icons.changed.connect(self._updated)
+        self.icons.choice_finished.connect(self._finished)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        self.form = FormPage(self.i18n['icons.change'], self.i18n)
+        layout.addWidget(self.form)
+        self._header()
+        self._sources()
+        self._preview()
+        self.form.rows.addStretch()
+        self._buttons(layout)
+        self._updated(row)
+        if dropped is not None:
+            self._drop(dropped)
+
+    def _header(self):
+        widget = _card()
+        card = widget.layout()
+        self.current = _image(ICON_AREA, self.i18n['table.packages.icon'])
+        card.addWidget(self.current)
+        info = QVBoxLayout()
+        info.setAlignment(Qt.AlignVCenter)
+        model = self.row.model
+        title = [model.get_display_name() or self.row.name or model.id or '—',
+                 NAMES.get(model.get_type(), self.row.get_type_label())]
+        scope = getattr(model, 'installation', None)
+        if scope in ('system', 'user'):
+            title.append(self.i18n['launcher.' + scope])
+        info.addWidget(FormLabel(' · '.join(title), 'field'))
+        self.source = FormLabel('')
+        self.path = FormLabel('', 'hint')
+        info.addWidget(self.source)
+        info.addWidget(self.path)
+        card.addLayout(info, 1)
+        self.form.rows.addWidget(widget)
+
+    def _sources(self):
+        self.tabs = QTabWidget()
+        found = QWidget()
+        layout = QHBoxLayout(found)
+        self.candidate = QPushButton(self.i18n['icons.pin'])
+        self.candidate.setIconSize(QSize(40, 40))
+        self.candidate.clicked.connect(self._pin)
+        layout.addWidget(self.candidate)
+        self.origin = FormLabel('', 'hint')
+        layout.addWidget(self.origin, 1, Qt.AlignVCenter)
+        self.tabs.addTab(found, self.i18n['icons.found'])
+        self.tabs.addTab(QWidget(), self.i18n['icons.system'])
+        self.tabs.setTabEnabled(1, False)
+        self.tabs.setTabToolTip(1, self.i18n['icons.unavailable'])
+        self.target = IconDropTarget()
+        self.target.setObjectName('icon_drop')
+        self.target.setAttribute(Qt.WA_StyledBackground)
+        QVBoxLayout(self.target).addWidget(FormLabel(self.i18n['icons.drop']), 0, Qt.AlignVCenter)
+        self.target.dropped.connect(self._drop)
+        self.tabs.addTab(self.target, self.i18n['icons.file'])
+        self.form.rows.addWidget(self.tabs)
+
+    def _preview(self):
+        widget = _card()
+        card = widget.layout()
+        info = QVBoxLayout()
+        info.setAlignment(Qt.AlignVCenter)
+        info.addWidget(FormLabel(self.i18n['launcher.preview'], 'group'))
+        self.status = FormLabel('')
+        info.addWidget(self.status)
+        card.addLayout(info, 1)
+        self.small = _image(self.host.table_apps.DEFAULT_ICON_SIZE.width(), '16×16')
+        self.large = _image(ICON_AREA, '80×80')
+        for label in (self.small, self.large):
+            column = QVBoxLayout()
+            column.addWidget(label, 1, Qt.AlignCenter)
+            column.addWidget(QLabel(label.accessibleName()), 0, Qt.AlignCenter)
+            card.addLayout(column)
+        self.form.rows.addWidget(widget)
+        self.error = FormLabel('')
+        self.error.hide()
+        self.form.rows.addWidget(self.error)
+
+    def _buttons(self, layout):
+        buttons = QHBoxLayout()
+        self.reset = DialogButton(self.i18n['icons.reset'])
+        self.reset.clicked.connect(self._reset)
+        buttons.addWidget(self.reset)
+        buttons.addStretch()
+        self.cancel = DialogButton(self.i18n['cancel'].capitalize())
+        self.cancel.setObjectName('cancel')
+        self.cancel.clicked.connect(self.back)
+        self.save = DialogButton(self.i18n['prefs.save'])
+        self.save.setObjectName('ok')
+        self.save.setEnabled(False)
+        self.save.clicked.connect(self._save)
+        add_dialog_buttons(buttons, cancel=self.cancel, confirm=self.save)
+        layout.addLayout(buttons)
+
+    def _pixmap(self, icon, label):
+        label.setPixmap(icon.pixmap(self.host.windowHandle(), label.size()))
+
+    def _show(self, icon, status):
+        self._pixmap(icon, self.small)
+        self._pixmap(icon, self.large)
+        self.status.setText(status)
+
+    def _updated(self, row):
+        if self.saving or (row is not self.row and row is not self.automatic):
+            return
+        choice = self.icons.choice(self.row)
+        if choice and self.automatic is self.row:
+            self.automatic = self.icons.automatic_preview(self.row)
+        current = self.icons.icon(self.row)
+        self._pixmap(current, self.current)
+        location = self.icons.location(self.row)
+        source = 'icons.default' if current is self.icons.placeholder else 'icons.auto'
+        if choice:
+            source = {'file': 'icons.file', 'drop': 'icons.image',
+                      'theme': 'icons.system'}.get(choice.source, 'icons.personal')
+            if choice.source == 'drop':
+                location = self.icons.choices.directory / choice.filename
+        self.source.setText(f"{self.i18n['source'].capitalize()} · {self.i18n[source]}")
+        self.path.setText(f"{self.i18n['inspector.path']} · {location or '—'}")
+        self.reset.setEnabled(choice is not None)
+        auto = self.icons.icon(self.automatic)
+        available = auto is not self.icons.placeholder
+        self.candidate.setEnabled(available)
+        self.candidate.setIcon(auto if available else QIcon())
+        self.origin.setText((self.icons.location(self.automatic) or self.i18n['icons.auto'])
+                            if available else self.i18n['icons.default'])
+        if self.resetting:
+            self._show(auto, self.i18n['icons.auto'])
+        elif not self.generation:
+            self._show(current, self.i18n[source])
+
+    def _clear(self):
+        self.generation += 1
+        self.selection = None
+        self.resetting = False
+        self.save.setEnabled(False)
+        self.error.hide()
+
+    def _pin(self):
+        icon = self.icons.icon(self.automatic)
+        if icon is self.icons.placeholder:
+            return
+        self._clear()
+        image = icon.pixmap(PREVIEW_SIDE, PREVIEW_SIDE).toImage()
+        self.selection = image, 'automatic', self.icons.location(self.automatic) or 'automatic'
+        self._show(QIcon(QPixmap.fromImage(image)), self.i18n['icons.personal'])
+        self.save.setEnabled(True)
+
+    def _reset(self):
+        self._clear()
+        self.resetting = True
+        self.tabs.setCurrentIndex(0)
+        self._show(self.icons.icon(self.automatic), self.i18n['icons.auto'])
+        self.save.setEnabled(True)
+
+    def _drop(self, payload):
+        self._clear()
+        self.tabs.setCurrentWidget(self.target)
+        self._show(self.icons.icon(self.row), self.i18n['screenshots.image.loading'])
+        self.location = str(payload) if isinstance(payload, Path) else None
+        QThreadPool.globalInstance().start(ReadDrop(payload, self.generation, self.result))
+
+    def _loaded(self, generation, image):
+        if generation != self.generation or self.host.current_page is not self:
+            return
+        if image is None:
+            self._show(self.icons.icon(self.row), self.i18n['icons.invalid'])
+            return
+        self.selection = image, 'file' if self.location else 'drop', self.location or 'image'
+        self._show(QIcon(QPixmap.fromImage(image)), self.location or self.i18n['icons.image'])
+        self.save.setEnabled(True)
+
+    def _save(self):
+        if self.saving or not (self.resetting or self.selection):
+            return
+        self.saving = True
+        self.setEnabled(False)
+        try:
+            if self.host.table_apps.model().row_for(self.row) < 0 or icon_key(self.row.model) != self.key:
+                raise ValueError('Stale installation')
+            if self.resetting:
+                self.icons.reset_choice(self.row)
+            else:
+                self.icons.save_choice(self.row, *self.selection)
+        except ValueError as error:
+            self._finished(self.key, error)
+
+    def _finished(self, key, error):
+        if not self.saving or key != self.key:
+            return
+        self.saving = False
+        if error is None:
+            self.back()
+        else:
+            self.setEnabled(True)
+            self.error.setText(self.i18n['icons.failed'])
+            self.error.show()
+            self.form.ensureWidgetVisible(self.error)
+
+    def can_leave(self, after_save=None):
+        if self.saving:
+            return False
+        if self.automatic is not self.row:
+            self.icons.release_preview(self.automatic)
+        return True

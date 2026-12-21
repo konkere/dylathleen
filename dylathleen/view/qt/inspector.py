@@ -11,12 +11,14 @@ from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScro
 from dylathleen.api.abstract.controller import InventoryState
 from dylathleen.api.progress import package_key
 from dylathleen.commons.html import description_text
+from dylathleen.commons.icon_choices import icon_key
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.model import BinApplication
 from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.view.core.profile import get_profile
+from dylathleen.view.qt.icon_drop import IconDropTarget
 from dylathleen.view.qt.package_actions import inspector_actions, upgrade_build
 from dylathleen.view.qt.package_list import ALL_PACKAGE_TYPES, summarize_packages
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_icon
@@ -540,7 +542,18 @@ class PackageInspector(QScrollArea):
                           else self.i18n[model.get_launch_disabled_reason() or 'icon_button.tooltip.disabled'])
         button.setEnabled(available)
         button.clicked.connect(lambda: self.table.window.begin_launch_package(row))
+        if icon_key(model):
+            # Keep accepting images when launching this application is unavailable.
+            target = IconDropTarget()
+            target.setFixedSize(button.size())
+            button.setParent(target)
+            target.dropped.connect(lambda payload: self._drop_icon(row, payload))
+            return target
         return button
+
+    def _drop_icon(self, row, payload):
+        if self.isEnabled() and self.table.active_package() is row:
+            self.table.window.show_icon_picker(row, payload)
 
     def fit_overview(self, small, compact):
         # Reserve the same width for the overview and cards to keep the table stable on selection.

@@ -433,12 +433,12 @@ class InspectorTest(PackageWindowTest):
                                  latest_version='2', ref='app/org.example.App/x86_64/stable', branch='stable',
                                  arch='x86_64')
         self.assertEqual(['upgrade', 'info', 'history', 'downgrade',
-                          'ignore_updates', 'configure_launch', 'uninstall'], offered(app))
+                          'ignore_updates', 'configure_launch', 'change_icon', 'uninstall'], offered(app))
         app.update = False
         self.assertNotIn('upgrade', offered(app))
         app.update, app.updates_ignored = True, True
         self.assertEqual(['info', 'history', 'downgrade', 'revert_ignore_updates',
-                          'configure_launch', 'uninstall'], offered(app))
+                          'configure_launch', 'change_icon', 'uninstall'], offered(app))
         runtime = FlatpakApplication(id='org.example.Platform', name='Platform', installed=True, runtime=True,
                                      ref='runtime/org.example.Platform/x86_64/24.08', pin_rules=[])
         self.assertEqual(['info', 'history', 'downgrade', 'ignore_updates',
@@ -460,7 +460,7 @@ class InspectorTest(PackageWindowTest):
         self.assertEqual(['install', 'info', 'screenshots'], offered(image))
         local = AppImage(name='Local', installed=True, install_id='local', imported=True)
         self.assertEqual(['info', 'update_file', 'configure_source',
-                          'configure_launch', 'uninstall'], offered(local))
+                          'configure_launch', 'change_icon', 'uninstall'], offered(local))
 
         snap = SnapApplication(id='sample', name='Snap', app=True, installed=True)
         self.assertEqual(['info', 'downgrade', 'ignore_updates', 'change_channel',
@@ -489,7 +489,8 @@ class InspectorTest(PackageWindowTest):
         table.selectRow(0)
         self.open_working_state()
         QTest.qWait(20)
-        names = ['upgrade', 'info', 'history', 'downgrade', 'ignore_updates', 'configure_launch', 'uninstall']
+        names = ['upgrade', 'info', 'history', 'downgrade', 'ignore_updates', 'configure_launch',
+                 'change_icon', 'uninstall']
         buttons = [self.inspector_control('inspector_' + name) for name in names]
         self.assertTrue(all(button.isVisible() and not button.icon().isNull() for button in buttons))
         switch = self.inspector_control('inspector_back')
@@ -500,7 +501,7 @@ class InspectorTest(PackageWindowTest):
         labels = []
         with patch.object(QMenu, 'exec_', lambda menu, pos: labels.extend(a.button.text() for a in menu.actions())):
             table.show_pkg_actions(window.pkgs[0])
-        self.assertEqual([buttons[i].text() for i in (0, 2, 3, 4, 5)], labels)
+        self.assertEqual([buttons[i].text() for i in (0, 2, 3, 4, 5, 6)], labels)
 
     def test_working_inspector_dispatches_each_operation_to_the_window_of_the_right_package(self):
         window = self.window
@@ -516,7 +517,8 @@ class InspectorTest(PackageWindowTest):
         configure_launch = app.get_custom_actions()[0]
         methods = {'upgrade': 'upgrade_package', 'history': 'begin_show_history', 'downgrade': 'begin_downgrade',
                    'info': 'begin_show_info', 'ignore_updates': 'begin_ignore_updates',
-                   'configure_launch': 'begin_execute_custom_action', 'uninstall': 'begin_uninstall'}
+                   'configure_launch': 'begin_execute_custom_action', 'change_icon': 'show_icon_picker',
+                   'uninstall': 'begin_uninstall'}
         dialog = 'dylathleen.view.qt.package_actions.ConfirmationDialog'
         confirmations = {'downgrade': 'manage_window.apps_table.row.actions.downgrade',
                          'uninstall': 'manage_window.apps_table.row.actions.uninstall.popup.title'}
@@ -815,9 +817,10 @@ class InspectorTest(PackageWindowTest):
         self.qt.setActiveWindow(window)
         self.open_working_state()
         controls = ('inspector_launch', 'inspector_upgrade', 'inspector_info', 'inspector_ignore_updates',
-                    'inspector_configure_launch', 'inspector_uninstall', 'inspector_back', 'inspector_actions')
+                    'inspector_configure_launch', 'inspector_change_icon', 'inspector_uninstall', 'inspector_back',
+                    'inspector_actions')
         methods = ('begin_show_info', 'begin_uninstall', 'upgrade_package', 'begin_launch_package',
-                   'begin_ignore_updates', 'begin_execute_custom_action', 'begin_show_history')
+                   'begin_ignore_updates', 'begin_execute_custom_action', 'begin_show_history', 'show_icon_picker')
         for name in controls:
             with self.subTest(control=name):
                 if name == 'inspector_actions':
@@ -876,7 +879,8 @@ class InspectorTest(PackageWindowTest):
         primary = ['inspector_launch', 'inspector_upgrade', 'inspector_uninstall']
         informative = primary + ['inspector_actions']
         working = primary + ['inspector_back', 'inspector_info', 'inspector_history',
-                             'inspector_downgrade', 'inspector_ignore_updates', 'inspector_configure_launch']
+                             'inspector_downgrade', 'inspector_ignore_updates', 'inspector_configure_launch',
+                             'inspector_change_icon']
 
         def row_launch():
             return table.indexWidget(table.model().index(0, PackageColumn.LAUNCH)).findChild(QToolButton, 'app_run')

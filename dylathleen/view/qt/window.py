@@ -21,6 +21,7 @@ from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
 from dylathleen.commons.html import bold, description_text
+from dylathleen.commons.icon_choices import icon_key
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.tray_client import notify_tray
@@ -47,6 +48,7 @@ from dylathleen.view.qt.progress import LogDivider, OperationLog, OperationProgr
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.screenshots import ScreenshotsDialog
 from dylathleen.view.qt.settings import SettingsPage
+from dylathleen.view.qt.icon_picker import IconPickerPage
 from dylathleen.view.qt.backend_actions import BackendActionsPage
 from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPackage, DowngradePackage, ShowPackageInfo, \
     ShowPackageHistory, SearchPackages, InstallPackage, NotifyPackagesReady, \
@@ -1999,12 +2001,17 @@ class ManageWindow(QWidget):
         elif not self.leave_page():
             self.installed_button.setChecked(False)
 
-    def open_page(self, page_type):
+    def show_icon_picker(self, row, dropped=None):
+        if (self.current_page is None and self.table_apps.isEnabled()
+                and self.table_apps.model().row_for(row) >= 0 and icon_key(row.model)):
+            self.open_page(IconPickerPage, row, dropped)
+
+    def open_page(self, page_type, *args):
         if self._progress_run is not None or self._upgrade_confirmation is not None:
             return
-        if isinstance(self.current_page, page_type) or not self.leave_page(lambda: self.open_page(page_type)):
+        if isinstance(self.current_page, page_type) or not self.leave_page(lambda: self.open_page(page_type, *args)):
             return
-        page = page_type(self)
+        page = page_type(self, *args)
         table = self.table_apps
         self._page_scroll = [(bar, bar.value()) for bar in
                              (table.verticalScrollBar(), table.horizontalScrollBar())]

@@ -118,7 +118,7 @@ class IconDataTest(TestCase):
             get.assert_called_once()
 
 
-class ApplicationIconsTest(PackageWindowTest):
+class IconWindowTest(PackageWindowTest):
     def setUp(self):
         super().setUp()
         self.table = self.window.table_apps
@@ -147,6 +147,8 @@ class ApplicationIconsTest(PackageWindowTest):
         self.qt.processEvents()
         self.settle()
 
+
+class ApplicationIconsTest(IconWindowTest):
     def test_automatic_preview_is_read_only_and_never_starts_an_extra_download(self):
         row = self.row()
         path = self.directory / 'system'
