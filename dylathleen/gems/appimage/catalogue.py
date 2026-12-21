@@ -175,7 +175,10 @@ _PARSER_VERSION = 1
 _SCHEMA = '''
 CREATE TABLE IF NOT EXISTS snapshots (
     adapter TEXT PRIMARY KEY, revision TEXT NOT NULL, etag TEXT, checked REAL NOT NULL,
-    received REAL NOT NULL, parser_version INTEGER NOT NULL
+    received REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS snapshot_parsers (
+    adapter TEXT PRIMARY KEY, revision TEXT NOT NULL, received REAL NOT NULL, parser_version INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entries (
     adapter TEXT NOT NULL, entry_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
@@ -195,11 +198,15 @@ class CatalogueIndex:
             yield db
 
     def snapshot_info(self, adapter_id, *, current_parser=False):
-        query = 'SELECT revision, etag, checked, received FROM snapshots WHERE adapter=?'
-        params = (adapter_id,)
+        query = 'SELECT revision, etag, checked, received FROM snapshots'
         if current_parser:
-            query += ' AND parser_version=?'
-            params += (_PARSER_VERSION,)
+            # Older clients write all five snapshot columns positionally. Keep the
+            # marker separate and invalidate it when they replace a snapshot.
+            query += ' JOIN snapshot_parsers USING (adapter, revision, received) WHERE adapter=? AND parser_version=?'
+            params = (adapter_id, _PARSER_VERSION)
+        else:
+            query += ' WHERE adapter=?'
+            params = (adapter_id,)
         try:
             with self._reader() as db:
                 return db.execute(query, params).fetchone()
@@ -276,12 +283,12 @@ class CatalogueIndex:
     def _write_snapshot(db, adapter_id, snapshot, now):
         db.executescript(_SCHEMA)
         with db:
-            if 'parser_version' not in {row[1] for row in db.execute('PRAGMA table_info(snapshots)')}:
-                db.execute('ALTER TABLE snapshots ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 0')
             db.execute('DELETE FROM entries WHERE adapter=?', (adapter_id,))
             db.executemany('INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                            ((adapter_id, *astuple(entry),
                              '\n'.join(filter(None, (entry.name, entry.description, entry.repository))).casefold())
                             for entry in snapshot.entries))
-            db.execute('INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?, ?, ?, ?)',
-                       (adapter_id, snapshot.revision, snapshot.etag, now, now, _PARSER_VERSION))
+            db.execute('INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?, ?, ?)',
+                       (adapter_id, snapshot.revision, snapshot.etag, now, now))
+            db.execute('INSERT OR REPLACE INTO snapshot_parsers VALUES (?, ?, ?, ?)',
+                       (adapter_id, snapshot.revision, now, _PARSER_VERSION))

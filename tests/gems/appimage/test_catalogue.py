@@ -71,7 +71,7 @@ class CatalogueTest(TestCase):
         self.index.refresh(self.adapter, 0)
         old_icon = 'https://appimage.github.io/Demo/icons/demo.png'
         with sqlite3.connect(self.index.path) as db:
-            db.execute('ALTER TABLE snapshots DROP COLUMN parser_version')
+            db.execute('DROP TABLE snapshot_parsers')
             db.execute('UPDATE entries SET icon=?', (old_icon,))
         first = self.index.snapshot_info(AppImageHub.id)
         adapter = AppImageHub()
@@ -90,6 +90,18 @@ class CatalogueTest(TestCase):
             self.assertEqual(3, fetch.call_count)
             self.assertFalse(self.index.refresh(adapter, 0))
             fetch.assert_called_with(etag)
+
+    def test_legacy_client_can_replace_a_snapshot_and_invalidates_its_parser_marker(self):
+        self.index.refresh(self.adapter, 0)
+        revision, etag, checked, received = self.index.snapshot_info(self.adapter.id)
+        with sqlite3.connect(self.index.path) as db:
+            db.execute('INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?, ?, ?)',
+                       (self.adapter.id, revision, etag, checked, received + 1))
+            db.execute("UPDATE entries SET icon='https://appimage.github.io/old.png'")
+        self.adapter.fetch.reset_mock()
+        self.assertTrue(self.index.refresh(self.adapter, 3600))
+        self.adapter.fetch.assert_called_once_with(None)
+        self.assertEqual(self.adapter.fetch.return_value.entries, self.index.search('editor'))
 
     def test_last_good_snapshot_survives_failed_fetch_and_failed_commit(self):
         self.assertTrue(self.index.refresh(self.adapter, max_age=60))
