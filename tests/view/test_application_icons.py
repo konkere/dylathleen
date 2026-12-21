@@ -376,6 +376,31 @@ class ApplicationIconsTest(PackageWindowTest):
                     self.assertEqual(Qt.green, center(self.table.application_icon(row).pixmap(16)))
             download.assert_called_once()
 
+    def test_warm_url_populates_each_installed_cache_for_offline_reopen(self):
+        content = png(Qt.green)
+        with (patch('dylathleen.api.abstract.model.CACHE_DIR', str(self.directory)),
+              patch.object(application_icons, 'download', return_value=content) as download,
+              patch.object(self.window.manager, 'cache_to_disk', self.window.manager.serialize_to_disk)):
+            rows = []
+            for scope in ('system', 'user'):
+                model = FlatpakApplication(id='org.example.Player', name='Player', installed=True,
+                                           installation=scope, branch='stable', arch='x86_64')
+                model.icon_url = URL
+                self.assertTrue(Path(model.get_disk_icon_path()).is_relative_to(self.directory))
+                row = PackageView(model, self.window.i18n)
+                rows.append(row)
+                self.table.update_packages([row])
+                self.settle()
+                self.assertEqual(Qt.green, center(self.table.application_icon(row).pixmap(16)))
+            download.assert_called_once()
+            self.assertNotEqual(rows[0].model.get_disk_icon_path(), rows[1].model.get_disk_icon_path())
+            self.table.icon_cache.set_expiration(0)
+            self.window.context.internet_checker.offline = True
+            self.table.update_packages(rows)
+            self.settle()
+            for row in rows:
+                self.assertEqual(Qt.green, center(self.table.application_icon(row).pixmap(16)))
+
     def test_bad_cache_entry_and_cancelled_refresh_with_the_same_row(self):
         row = self.row(installed=False)
         self.table.icon_cache.add(URL, {'icon': QIcon(), 'bytes': b'broken'})

@@ -217,8 +217,15 @@ class ApplicationIcons(QObject):
             icon = data.get('icon') if isinstance(data, dict) else None
             if isinstance(icon, QIcon) and not icon.pixmap(16, 16).isNull():
                 request.icon = icon
+                self._save_download(request, data.get('bytes'))
             elif self.downloads and request.source.ready and not (self.internet_checker and self.internet_checker.offline):
                 self._enqueue(request, remote, remote=True)
+
+    def _save_download(self, request, content):
+        # A URL can be shared by installations with independent disk caches.
+        path = request.source.path
+        if content and self.manager and not request.source.repository and path and os.path.isabs(path):
+            self._files.start(_Save(self.manager, request.model, content, self.logger))
 
     def _enqueue(self, request, location, remote):
         if location not in self._pending:
@@ -249,8 +256,7 @@ class ApplicationIcons(QObject):
                     if job.remote and self.cache:
                         self.cache.add(str(job.location), {'icon': icon, 'bytes': content})
                 request.icon = icon
-                if (job.remote and not request.source.repository and self.manager and request.source.path
-                        and os.path.isabs(request.source.path)):
-                    self._files.start(_Save(self.manager, request.model, content, self.logger))
+                if job.remote:
+                    self._save_download(request, content)
             if request.icon is not self.placeholder:
                 self.changed.emit(request.row)
