@@ -2,7 +2,7 @@
 import os
 import stat
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Event
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
@@ -12,6 +12,7 @@ from PyQt5.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, QThr
 from PyQt5.QtGui import QIcon, QImageReader, QPixmap
 
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
+from dylathleen.commons.desktop_icons import DesktopIcons
 from dylathleen.commons.icons import LocalIcons, read_response
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
@@ -81,10 +82,13 @@ class IconSource:
         path = model.get_disk_icon_path() if model.installed and model.supports_disk_cache() else None
         if path and path in (model.get_default_icon_path(), model.get_type_icon_path()):
             path = None
+        local = model.get_local_icons()
+        if isinstance(local, DesktopIcons):
+            local = replace(local, theme=QIcon.themeName())
         url = model.icon_url
         return cls(package_view_key(model), model.installed, path,
                    url if isinstance(url, str) and RE_URL.match(url) else None, model.status == PackageStatus.READY,
-                   model.get_local_icons())
+                   local)
 
 
 @dataclass(eq=False)

@@ -2,6 +2,7 @@ from pathlib import Path
 
 from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage
 from dylathleen.commons.app_launch import LaunchablePackage
+from dylathleen.commons.desktop_icons import DesktopIcons, selected_icon
 from dylathleen.commons.repository import FORGES, repository_publisher
 
 ICON = str(Path(__file__).with_name('resources') / 'img' / 'debget.svg')
@@ -49,6 +50,11 @@ class DebGetApplication(LaunchablePackage, SoftwarePackage):
 
     def can_be_installed(self):
         return self.recipe is not None and not self.recipe.deprecated and self.compatible and not self.installed
+
+    def get_local_icons(self):
+        name = selected_icon(self)
+        if name:
+            return DesktopIcons(name)
 
     def supports_disk_cache(self):
         return False

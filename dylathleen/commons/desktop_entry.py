@@ -4,7 +4,7 @@ import locale
 import os
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 _ESCAPE = {'s': ' ', 'n': '\n', 't': '\t', 'r': '\r', '\\': '\\'}
@@ -112,6 +112,7 @@ class LaunchCommand:
     cwd: str | None = None
     selector: str = ''
     arguments_from: int | None = None
+    icon: str | None = ''
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,7 @@ class DesktopEntry:
     try_exec: str
     terminal: bool
     cwd: str | None
+    icon: str = ''
 
     @classmethod
     def read(cls, path):
@@ -135,9 +137,10 @@ class DesktopEntry:
             if entry.get('Type') != 'Application' or any(entry.get(key) == 'true' for key in ('Hidden', 'NoDisplay')):
                 return None
             name = _name(entry, path)
-            return cls(path, name, _argv(entry['Exec'], name, unescape(entry.get('Icon', '')), path),
+            icon = unescape(entry.get('Icon', ''))
+            return cls(path, name, _argv(entry['Exec'], name, icon, path),
                        unescape(entry.get('TryExec', '')), entry.get('Terminal') == 'true',
-                       unescape(entry.get('Path', '')) or None)
+                       unescape(entry.get('Path', '')) or None, icon)
         except (OSError, UnicodeError, configparser.Error, KeyError, ValueError):
             return None
 
@@ -169,7 +172,7 @@ class DesktopEntry:
                 argv[index] = executable
         if self.cwd and (not os.path.isabs(self.cwd) or not os.path.isdir(self.cwd)):
             return None
-        return LaunchCommand(tuple(argv), self.terminal, executable, str(self.path), self.cwd)
+        return LaunchCommand(tuple(argv), self.terminal, executable, str(self.path), self.cwd, icon=self.icon)
 
 
 def application_dirs():
@@ -221,5 +224,10 @@ class DesktopCatalogue:
         for entry in entries.values():
             command = entry.command(aliases)
             if command and (entry.path in owned_entries or path_identity(command.executable) in owned_executables):
+                # A packaged copy outside XDG must not resurrect a shadowed desktop ID.
+                if entry.path.name in self.entries and not any(entry.path.is_relative_to(root) for root in self.roots):
+                    effective = self.entries[entry.path.name]
+                    if not effective or effective.icon != entry.icon:
+                        command = replace(command, icon=None)
                 choices.append((entry.name, command))
         return tuple(sorted(choices, key=lambda item: (item[0].casefold(), item[1].desktop)))
