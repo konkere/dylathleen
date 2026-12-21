@@ -26,6 +26,7 @@ from dylathleen.view.qt import application_icons
 from dylathleen.view.qt.inspector import LaunchIcon
 from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.view_model import PackageView
+from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from tests.view.package_window import PackageWindowTest
 
 URL = 'https://example.invalid/icon.png'
@@ -239,20 +240,23 @@ class ApplicationIconsTest(PackageWindowTest):
             self.qt.processEvents()
             self.assertEqual(0, len(ready))
 
-    def test_bound_desktop_supplies_table_and_inspector_before_repository(self):
-        launcher = ApplicationLauncher(self.window.i18n)
-        inspector = self.full_view()
+    def desktop_package(self, color):
         binary = self.directory / 'tool'
         binary.touch(mode=0o755)
         desktop = binary.with_suffix('.desktop')
         logo = binary.with_suffix('.png')
-        logo.write_bytes(png(Qt.blue))
+        logo.write_bytes(png(color))
         desktop.write_text(f'[Desktop Entry]\nType=Application\nName=Tool\nExec={binary}\nIcon={logo}\n')
         pkg = DebGetApplication('sunflower', None, ('1', 'installed'), 'github', None, {})
-        launcher.populate(pkg, DesktopCatalogue(()), {}, files=[str(binary), str(desktop)])
+        ApplicationLauncher(self.window.i18n).populate(pkg, DesktopCatalogue(()), {}, files=[str(binary), str(desktop)])
+        return pkg, binary
+
+    def test_bound_desktop_supplies_table_and_inspector_before_repository(self):
+        inspector = self.full_view()
+        pkg, binary = self.desktop_package(Qt.blue)
         tool = BinApplication(str(binary), dict(url='https://github.com/user/repo', version='v1'),
                               False, self.window.i18n)
-        launcher.populate(tool, DesktopCatalogue(()), {}, managed_path=str(binary))
+        ApplicationLauncher(self.window.i18n).populate(tool, DesktopCatalogue(()), {}, managed_path=str(binary))
         with (patch('dylathleen.gems.bin.icons.CACHE_DIR', str(self.directory)),
               patch.object(ReleaseIcon, 'download') as fetch):
             for model in (pkg, tool):
@@ -400,6 +404,106 @@ class ApplicationIconsTest(PackageWindowTest):
             self.settle()
             for row in rows:
                 self.assertEqual(Qt.green, center(self.table.application_icon(row).pixmap(16)))
+
+    def test_mixed_page_without_internet_or_without_downloads(self):
+        inspector = self.full_view()
+        self.table.icon_cache.set_expiration(0)
+        flatpak = self.row()
+        (self.directory / 'system').write_bytes(png(Qt.red))
+        snap = SnapApplication(name='player', id='player', installed=True, app=True, rev='42',
+                               icon_url='/v2/icons/player/icon')
+        app_logo = self.directory / 'logo.png'
+        app_logo.write_bytes(png(Qt.blue))
+        app = AppImage(name='Editor', installed=True, icon_path=str(app_logo), url_icon=URL)
+        pkg, _ = self.desktop_package(Qt.yellow)
+        entry = dict(url='https://github.com/user/repo', version='v1', hash='one')
+        tool = BinApplication('/usr/bin/editor', entry, True, self.window.i18n)
+        missing = BinApplication('/usr/bin/other', dict(entry, hash='two'), True, self.window.i18n)
+        rows = [flatpak] + [PackageView(model, self.window.i18n) for model in (snap, app, pkg, tool, missing)]
+        rows.append(self.row('Missing', installed=False))
+        with (patch('dylathleen.api.abstract.model.CACHE_DIR', str(self.directory)),
+              patch('dylathleen.gems.bin.icons.CACHE_DIR', str(self.directory)),
+              patch.object(SnapdClient, 'icon', return_value=png(Qt.green)),
+              patch.object(ReleaseIcon, 'download') as fetch,
+              patch.object(application_icons, 'download') as download):
+            tool.get_icon_repository().store(png(Qt.magenta))
+            for offline, downloads in ((True, True), (False, False)):
+                self.window.context.internet_checker.offline = offline
+                self.table.set_download_icons(downloads)
+                self.table.update_packages(rows)
+                self.settle()
+                for index, color in enumerate((Qt.red, Qt.green, Qt.blue, Qt.yellow, Qt.magenta)):
+                    self.table.selectRow(index)
+                    label = self.table.indexWidget(self.table.model().index(index, PackageColumn.ICON))
+                    self.assertEqual(color, center(label.pixmap()))
+                    self.assertEqual(color, center(inspector.widget().findChild(LaunchIcon).pixmap))
+                for row in rows[-2:]:
+                    self.assertIs(self.table.placeholder_icon, self.table.application_icon(row))
+                download.assert_not_called()
+                fetch.assert_not_called()
+
+    def test_navigation_during_download_then_warm_return_and_reselection(self):
+        inspector = self.full_view()
+        self.window.display_limit = 1
+        models = [AppImage(name=name, installed=True, install_id=name, url_icon=URL + '?' + name,
+                           i18n=self.window.i18n) for name in ('Alpha', 'Beta')]
+        started, release = Event(), Event()
+        red, blue = png(Qt.red), png(Qt.blue)
+
+        def delayed(url, cancelled):
+            if url == models[0].icon_url:
+                started.set()
+                release.wait(5)
+                return red
+            return blue
+
+        with patch.object(application_icons, 'download', side_effect=delayed) as download:
+            try:
+                self.window.update_pkgs(models, as_installed=True)
+                self.assertTrue(started.wait(2))
+                self.window.next_page.click()
+                self.table.selectRow(0)
+                for theme in WORKSPACE_PALETTES:
+                    apply_workspace_style(self.window, theme)
+                self.filter_name('beta')
+            finally:
+                release.set()
+            self.settle()
+            self.assertIsNone(self.table.icon_cache.get(models[0].icon_url))
+            self.assertEqual(Qt.blue, center(inspector.widget().findChild(LaunchIcon).pixmap))
+            self.filter_name('')
+            self.settle()
+            self.table.selectRow(0)
+            self.assertEqual(Qt.red, center(inspector.widget().findChild(LaunchIcon).pixmap))
+            count = download.call_count
+            for button, color in ((self.window.next_page, Qt.blue), (self.window.previous_page, Qt.red)):
+                button.click()
+                self.table.selectRow(0)
+                self.settle()
+                self.assertEqual(color, center(inspector.widget().findChild(LaunchIcon).pixmap))
+            self.assertEqual(count, download.call_count)
+
+    def test_large_list_only_downloads_visited_pages_once(self):
+        self.full_view()
+        self.window.display_limit = 20
+        models = [AppImage(name=f'App {n:04d}', installed=True, install_id=f'app-{n}', url_icon=f'{URL}?{n}',
+                           i18n=self.window.i18n) for n in range(2000)]
+        with patch.object(application_icons, 'download', return_value=png(Qt.green)) as download:
+            self.window.update_pkgs(models, as_installed=True)
+            for button, expected in ((None, 20), (self.window.next_page, 40), (self.window.previous_page, 40)):
+                if button:
+                    button.click()
+                self.settle()
+                self.assertEqual(20, self.table.model().rowCount())
+                bar = self.table.verticalScrollBar()
+                self.assertGreater(bar.maximum(), 0)
+                for index in (19, 0):
+                    self.table.selectRow(index)
+                    self.qt.processEvents()
+                    label = self.table.indexWidget(self.table.model().index(index, PackageColumn.ICON))
+                    self.assertEqual(Qt.green, center(label.pixmap()))
+                self.assertEqual(expected, download.call_count)
+            self.assertEqual(40, len({call.args[0] for call in download.call_args_list}))
 
     def test_bad_cache_entry_and_cancelled_refresh_with_the_same_row(self):
         row = self.row(installed=False)
