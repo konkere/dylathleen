@@ -15,6 +15,7 @@ from PyQt5.QtTest import QSignalSpy, QTest
 from dylathleen.api.abstract.model import PackageStatus
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
+from dylathleen.commons.icon_choices import IconChoices, icon_key
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.icons import ReleaseIcon
 from dylathleen.gems.bin.model import BinApplication
@@ -140,6 +141,172 @@ class ApplicationIconsTest(PackageWindowTest):
         for pool in (self.icons._files, self.icons._network, self.icons._files):
             self.assertTrue(pool.waitForDone(2000))
             self.qt.processEvents()
+
+    def finish_choices(self):
+        self.assertTrue(self.icons._writes.waitForDone(2000))
+        self.qt.processEvents()
+        self.settle()
+
+    def test_choice_replaces_and_resets_only_one_of_two_plex_installations(self):
+        inspector = self.full_view()
+        self.window.context.internet_checker.offline = True
+        self.table.set_download_icons(False)
+        self.table.icon_cache.set_expiration(0)
+        first, second = self.row(), self.row(scope='user')
+        desktop = PackageView(SnapApplication(id='plex', name='plex-desktop', app=True, installed=True,
+                                              icon_url='/v2/icons/plex-desktop/icon'), self.window.i18n)
+        for scope in ('system', 'user'):
+            (self.directory / scope).write_bytes(png(Qt.green))
+        original = self.directory / 'chosen.png'
+        original.write_bytes(png(Qt.red))
+
+        def verify(index, color):
+            label = self.table.indexWidget(self.table.model().index(index, PackageColumn.ICON))
+            self.assertEqual(color, center(label.pixmap()))
+            self.assertEqual(color, center(inspector.widget().findChild(LaunchIcon).pixmap))
+
+        with (patch.object(SnapdClient, 'icon', return_value=png(Qt.yellow)),
+              patch.object(application_icons, 'download') as download,
+              patch.object(self.window.manager, 'cache_to_disk') as cache):
+            self.table.update_packages([first, second, desktop])
+            self.table.selectRow(0)
+            self.settle()
+            verify(0, Qt.green)
+            dimensions = self.table.size(), inspector.geometry()
+            self.icons.save_choice(first, QImage(str(original)), 'file', str(original))
+            original.unlink()
+            self.finish_choices()
+            verify(0, Qt.red)
+            self.assertEqual(str(original), self.icons.choice(first).location)
+            self.assertIsNone(self.icons.choice(second))
+            self.icons.save_choice(second, QImage.fromData(png(Qt.blue)), 'theme', 'player')
+            self.finish_choices()
+            verify(0, Qt.red)
+            self.table.selectRow(1)
+            verify(1, Qt.blue)
+            self.table.selectRow(2)
+            verify(2, Qt.yellow)
+            self.table.selectRow(0)
+            self.icons.save_choice(first, QImage.fromData(png(Qt.magenta)), 'theme', 'new')
+            self.finish_choices()
+            verify(0, Qt.magenta)
+            self.assertEqual(dimensions, (self.table.size(), inspector.geometry()))
+            self.icons.reset_choice(first)
+            self.finish_choices()
+            verify(0, Qt.green)
+            self.assertIsNone(self.icons.choice(first))
+            self.table.selectRow(1)
+            verify(1, Qt.blue)
+            self.assertEqual(png(Qt.green), (self.directory / 'system').read_bytes())
+            download.assert_not_called()
+            cache.assert_not_called()
+
+    def test_choice_before_automatic_sources_and_corrupt_copy_falls_back(self):
+        pkg, _ = self.desktop_package(Qt.blue)
+        pkg.architecture = 'amd64'
+        entry = dict(url='https://github.com/user/repo', version='v1')
+        tool = BinApplication('/usr/bin/editor', entry, True, self.window.i18n)
+        snap = SnapApplication(name='player', id='player', installed=True, app=True, rev='42',
+                               icon_url='/v2/icons/player/icon')
+        app = AppImage(name='Editor', installed=True, install_id='tool', url_icon=URL)
+        rows = [PackageView(model, self.window.i18n) for model in (app, tool, snap, pkg)] + [self.row()]
+        with (patch('dylathleen.gems.bin.icons.CACHE_DIR', str(self.directory)),
+              patch.object(ReleaseIcon, 'download') as fetch,
+              patch.object(SnapdClient, 'icon') as socket,
+              patch.object(application_icons, 'download', return_value=png(Qt.blue)) as download):
+            for row in rows:
+                IconChoices().save(icon_key(row.model), QImage.fromData(png(Qt.red)), 'theme', 'test')
+            self.table.update_packages(rows)
+            self.settle()
+            for row in rows:
+                self.assertEqual(Qt.red, center(self.icons.icon(row).pixmap(16)))
+            fetch.assert_not_called()
+            socket.assert_not_called()
+            download.assert_not_called()
+            self.assertIsNone(self.table.icon_cache.get(URL))
+            app.version = '2'
+            app.install_dir = '/moved'
+            self.table.update_package(rows[0])
+            self.settle()
+            choice = self.icons.choice(rows[0])
+            self.assertIsNotNone(choice)
+            (self.icons.choices.directory / choice.filename).write_bytes(b'changed')
+            self.table.update_package(rows[0])
+            self.settle()
+            self.assertIsNone(self.icons.choice(rows[0]))
+            self.assertEqual(Qt.blue, center(self.icons.icon(rows[0]).pixmap(16)))
+            download.assert_called_once()
+
+    def test_pending_shared_download_cannot_overwrite_a_new_choice(self):
+        rows = [PackageView(AppImage(name='Player', installed=True, install_id=key, url_icon=URL),
+                            self.window.i18n) for key in ('one', 'two')]
+        gate, entered = Event(), Event()
+
+        def delayed(url, cancelled):
+            entered.set()
+            gate.wait(5)
+            return png(Qt.red)
+
+        with patch.object(application_icons, 'download', side_effect=delayed) as download:
+            try:
+                self.table.update_packages(rows)
+                self.assertTrue(self.icons._files.waitForDone(2000))
+                self.qt.processEvents()
+                self.assertTrue(entered.wait(2))
+                self.icons.save_choice(rows[0], QImage.fromData(png(Qt.green)), 'theme', 'mine')
+                self.assertTrue(self.icons._writes.waitForDone(2000))
+                self.qt.processEvents()
+                self.assertTrue(self.icons._files.waitForDone(2000))
+                self.qt.processEvents()
+                self.assertEqual(Qt.green, center(self.icons.icon(rows[0]).pixmap(16)))
+            finally:
+                gate.set()
+            self.settle()
+            self.assertEqual(Qt.green, center(self.icons.icon(rows[0]).pixmap(16)))
+            self.assertEqual(Qt.red, center(self.icons.icon(rows[1]).pixmap(16)))
+            self.icons.reset_choice(rows[0])
+            self.finish_choices()
+            self.assertEqual(Qt.red, center(self.icons.icon(rows[0]).pixmap(16)))
+            download.assert_called_once()
+
+    def test_choice_survives_page_change_and_failed_save_preserves_current_result(self):
+        self.window.context.internet_checker.offline = True
+        row = self.row()
+        self.table.update_packages([row])
+        done = QSignalSpy(self.icons.choice_finished)
+        self.icons.save_choice(row, QImage.fromData(png(Qt.red)), 'theme', 'player')
+        self.table.update_packages([])
+        self.finish_choices()
+        self.assertIsNone(done[0][1])
+        with self.assertRaises(ValueError):
+            self.icons.reset_choice(row)
+        row = self.row()
+        row.model.commit = 'b' * 64
+        self.table.update_packages([row])
+        self.settle()
+        self.assertEqual(Qt.red, center(self.icons.icon(row).pixmap(16)))
+        self.icons.save_choice(row, QImage(), 'theme', 'invalid')
+        self.finish_choices()
+        self.assertIsInstance(done[1][1], ValueError)
+        self.assertEqual(Qt.red, center(self.icons.icon(row).pixmap(16)))
+        row.model.installation = 'user'
+        with self.assertRaises(ValueError):
+            self.icons.reset_choice(row)
+
+    def test_reset_discards_queued_personal_icon_and_keeps_write_order(self):
+        row = self.row()
+        (self.directory / 'system').write_bytes(png(Qt.green))
+        self.table.update_packages([row])
+        self.settle()
+        done = QSignalSpy(self.icons.choice_finished)
+        self.icons.save_choice(row, QImage.fromData(png(Qt.red)), 'theme', 'first')
+        self.icons.save_choice(row, QImage.fromData(png(Qt.blue)), 'theme', 'second')
+        self.icons.reset_choice(row)
+        self.finish_choices()
+        self.assertEqual(3, len(done))
+        self.assertIsNone(self.icons.choice(row))
+        self.assertEqual(Qt.green, center(self.icons.icon(row).pixmap(16)))
+        self.assertEqual((None, None), IconChoices().load(icon_key(row.model)))
 
     def test_one_result_for_row_and_inspector_with_zero_ttl(self):
         self.table.icon_cache.set_expiration(0)
@@ -344,6 +511,7 @@ class ApplicationIconsTest(PackageWindowTest):
         with (patch.object(QIcon, 'fromTheme', side_effect=[QIcon(pixmap), QIcon()]),
               patch.object(application_icons, 'download', return_value=png(Qt.green)) as download):
             self.table.update_packages([row])
+            self.settle()
             self.assertEqual(Qt.red, center(self.table.application_icon(row).pixmap(16)))
             download.assert_not_called()
             self.table.update_package(row)
@@ -460,6 +628,8 @@ class ApplicationIconsTest(PackageWindowTest):
         with patch.object(application_icons, 'download', side_effect=delayed) as download:
             try:
                 self.window.update_pkgs(models, as_installed=True)
+                self.assertTrue(self.icons._files.waitForDone(2000))
+                self.qt.processEvents()
                 self.assertTrue(started.wait(2))
                 self.window.next_page.click()
                 self.table.selectRow(0)

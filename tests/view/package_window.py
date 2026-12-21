@@ -28,10 +28,10 @@ class PackageWindowTest(TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        for module in ("qt_utils", "inventory_snapshot"):
-            profile = patch(f"dylathleen.view.qt.{module}.get_profile")
+        for module in ("view.qt.qt_utils", "view.qt.inventory_snapshot", "commons.icon_choices"):
+            profile = patch(f"dylathleen.{module}.get_profile")
             paths = profile.start().return_value
-            paths.config_dir = paths.cache_dir = Path(folder.name)
+            paths.config_dir = paths.cache_dir = paths.data_dir = Path(folder.name)
             self.addCleanup(profile.stop)
         settings = patch('dylathleen.view.qt.inspector.QSettings')
         settings.start().return_value.value.return_value = ''

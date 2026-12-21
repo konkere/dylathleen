@@ -9,10 +9,11 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 from PyQt5.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
-from PyQt5.QtGui import QIcon, QPixmap
+from PyQt5.QtGui import QIcon, QImage, QPixmap
 
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
 from dylathleen.commons.desktop_icons import DesktopIcons
+from dylathleen.commons.icon_choices import IconChoice, IconChoices, icon_key
 from dylathleen.commons.icons import MAX_LOCAL_BYTES, LocalIcons, RepositorySource, decode, read_response
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
@@ -49,6 +50,7 @@ def download(url, cancelled):
 @dataclass(frozen=True)
 class IconSource:
     identity: PackageKey | None
+    choice_key: str | None
     installed: bool
     path: str | None
     url: str | None
@@ -68,7 +70,7 @@ class IconSource:
         if isinstance(local, DesktopIcons):
             local = replace(local, theme=QIcon.themeName())
         url = model.icon_url
-        return cls(package_view_key(model), model.installed, path,
+        return cls(package_view_key(model), icon_key(model), model.installed, path,
                    url if isinstance(url, str) and RE_URL.match(url) else None, model.status == PackageStatus.READY,
                    local, repository)
 
@@ -79,19 +81,30 @@ class IconRequest:
     model: SoftwarePackage
     source: IconSource
     icon: QIcon
+    choice: IconChoice | None = None
+    theme_icon: QIcon | None = None
+
+
+@dataclass(frozen=True)
+class _LocalSource:
+    path: str | None
+    local: LocalIcons | None
+    choice_key: str | None
 
 
 class _Load(QRunnable):
-    def __init__(self, location, remote, finished, logger):
+    def __init__(self, location, remote, finished, logger, choices):
         super().__init__()
         self.location = location
         self.remote = remote
         self.finished = finished
         self.logger = logger
         self.cancelled = Event()
+        self.choices = choices
+        self.choice = None
 
     def _candidates(self):
-        path, local = self.location
+        path, local = self.location.path, self.location.local
         if path and (not local or local.cache_first):
             yield path
         if local and not self.cancelled.is_set():
@@ -103,6 +116,14 @@ class _Load(QRunnable):
             yield path
 
     def _local_image(self):
+        key = self.location.choice_key
+        if key and not self.cancelled.is_set():
+            try:
+                self.choice, image = self.choices.load(key)
+                if image is not None:
+                    return image
+            except (OSError, ValueError) as error:
+                self.logger.warning('Ignoring unreadable personal icon (%s)', type(error).__name__)
         for candidate in self._candidates():
             if self.cancelled.is_set():
                 return
@@ -155,8 +176,30 @@ class _Save(QRunnable):
             self.logger.exception('Could not cache application icon')
 
 
+class _ChangeChoice(QRunnable):
+    def __init__(self, choices, key, selection, finished):
+        super().__init__()
+        self.choices = choices
+        self.key = key
+        self.selection = selection
+        self.finished = finished
+
+    def run(self):
+        try:
+            if self.selection is None:
+                self.choices.reset(self.key)
+            else:
+                self.choices.save(self.key, *self.selection)
+        except Exception as error:
+            self.finished.emit(self.key, error)
+        else:
+            self.finished.emit(self.key, None)
+
+
 class ApplicationIcons(QObject):
     changed = pyqtSignal(object)
+    choice_finished = pyqtSignal(str, object)
+    _written = pyqtSignal(str, object)
     _finished = pyqtSignal(object, object, object)
 
     def __init__(self, parent, cache, placeholder, manager, logger, downloads, internet_checker):
@@ -167,6 +210,7 @@ class ApplicationIcons(QObject):
         self.logger = logger
         self.downloads = downloads
         self.internet_checker = internet_checker
+        self.choices = IconChoices()
         self._rows: dict[int, IconRequest] = {}
         self._pending: dict[object, tuple[_Load, dict[int, IconRequest]]] = {}
         # Slow network requests must not hold up local files.
@@ -174,6 +218,10 @@ class ApplicationIcons(QObject):
         self._files.setMaxThreadCount(2)
         self._network = QThreadPool(self)
         self._network.setMaxThreadCount(4)
+        # Confirmed writes must survive page cancellation and preserve submission order.
+        self._writes = QThreadPool(self)
+        self._writes.setMaxThreadCount(1)
+        self._written.connect(self._choice_written, Qt.QueuedConnection)
         self._finished.connect(self._complete, Qt.QueuedConnection)
 
     def cancel(self, wait=False):
@@ -185,6 +233,8 @@ class ApplicationIcons(QObject):
             pool.clear()
             if wait:
                 pool.waitForDone()
+        if wait:
+            self._writes.waitForDone()
 
     def reset(self):
         self.cancel()
@@ -194,23 +244,63 @@ class ApplicationIcons(QObject):
         request = self._rows.get(id(row))
         return request.icon if request and request.model is row.model else self.placeholder
 
+    def choice(self, row):
+        request = self._rows.get(id(row))
+        if request and request.model is row.model:
+            return request.choice
+
+    def save_choice(self, row, image, source, location):
+        if not isinstance(image, QImage):
+            raise ValueError('Expected an application icon image')
+        self._change_choice(row, (QImage(image), source, location))
+
+    def reset_choice(self, row):
+        self._change_choice(row, None)
+
+    def _change_choice(self, row, selection):
+        request = self._rows.get(id(row))
+        key = icon_key(row.model)
+        if not key or not request or request.model is not row.model or request.source.choice_key != key:
+            raise ValueError('Missing or stale installation')
+        self._writes.start(_ChangeChoice(self.choices, key, selection, self._written))
+
+    def _choice_written(self, key, error):
+        if error is None:
+            # Do not let a previous load (even of this same path) satisfy the new selection.
+            for location, (job, targets) in list(self._pending.items()):
+                for target, request in list(targets.items()):
+                    if request.source.choice_key == key:
+                        del targets[target]
+                if not targets:
+                    job.cancelled.set()
+                    del self._pending[location]
+            for request in list(self._rows.values()):
+                if request.source.choice_key == key and icon_key(request.row.model) == key:
+                    self.request(request.row)
+                    self.changed.emit(request.row)
+        self.choice_finished.emit(key, error)
+
     def request(self, row):
         source = IconSource.from_model(row.model)
         request = IconRequest(row, row.model, source, self.placeholder)
         self._rows[id(row)] = request
         path = source.path
+        local = source.local
         if path and not os.path.isabs(path):
-            icon = QIcon.fromTheme(path)
             path = None
+            icon = QIcon.fromTheme(source.path)
             if not icon.isNull() and not icon.pixmap(16, 16).isNull():
-                request.icon = icon
-                return
-        if path or source.local:
-            self._enqueue(request, (path, source.local), remote=False)
+                request.theme_icon = icon
+                local = None
+        if path or local or source.choice_key:
+            self._enqueue(request, _LocalSource(path, local, source.choice_key), remote=False)
         else:
             self._fallback(request)
 
     def _fallback(self, request):
+        if request.theme_icon is not None:
+            request.icon = request.theme_icon
+            return
         remote = request.source.repository or request.source.url
         if remote:
             data = self.cache.get(str(remote)) if self.cache else None
@@ -229,7 +319,7 @@ class ApplicationIcons(QObject):
 
     def _enqueue(self, request, location, remote):
         if location not in self._pending:
-            job = _Load(location, remote, self._finished, self.logger)
+            job = _Load(location, remote, self._finished, self.logger, self.choices)
             self._pending[location] = job, {}
             (self._network if remote else self._files).start(job)
         _, targets = self._pending[location]
@@ -256,6 +346,7 @@ class ApplicationIcons(QObject):
                     if job.remote and self.cache:
                         self.cache.add(str(job.location), {'icon': icon, 'bytes': content})
                 request.icon = icon
+                request.choice = job.choice
                 if job.remote:
                     self._save_download(request, content)
             if request.icon is not self.placeholder:
