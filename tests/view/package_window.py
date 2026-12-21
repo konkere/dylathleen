@@ -36,9 +36,15 @@ class PackageWindowTest(TestCase):
         settings = patch('dylathleen.view.qt.inspector.QSettings')
         settings.start().return_value.value.return_value = ''
         self.addCleanup(settings.stop)
-        config = CoreConfigManager().get_default_config()
+        # The settings panel rereads config.yml when opened. Keep it in sync with the test window.
+        config_path = patch('dylathleen.view.core.config.FILE_PATH', str(Path(folder.name) / 'config.yml'))
+        config_path.start()
+        self.addCleanup(config_path.stop)
+        config_manager = CoreConfigManager()
+        config = config_manager.get_default_config()
         config['locale'] = 'en'
         config['download']['icons'] = False
+        config_manager.save_config(config)
         args = Namespace(offline=True, settings=False, reset=False)
         with patch('dylathleen.manage.new_qt_application', return_value=self.qt):
             _, self.panel = new_manage_panel(args, config, logging.getLogger(__name__))
