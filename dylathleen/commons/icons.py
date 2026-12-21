@@ -1,4 +1,5 @@
 """Local icon sources are immutable snapshots. Only workers perform I/O."""
+import re
 import zlib
 from hashlib import sha256
 from pathlib import Path
@@ -48,6 +49,13 @@ def decode(content, *, limit=MAX_LOCAL_BYTES):
     return image
 
 
+def uses_svg_symbols(content):
+    # Qt 5 parses <use> but cannot resolve its target when that target is a <symbol>.
+    return (b'symbol' in content and b'use' in content
+            and re.search(rb'<(?:[\w.-]+:)?symbol\b', content) is not None
+            and re.search(rb'<(?:[\w.-]+:)?use\b', content) is not None)
+
+
 def decode_with_format(content, *, limit=MAX_LOCAL_BYTES):
     """Bound the input and declared dimensions before asking Qt to allocate the preview."""
     # Import Qt only for callers rendering or validating an image.
@@ -58,6 +66,10 @@ def decode_with_format(content, *, limit=MAX_LOCAL_BYTES):
         return None, None
     if content.startswith(b'\x89PNG\r\n\x1a\n'):
         content = _png_for_qt(content)
+    elif uses_svg_symbols(content):
+        from dylathleen.commons.icon_import import import_image
+        image = import_image(content, 'svg')
+        return (image, 'svg') if image is not None else (None, None)
     buffer = QBuffer()
     buffer.setData(content)
     buffer.open(QIODevice.ReadOnly)

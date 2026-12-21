@@ -8,7 +8,7 @@ if __name__ == '__main__':
     # The DEB launcher also uses isolated Python with the package outside site-packages.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from dylathleen.commons.icons import MAX_LOCAL_BYTES, decode_with_format
+from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, PREVIEW_SIDE, decode_with_format, uses_svg_symbols
 
 
 def import_image(content, fmt):
@@ -72,6 +72,37 @@ def _static_svg(content):
     return root and not reader.hasError()
 
 
+def _render_symbols(content, side=PREVIEW_SIDE):
+    """Render the checked SVG bytes with the GTK loader, without a base URI or a display."""
+    import gi
+    gi.require_version('GdkPixbuf', '2.0')
+    from gi.repository import GdkPixbuf, GLib
+
+    rejected = False
+
+    def prepare(loader, width, height):
+        nonlocal rejected
+        if min(width, height) <= 0 or max(width, height) > MAX_SIDE:
+            rejected = True
+            loader.set_size(1, 1)
+        else:
+            scale = side / max(width, height)
+            loader.set_size(max(1, round(width * scale)), max(1, round(height * scale)))
+
+    try:
+        loader = GdkPixbuf.PixbufLoader.new_with_type('svg')
+        loader.connect('size-prepared', prepare)
+        loader.write(content)
+        loader.close()
+        pixels = loader.get_pixbuf()
+        if not rejected and pixels and max(pixels.get_width(), pixels.get_height()) <= side:
+            ok, png = pixels.save_to_bufferv('png', [], [])
+            if ok:
+                return png
+    except GLib.Error:
+        return
+
+
 def _render(fmt):
     import resource
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -83,6 +114,11 @@ def _render(fmt):
     if len(content) > MAX_LOCAL_BYTES or not (_static_png(content) if fmt == 'png' else _static_svg(content)):
         return
     if fmt == 'svg':
+        if uses_svg_symbols(content):
+            png = _render_symbols(content)
+            if png:
+                sys.stdout.buffer.write(png)
+            return
         # Text in otherwise static icons needs Qt font metrics, even without a display.
         from PyQt5.QtGui import QGuiApplication
         app = QGuiApplication(['icon-import', '-platform', 'offscreen'])

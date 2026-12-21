@@ -34,7 +34,7 @@ sudo apt-get update
 sudo apt-get install git dpkg-dev xz-utils flake8 fonts-dejavu-extra \
     python3 python3-pyqt5 libqt5svg5 python3-requests python3-urllib3 \
     python3-colorama python3-yaml python3-packaging python3-dbus \
-    python3-gi gir1.2-flatpak-1.0 flatpak
+    python3-gi gir1.2-gdkpixbuf-2.0 librsvg2-common gir1.2-flatpak-1.0 flatpak
 git clone https://github.com/konkere/dylathleen.git
 cd dylathleen
 ```

@@ -12,10 +12,12 @@ from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QIcon, QImage
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QFileDialog, QMenu, QPushButton, QToolButton
 
+from dylathleen.api.abstract.controller import UpgradeRequirement
+from dylathleen.api.abstract.view import InputOption, MultipleSelectComponent, UpgradePreview
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue, LaunchCommand
 from dylathleen.commons.icon_import import import_image
-from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE
+from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, decode
 from dylathleen.context import apply_style_sheet, set_theme
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.bin.icons import ReleaseIcon
@@ -24,17 +26,39 @@ from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.gems.snap.snapd import SnapdClient
 from dylathleen.view.qt import icon_drop
+from dylathleen.view.qt.components import CheckboxQt
 from dylathleen.view.qt.icon_picker import IconPickerPage
 from dylathleen.view.qt.icon_theme import CONTEXTS, ThemeIcon, theme_files
 from dylathleen.view.qt.inspector import LaunchIcon
 from dylathleen.view.qt.package_table_model import PackageColumn
+from dylathleen.view.qt.upgrade_preview import UpgradePreviewQt
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from dylathleen.view.util.translation import I18n, get_locale_keys
 from tests.view.test_application_icons import IconWindowTest, center, png, sized_png
 
+SYMBOL = (b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+          b'width="64" height="32" viewBox="0 0 64 32">'
+          b'<defs><symbol id="tile" viewBox="0 0 16 16"><rect width="16" height="16" fill="red"/>'
+          b'</symbol></defs><use x="16" width="32" height="32" xlink:href="#tile"/></svg>')
+
 
 class IconDropTest(TestCase):
+    def test_symbol_viewbox_and_references_render_only_for_safe_bounded_svg(self):
+        image = import_image(SYMBOL, 'svg')
+        self.assertEqual(QSize(256, 128), image.size())
+        self.assertEqual(Qt.red, image.pixelColor(128, 64))
+        self.assertEqual(0, image.pixelColor(12, 64).alpha())
+        self.assertEqual(image, decode(SYMBOL))
+        self.assertIsNone(decode(SYMBOL, limit=len(SYMBOL) - 1))
+        for invalid in (SYMBOL.replace(b'#tile', b'file:///tmp/other.svg#tile'),
+                        SYMBOL.replace(b'width="64"', b'width="4097"'),
+                        SYMBOL.replace(b'</svg>', b'<animate/></svg>'),
+                        SYMBOL.replace(b'</svg>', b'<image href="https://invalid.example"/></svg>'),
+                        b'<!DOCTYPE svg>' + SYMBOL, SYMBOL[:-3]):
+            self.assertIsNone(import_image(invalid, 'svg'))
+            self.assertIsNone(decode(invalid))
+
     def test_external_image_rejects_animation_references_and_timeout(self):
         image = png(Qt.green)
         self.assertIsNone(import_image(image[:33] + b'\0\0\0\0acTLabcd' + image[33:], 'png'))
@@ -447,6 +471,42 @@ class IconPickerTest(IconWindowTest):
         self.assertEqual(['example-other'], theme.model.visible)
         self.assertTrue(bar.isVisible())
 
+    def test_symbols_in_the_automatic_icon_and_read_only_package_previews(self):
+        path = self.directory / 'demo.svg'
+        path.write_bytes(SYMBOL)
+        package = AppImage(name='Demo', installed=True, install_id='demo', icon_path=str(path),
+                           i18n=self.window.i18n)
+        page = self.alternatives(package)
+        self.assertEqual(Qt.red, center(page.current.pixmap()))
+        preview = UpgradePreviewQt(UpgradePreview([UpgradeRequirement(package)]), self.window.i18n)
+        option = InputOption('Demo', None, icon_path=str(path), read_only=True)
+        box = CheckboxQt(option, MultipleSelectComponent('', [option]), None)
+        self.wait_drop()
+        self.assertEqual(Qt.red, center(preview.image.pixmap()))
+        self.assertEqual(Qt.red, center(box.icon().pixmap(16)))
+        self.assertEqual(SYMBOL, path.read_bytes())
+
+    def test_theme_symbols_bypass_qt_and_late_results_do_not_replace_a_new_draft(self):
+        path = self.directory / 'symbol.svg'
+        path.write_bytes(SYMBOL)
+        files = {key: ThemeIcon(str(path), 'applications') for key in ('one', 'two')}
+        page = self.open()
+        theme = page.theme
+        with patch('dylathleen.view.qt.icon_theme.theme_files', return_value=files):
+            page.tabs.setCurrentWidget(theme)
+            self.wait_drop()
+        theme.grid.setCurrentIndex(theme.model.index(0, 0))
+        theme.search.setText('two')
+        self.wait_drop()
+        self.assertEqual('one', page.status.text())
+        self.assertEqual(Qt.red, center(page.large.pixmap()))
+        self.assertEqual(Qt.red, center(page.small.pixmap()))
+        theme.grid.setCurrentIndex(theme.model.index(0, 0))
+        page._drop(self.original)
+        self.wait_drop()
+        self.assertEqual(str(self.original), page.status.text())
+        self.assertEqual(SYMBOL, path.read_bytes())
+
     def test_theme_inheritance_search_preview_and_saved_pixels(self):
         root = self.directory / 'icons'
         for theme, parent, color in (('Primary', 'Parent', Qt.red), ('Parent', 'Primary', Qt.blue),
@@ -476,6 +536,7 @@ class IconPickerTest(IconWindowTest):
         theme.search.setText('P')
         theme.grid.setCurrentIndex(theme.model.index(0, 0))
         QTest.keyClick(theme.grid, Qt.Key_Right)
+        self.wait_drop()
         self.assertEqual('Primary', page.status.text())
         self.assertEqual(Qt.red, center(page.small.pixmap()))
         theme.search.setText('pAR')
@@ -483,6 +544,7 @@ class IconPickerTest(IconWindowTest):
         self.qt.processEvents()
         index = theme.model.index(0, 0)
         QTest.mouseClick(theme.grid.viewport(), Qt.LeftButton, pos=theme.grid.visualRect(index).center())
+        self.wait_drop()
         self.assertEqual('Parent', page.status.text())
         self.assertEqual(Qt.blue, center(page.large.pixmap()))
         self.check_row(Qt.green)

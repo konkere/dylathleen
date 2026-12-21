@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (QApplication, QCheckBox, QFrame, QGroupBox, QHBoxLa
 
 from dylathleen.commons.html import description_text
 from dylathleen.commons.view_utils import get_human_size_str
+from dylathleen.view.qt.application_icons import FileIconCheck, checked_icon
 from dylathleen.view.qt.dialog import add_dialog_buttons
 from dylathleen.view.qt.inspector import NAMES, WrappedLabel
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS
@@ -112,13 +113,18 @@ class UpgradePreviewQt(QWidget):
             card = self._row(layout, False)
             header = QHBoxLayout()
             card.addLayout(header)
-            icon = QIcon(pkg.get_disk_icon_path() or '')
-            if icon.pixmap(40, 40).isNull():
-                icon = QIcon(pkg.get_type_icon_path() or '')
-            if not icon.isNull():
-                image = QLabel()
-                image.setPixmap(icon.pixmap(40, 40))
-                header.addWidget(image, 0, Qt.AlignTop)
+            path = pkg.get_disk_icon_path()
+            fallback = QIcon(pkg.get_type_icon_path() or '')
+            if path or not fallback.isNull():
+                self.image = QLabel()
+                self.image.setFixedSize(40, 40)
+                self.image.setAlignment(Qt.AlignCenter)
+                self.image.setPixmap(fallback.pixmap(40, 40))
+                header.addWidget(self.image, 0, Qt.AlignTop)
+                if path:
+                    self.check = FileIconCheck()
+                    self.check.checked.connect(self._icon_loaded, Qt.QueuedConnection)
+                    self.check.request(str(path), path)
             _target_fields(header, req, tr, preview.removing)
             if pkg.description:
                 card.addWidget(WrappedLabel(description_text(pkg.description)))
@@ -137,6 +143,11 @@ class UpgradePreviewQt(QWidget):
             self.details.hide()
             layout.addWidget(self.details)
             self.toggle.toggled.connect(self.details.setVisible)
+
+    def _icon_loaded(self, path, image):
+        pixmap = checked_icon(path, image).pixmap(40, 40)
+        if not pixmap.isNull():
+            self.image.setPixmap(pixmap)
 
     @staticmethod
     def _row(parent, alternate):

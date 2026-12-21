@@ -14,7 +14,8 @@ from PyQt5.QtGui import QIcon, QImage, QPixmap
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
 from dylathleen.commons.desktop_icons import DesktopIcons
 from dylathleen.commons.icon_choices import IconChoice, IconChoices, icon_key
-from dylathleen.commons.icons import MAX_LOCAL_BYTES, LocalIcons, RepositorySource, decode, read_response
+from dylathleen.commons.icons import (MAX_LOCAL_BYTES, LocalIcons, RepositorySource, decode, read_response,
+                                      uses_svg_symbols)
 from dylathleen.commons.regex import RE_URL
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
 
@@ -28,6 +29,48 @@ def read_file(path, *, follow_links=True):
         info = os.fstat(stream.fileno())
         if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_LOCAL_BYTES:
             return stream.read(MAX_LOCAL_BYTES + 1)
+
+
+def theme_override(path):
+    """Keep Qt's native size variants unless a file needs the compatibility reader."""
+    try:
+        content = read_file(path)
+    except (OSError, ValueError):
+        return QImage()
+    if not content or len(content) > MAX_LOCAL_BYTES:
+        return QImage()
+    if (content.startswith(b'\x89PNG') and b'iCCP' in content) or uses_svg_symbols(content):
+        # A rejected image must not be reopened through the unchecked Qt theme loader.
+        return decode(content) or QImage()
+
+
+def named_override(name, theme, cancelled):
+    for path in DesktopIcons(name, theme).candidates(MAX_LOCAL_BYTES, cancelled):
+        return theme_override(path)
+
+
+class FileIconCheck(QObject):
+    checked = pyqtSignal(str, object)
+
+    def request(self, name, path, cancelled=None):
+        QThreadPool.globalInstance().start(_CheckIcon(name, path, self, cancelled))
+
+
+class _CheckIcon(QRunnable):
+    def __init__(self, name, path, result, cancelled):
+        super().__init__()
+        self.name = name
+        self.path = path
+        self.result = result
+        self.cancelled = cancelled
+
+    def run(self):
+        if self.cancelled is None or not self.cancelled.is_set():
+            self.result.checked.emit(self.name, theme_override(self.path))
+
+
+def checked_icon(path, image):
+    return QIcon(path) if image is None else QIcon(QPixmap.fromImage(image))
 
 
 def download(url, cancelled):
@@ -87,7 +130,6 @@ class IconRequest:
     source: IconSource
     icon: QIcon
     choice: IconChoice | None = None
-    theme_icon: QIcon | None = None
     location: str | None = None
     preview: bool = False
 
@@ -97,6 +139,7 @@ class _LocalSource:
     path: str | None
     local: LocalIcons | None
     choice_key: str | None
+    theme: str = ''
 
 
 class _Load(QRunnable):
@@ -110,9 +153,12 @@ class _Load(QRunnable):
         self.choices = choices
         self.choice = None
         self.path = None
+        self.use_theme = False
 
     def _candidates(self):
         path, local = self.location.path, self.location.local
+        if path and not os.path.isabs(path):
+            path = None
         if path and (not local or local.cache_first):
             yield path
         if local and not self.cancelled.is_set():
@@ -132,6 +178,13 @@ class _Load(QRunnable):
                     return image
             except (OSError, ValueError) as error:
                 self.logger.warning('Ignoring unreadable personal icon (%s)', type(error).__name__)
+        if self.location.path and not os.path.isabs(self.location.path):
+            image = named_override(self.location.path, self.location.theme, self.cancelled)
+            if image is None:
+                self.use_theme = True
+            elif not image.isNull():
+                self.path = self.location.path
+                return image
         for candidate in self._candidates():
             if self.cancelled.is_set():
                 return
@@ -313,23 +366,14 @@ class ApplicationIcons(QObject):
         self._rows[id(row)] = request
         path = source.path
         local = source.local
-        if path and not os.path.isabs(path):
-            path = None
-            icon = QIcon.fromTheme(source.path)
-            if not icon.isNull() and not icon.pixmap(16, 16).isNull():
-                request.theme_icon = icon
-                local = None
         choice_key = None if preview else source.choice_key
         if path or local or choice_key:
-            self._enqueue(request, _LocalSource(path, local, choice_key), remote=False)
+            theme = QIcon.themeName() if path and not os.path.isabs(path) else ''
+            self._enqueue(request, _LocalSource(path, local, choice_key, theme), remote=False)
         else:
             self._fallback(request)
 
     def _fallback(self, request):
-        if request.theme_icon is not None:
-            request.icon = request.theme_icon
-            request.location = request.source.path
-            return
         remote = request.source.repository or request.source.url
         if remote:
             data = self.cache.get(str(remote)) if self.cache else None
@@ -368,6 +412,13 @@ class ApplicationIcons(QObject):
             if (self._rows.get(key) is not request or request.row.model is not request.model
                     or IconSource.from_model(request.model) != request.source):
                 continue
+            if job.use_theme:
+                native = QIcon.fromTheme(request.source.path)
+                if not native.isNull() and not native.pixmap(16, 16).isNull():
+                    request.icon = native
+                    request.location = request.source.path
+                    self.changed.emit(request.row)
+                    continue
             if image is None:
                 if job.remote:
                     continue

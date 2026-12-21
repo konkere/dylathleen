@@ -14,7 +14,7 @@ from dylathleen.commons.desktop_icons import DesktopIcons
 from dylathleen.commons.icon_import import import_image
 from dylathleen.commons.icons import MAX_LOCAL_BYTES, decode, read_response
 from dylathleen.gems.snap.icons import SnapIcons
-from dylathleen.view.qt.application_icons import MAX_DOWNLOAD_BYTES, IconSource, read_file
+from dylathleen.view.qt.application_icons import MAX_DOWNLOAD_BYTES, IconSource, named_override, read_file
 
 
 class CandidateResults(QObject):
@@ -92,8 +92,9 @@ class FindCandidates(QRunnable):
                 continue
             seen.add(location)
             if isinstance(candidate, str):
-                # Named desktop icons must be resolved by Qt on the GUI thread.
-                self.results.found.emit(kind, location, None)
+                image = named_override(location, self.theme, self.cancelled)
+                if image is None or not image.isNull():
+                    self.results.found.emit(kind, location, image)
                 continue
             try:
                 if isinstance(candidate, bytes):

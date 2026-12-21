@@ -7,10 +7,11 @@ from threading import Event
 from typing import NamedTuple
 
 from PyQt5.QtCore import QAbstractListModel, QModelIndex, QObject, QRunnable, QSize, Qt, QThreadPool, pyqtSignal
-from PyQt5.QtGui import QIcon
+from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtWidgets import QLabel, QLineEdit, QListView, QTabBar, QVBoxLayout, QWidget
 
 from dylathleen.commons.desktop_entry import application_dirs
+from dylathleen.view.qt.application_icons import FileIconCheck
 
 
 CONTEXTS = ('applications', 'actions', 'devices', 'places', 'mimetypes', 'status', 'categories', 'emblems',
@@ -98,17 +99,23 @@ class _Scan(QRunnable):
 
 
 class ThemeModel(QAbstractListModel):
-    def __init__(self, parent):
+    def __init__(self, parent, result, cancelled):
         super().__init__(parent)
+        self.result = result
+        self.cancelled = cancelled
+        self.pending = set()
+        self.checked = {}
         self.files = {}
         self.names = []
         self.visible = []
+        self.rows = {}
 
     def filter(self, text, category):
         query = text.strip().casefold()
         self.beginResetModel()
         self.visible = [name for name in self.names if (not category or self.files[name].category == category)
                         and query in name.casefold()]
+        self.rows = {name: i for i, name in enumerate(self.visible)}
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -125,8 +132,18 @@ class ThemeModel(QAbstractListModel):
         if role == Qt.ToolTipRole:
             return escape(name)
         if role == Qt.DecorationRole:
-            icon = QIcon.fromTheme(name)
-            return QIcon(self.files[name].path) if icon.isNull() else icon
+            if name not in self.checked:
+                if name not in self.pending:
+                    self.pending.add(name)
+                    self.result.request(name, self.files[name].path, self.cancelled)
+                return
+            return self.icon(name)
+
+    def icon(self, name):
+        if self.checked[name] is not None:
+            return self.checked[name]
+        icon = QIcon.fromTheme(name)
+        return QIcon(self.files[name].path) if icon.isNull() else icon
 
 
 class ThemePicker(QWidget):
@@ -137,8 +154,11 @@ class ThemePicker(QWidget):
         self.cancelled = Event()
         self.result = _Result()
         self.result.ready.connect(self._ready, Qt.QueuedConnection)
+        checks = FileIconCheck()
+        checks.checked.connect(self._checked, Qt.QueuedConnection)
         self.started = False
         self.loaded = False
+        self.waiting = None
         self.i18n = i18n
         self.categories = QTabBar()
         self.categories.setObjectName('icon_categories')
@@ -166,7 +186,7 @@ class ThemePicker(QWidget):
         self.grid.setMinimumHeight(self.grid.gridSize().height())
         self.grid.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.grid.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.model = ThemeModel(self.grid)
+        self.model = ThemeModel(self.grid, checks, self.cancelled)
         self.grid.setModel(self.model)
         self.grid.selectionModel().selectionChanged.connect(self._selected)
         self.message = QLabel(i18n['screenshots.image.loading'])
@@ -213,4 +233,23 @@ class ThemePicker(QWidget):
     def _selected(self, selected, deselected):
         if selected:
             index = selected.indexes()[0]
-            self.chosen.emit(index.data(Qt.DecorationRole), index.data())
+            icon = index.data(Qt.DecorationRole)
+            self.waiting = index.data() if icon is None else None
+            self.chosen.emit(icon, index.data())
+
+    def clear_selection(self):
+        self.waiting = None
+        self.grid.clearSelection()
+
+    def _checked(self, name, image):
+        if self.cancelled.is_set():
+            return
+        self.model.pending.discard(name)
+        self.model.checked[name] = None if image is None else QIcon(QPixmap.fromImage(image))
+        # A filter change can move an item to another row or remove it completely.
+        if name in self.model.rows:
+            index = self.model.index(self.model.rows[name], 0)
+            self.model.dataChanged.emit(index, index, [Qt.DecorationRole])
+        if name == self.waiting:
+            self.waiting = None
+            self.chosen.emit(self.model.icon(name), name)

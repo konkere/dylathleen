@@ -276,7 +276,7 @@ class IconPickerPage(WorkspacePage):
 
     def _clear(self, source=None):
         if source != 'theme':
-            self.theme.grid.clearSelection()
+            self.theme.clear_selection()
         if source in (None, 'theme', 'automatic'):
             self.found.clearSelection()
         self.generation += 1
@@ -292,6 +292,10 @@ class IconPickerPage(WorkspacePage):
         self._choose(icon, 'automatic', self.icons.location(self.automatic) or 'automatic', self.i18n['icons.personal'])
 
     def _choose_theme(self, icon, name):
+        if icon is None:
+            self._clear('theme')
+            self._show(self.icons.icon(self.row), self.i18n['screenshots.image.loading'])
+            return
         self._choose(icon, 'theme', name, name)
 
     def _choose(self, icon, source, location, label):
