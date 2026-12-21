@@ -45,6 +45,8 @@ QGroupBox::title { subcontrol-origin: margin; left: 7px; padding: 0 4px; color: 
 QTabBar::tab { background: $soft; color: $muted; padding: ${gap}px ${inset}px; border-bottom: 2px solid transparent; }
 QTabBar::tab:hover { background: $hover; color: $text; }
 QTabBar::tab:selected { background: $surface; color: $text; border-bottom-color: $accent; }
+QTabBar#icon_categories::tab { padding: 3px 8px; }
+QTabBar#icon_categories QToolButton { padding: 0; border-radius: 0; }
 QTabBar::tab:disabled, QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled { color: $disabled; }
 QAbstractItemView { selection-background-color: $selected; selection-color: $text; }
 QProgressBar { background: $soft; border: 0; border-radius: 3px; max-height: 4px; }

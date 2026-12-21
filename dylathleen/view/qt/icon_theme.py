@@ -4,12 +4,22 @@ import os
 from html import escape
 from pathlib import Path
 from threading import Event
+from typing import NamedTuple
 
 from PyQt5.QtCore import QAbstractListModel, QModelIndex, QObject, QRunnable, QSize, Qt, QThreadPool, pyqtSignal
 from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QLabel, QLineEdit, QListView, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QLabel, QLineEdit, QListView, QTabBar, QVBoxLayout, QWidget
 
 from dylathleen.commons.desktop_entry import application_dirs
+
+
+CONTEXTS = ('applications', 'actions', 'devices', 'places', 'mimetypes', 'status', 'categories', 'emblems',
+            'emotes', 'animations', 'international', 'filesystems', 'stock', 'ui', 'other')
+
+
+class ThemeIcon(NamedTuple):
+    path: str
+    category: str
 
 
 def _index(roots, name):
@@ -19,10 +29,11 @@ def _index(roots, name):
             if path.is_file() and path.stat().st_size <= 1024 * 1024:
                 parser = configparser.ConfigParser(interpolation=None, strict=False)
                 parser.read(path, encoding='utf-8')
-                return parser['Icon Theme']
-        except (OSError, configparser.Error, KeyError, ValueError):
+                if 'Icon Theme' in parser:
+                    return parser
+        except (OSError, configparser.Error, ValueError):
             continue
-    return {}
+    return configparser.ConfigParser()
 
 
 def theme_files(theme, fallback, paths, cancelled):
@@ -37,16 +48,22 @@ def theme_files(theme, fallback, paths, cancelled):
             continue
         seen.add(name)
         index = _index(roots, name)
-        parents = [v.strip() for v in index.get('Inherits', '').split(',')]
+        header = index['Icon Theme'] if 'Icon Theme' in index else {}
+        parents = [v.strip() for v in header.get('Inherits', '').split(',')]
         pending[:0] = [v for v in parents if v and v not in seen]
         if len(seen) == 1:
             pending.extend((fallback, 'hicolor'))
-        folders = (index.get('Directories', '') + ',' + index.get('ScaledDirectories', '')).split(',')
+        folders = (header.get('Directories', '') + ',' + header.get('ScaledDirectories', '')).split(',')
         # Prefer scalable and large variants when Qt has no platform theme (e.g. offscreen).
         folders = sorted(set(p.strip() for p in folders), key=lambda p: ('scalable' not in p, '256' not in p, p))
         for folder in folders:
             if not folder or Path(folder).is_absolute() or '..' in Path(folder).parts:
                 continue
+            context = index.get(folder, 'Context', fallback='').strip().casefold()
+            if context == 'apps':
+                context = 'applications'
+            if context not in CONTEXTS:
+                context = 'other'
             for root in roots:
                 if cancelled.is_set():
                     return {}
@@ -56,7 +73,8 @@ def theme_files(theme, fallback, paths, cancelled):
                             base, suffix = os.path.splitext(entry.name)
                             if (suffix.lower() in ('.png', '.svg', '.xpm') and base not in files
                                     and entry.is_file()):
-                                files[base] = entry.path
+                                # Keep the category of the winning file across sizes and inherited themes.
+                                files[base] = ThemeIcon(entry.path, context)
                 except (OSError, ValueError):
                     continue
     return files
@@ -86,10 +104,11 @@ class ThemeModel(QAbstractListModel):
         self.names = []
         self.visible = []
 
-    def filter(self, text):
+    def filter(self, text, category):
         query = text.strip().casefold()
         self.beginResetModel()
-        self.visible = [name for name in self.names if query in name.casefold()]
+        self.visible = [name for name in self.names if (not category or self.files[name].category == category)
+                        and query in name.casefold()]
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -107,7 +126,7 @@ class ThemeModel(QAbstractListModel):
             return escape(name)
         if role == Qt.DecorationRole:
             icon = QIcon.fromTheme(name)
-            return QIcon(self.files[name]) if icon.isNull() else icon
+            return QIcon(self.files[name].path) if icon.isNull() else icon
 
 
 class ThemePicker(QWidget):
@@ -121,6 +140,14 @@ class ThemePicker(QWidget):
         self.started = False
         self.loaded = False
         self.i18n = i18n
+        self.categories = QTabBar()
+        self.categories.setObjectName('icon_categories')
+        self.categories.setAccessibleName(i18n['icons.context.categories'])
+        self.categories.setExpanding(False)
+        self.categories.setUsesScrollButtons(True)
+        self.categories.setElideMode(Qt.ElideNone)
+        self.categories.addTab(i18n['icons.context.all'])
+        self.categories.currentChanged.connect(self._filter)
         self.search = QLineEdit()
         self.search.setPlaceholderText(i18n['icons.search'])
         self.search.setAccessibleName(i18n['icons.search'])
@@ -147,7 +174,9 @@ class ThemePicker(QWidget):
         self.message.setAlignment(Qt.AlignCenter)
         self.grid.hide()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(4)
+        layout.addWidget(self.categories)
         layout.addWidget(self.search)
         layout.addWidget(self.message, 1)
         layout.addWidget(self.grid, 1)
@@ -165,12 +194,17 @@ class ThemePicker(QWidget):
         self.loaded = True
         self.model.files = files
         self.model.names = sorted(files, key=str.casefold)
-        self._filter(self.search.text())
+        present = {icon.category for icon in files.values()}
+        for category in CONTEXTS:
+            if category in present:
+                tab = self.categories.addTab(self.i18n['icons.context.' + category])
+                self.categories.setTabData(tab, category)
+        self._filter()
 
-    def _filter(self, text):
+    def _filter(self):
         if not self.loaded:
             return
-        self.model.filter(text)
+        self.model.filter(self.search.text(), self.categories.tabData(self.categories.currentIndex()))
         present = bool(self.model.visible)
         self.grid.setVisible(present)
         self.message.setVisible(not present)

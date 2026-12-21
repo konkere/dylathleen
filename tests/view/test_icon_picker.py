@@ -10,7 +10,7 @@ from requests import Response
 from PyQt5.QtCore import QMimeData, QPoint, QSize, Qt, QThreadPool, QUrl
 from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QIcon, QImage
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QFileDialog, QMenu, QPushButton
+from PyQt5.QtWidgets import QFileDialog, QMenu, QPushButton, QToolButton
 
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue, LaunchCommand
@@ -25,7 +25,7 @@ from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.gems.snap.snapd import SnapdClient
 from dylathleen.view.qt import icon_drop
 from dylathleen.view.qt.icon_picker import IconPickerPage
-from dylathleen.view.qt.icon_theme import theme_files
+from dylathleen.view.qt.icon_theme import CONTEXTS, ThemeIcon, theme_files
 from dylathleen.view.qt.inspector import LaunchIcon
 from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.view_model import PackageView
@@ -355,6 +355,98 @@ class IconPickerTest(IconWindowTest):
             self.assertEqual(url, self.icons.choice(self.first).location)
             self.assertEqual(png(Qt.red), self.original.read_bytes())
 
+    def test_categories_follow_the_winning_theme_file_including_scaled_and_missing_contexts(self):
+        root = self.directory / 'icons'
+        for theme, parent, folders in (
+                ('Primary', 'Parent', [('devices', 'Applications', ['app', 'shared']),
+                                       ('empty', 'Status', []), ('custom', 'Unknown', ['custom'])]),
+                ('Parent', '', [('apps', 'Devices', ['shared', 'drive']), ('scaled', 'MimeTypes', ['document'])]),
+                ('hicolor', '', [('no-context', '', ['fallback'])])):
+            index = [f'[Icon Theme]\nName={theme}\nInherits={parent}',
+                     'Directories=' + ','.join(folder for folder, _, _ in folders if folder != 'scaled'),
+                     'ScaledDirectories=scaled']
+            for folder, context, names in folders:
+                path = root / theme / folder
+                path.mkdir(parents=True)
+                index.append(f'[{folder}]\nSize=32')
+                if context:
+                    index.append('Context=' + context)
+                for name in names:
+                    (path / (name + '.png')).write_bytes(png(Qt.blue))
+            (root / theme / 'index.theme').write_text('\n'.join(index))
+        files = theme_files('Primary', '', [str(root)], Event())
+        self.assertEqual({'app': 'applications', 'shared': 'applications', 'drive': 'devices',
+                          'document': 'mimetypes', 'custom': 'other', 'fallback': 'other'},
+                         {name: icon.category for name, icon in files.items()})
+
+        self.window.i18n = I18n(*get_locale_keys('ru'), *get_locale_keys('en'))
+        page = self.open()
+        theme = page.theme
+        with patch('dylathleen.view.qt.icon_theme.theme_files', return_value=files):
+            page.tabs.setCurrentWidget(theme)
+            theme.search.setText('A')
+            self.wait_drop()
+        bar = theme.categories
+        self.assertEqual(['Все', 'Приложения', 'Устройства', 'Типы файлов', 'Прочие'],
+                         [bar.tabText(i) for i in range(bar.count())])
+        self.assertEqual(0, bar.currentIndex())
+        self.assertEqual(['app', 'fallback', 'shared'], theme.model.visible)
+        QTest.mouseClick(bar, Qt.LeftButton, pos=bar.tabRect(1).center())
+        self.assertEqual(['app', 'shared'], theme.model.visible)
+        QTest.keyClick(bar, Qt.Key_Right)
+        self.assertTrue(theme.message.isVisible())
+        self.assertEqual('A', theme.search.text())
+        bar.setCurrentIndex(4)
+        self.assertEqual(['fallback'], theme.model.visible)
+        bar.setCurrentIndex(0)
+        self.assertEqual(['app', 'fallback', 'shared'], theme.model.visible)
+        theme.search.clear()
+        grouped = []
+        for tab in range(1, bar.count()):
+            bar.setCurrentIndex(tab)
+            grouped.extend(theme.model.visible)
+        bar.setCurrentIndex(0)
+        self.assertEqual(sorted(files), sorted(grouped))
+        self.assertEqual(sorted(files), theme.model.visible)
+        self.assertFalse(page.save.isEnabled())
+
+    def test_category_arrows_scroll_only_the_second_row_and_inactive_pages_reclaim_its_height(self):
+        self.window.i18n = I18n(*get_locale_keys('ru'), *get_locale_keys('en'))
+        self.window.resize(820, 550)
+        page = self.open()
+        theme = page.theme
+        bar = theme.categories
+        initial = page.tabs.height()
+        files = {f'example-{key}': ThemeIcon(str(self.original), key) for key in CONTEXTS}
+        with patch('dylathleen.view.qt.icon_theme.theme_files', return_value=files):
+            page.tabs.setCurrentWidget(theme)
+            self.wait_drop()
+        QTest.qWait(30)
+        self.assertTrue(bar.isVisible())
+        self.assertLess(bar.geometry().bottom(), theme.search.y())
+        self.assertGreater(page.tabs.height(), initial)
+        arrows = {b.arrowType(): b for b in bar.findChildren(QToolButton) if b.isVisible()}
+        forward, back = arrows[Qt.RightArrow], arrows[Qt.LeftArrow]
+        self.assertFalse(back.isEnabled())
+        for _ in range(bar.count()):
+            if not forward.isEnabled():
+                break
+            QTest.mouseClick(forward, Qt.LeftButton)
+        self.assertTrue(back.isEnabled())
+        self.assertLess(bar.tabRect(bar.count() - 1).right(), back.x())
+        QTest.mouseClick(bar, Qt.LeftButton, pos=bar.tabRect(bar.count() - 1).center())
+        self.assertEqual(['example-other'], theme.model.visible)
+        self.assertEqual(0, page.form.horizontalScrollBar().maximum())
+        self.assertEqual(0, page.form.verticalScrollBar().maximum())
+        for tab in (2, 0):
+            page.tabs.setCurrentIndex(tab)
+            self.qt.processEvents()
+            self.assertFalse(bar.isVisible())
+            self.assertEqual(initial, page.tabs.height())
+        page.tabs.setCurrentWidget(theme)
+        self.assertEqual(['example-other'], theme.model.visible)
+        self.assertTrue(bar.isVisible())
+
     def test_theme_inheritance_search_preview_and_saved_pixels(self):
         root = self.directory / 'icons'
         for theme, parent, color in (('Primary', 'Parent', Qt.red), ('Parent', 'Primary', Qt.blue),
@@ -368,7 +460,7 @@ class IconPickerTest(IconWindowTest):
             (folder / 'shared.png').write_bytes(png(color))
         files = theme_files('Primary', '', [str(root)], Event())
         self.assertEqual({'Primary', 'Parent', 'hicolor', 'shared'}, set(files))
-        self.assertEqual(str(root / 'Primary/96x96/apps/shared.png'), files['shared'])
+        self.assertEqual(str(root / 'Primary/96x96/apps/shared.png'), files['shared'].path)
         self.addCleanup(QIcon.setThemeName, QIcon.themeName())
         self.addCleanup(QIcon.setThemeSearchPaths, QIcon.themeSearchPaths())
         QIcon.setThemeSearchPaths([str(root)])

@@ -24,7 +24,7 @@ def _card():
     card.setObjectName('preference')
     card.setAttribute(Qt.WA_StyledBackground)
     layout = QHBoxLayout(card)
-    layout.setContentsMargins(14, 8, 14, 8)
+    layout.setContentsMargins(14, 6, 14, 6)
     layout.setSpacing(14)
     return card
 
@@ -60,6 +60,7 @@ class IconPickerPage(WorkspacePage):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
         self.form = FormPage(self.i18n['icons.change'], self.i18n)
+        self.form.rows.setContentsMargins(14, 6, 14, 6)
         self.form.rows.setSpacing(6)
         layout.addWidget(self.form)
         self._header()
@@ -189,9 +190,13 @@ class IconPickerPage(WorkspacePage):
 
     def _fit_sources(self):
         # Reserve the current icon, preview and footer. Only the results scroll inside the grid.
+        # QTabWidget includes inactive pages in its minimum height.
+        system = self.tabs.currentWidget() is self.theme
+        self.theme.categories.setVisible(system)
         height = self.tabs.minimumSizeHint().height()
-        if self.tabs.currentWidget() is self.theme or (self.tabs.currentIndex() == 0 and self.found.count()):
-            height = max(height, self.height() - 390)
+        if system or (self.tabs.currentIndex() == 0 and self.found.count()):
+            extra = self.theme.categories.sizeHint().height() + self.theme.layout().spacing() if system else 0
+            height = max(height, self.height() - 390 + extra)
         self.tabs.setFixedHeight(height)
 
     def _preview(self):
