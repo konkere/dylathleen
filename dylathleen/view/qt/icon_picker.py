@@ -1,16 +1,20 @@
 """Edit a per-installation icon without modifying the package view until confirmation."""
+from html import escape
 from pathlib import Path
+from threading import Event
 
-from PyQt5.QtCore import QSize, Qt, QThreadPool
+from PyQt5.QtCore import QSize, Qt, QThreadPool, QTimer
 from PyQt5.QtGui import QIcon, QPixmap
-from PyQt5.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
+                             QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 
 from dylathleen.commons.icon_choices import icon_key
 from dylathleen.commons.icons import PREVIEW_SIDE
 from dylathleen.view.qt.dialog import DialogButton, add_dialog_buttons
+from dylathleen.view.qt.icon_candidates import CandidateResults, FindCandidates
 from dylathleen.view.qt.icon_drop import DropResult, IconDropTarget, ReadDrop
 from dylathleen.view.qt.icon_theme import ThemePicker
-from dylathleen.view.qt.inspector import ICON_AREA, NAMES
+from dylathleen.view.qt.inspector import ICON_AREA, NAMES, WrappedLabel
 from dylathleen.view.qt.pages import WorkspacePage
 from dylathleen.view.qt.settings_form import FormLabel, FormPage
 
@@ -45,6 +49,9 @@ class IconPickerPage(WorkspacePage):
         self.selection = None
         self.resetting = False
         self.generation = 0
+        self.cancelled = Event()
+        self.discovering = False
+        self.results = None
         self.result = DropResult()
         self.result.loaded.connect(self._loaded, Qt.QueuedConnection)
         self.icons.changed.connect(self._updated)
@@ -63,6 +70,7 @@ class IconPickerPage(WorkspacePage):
         self._updated(row)
         if dropped is not None:
             self._drop(dropped)
+        QTimer.singleShot(0, self._find)
 
     def _header(self):
         widget = _card()
@@ -88,13 +96,29 @@ class IconPickerPage(WorkspacePage):
     def _sources(self):
         self.tabs = QTabWidget()
         found = QWidget()
-        layout = QHBoxLayout(found)
+        stack = QVBoxLayout(found)
+        stack.setContentsMargins(8, 5, 8, 5)
+        layout = QHBoxLayout()
+        stack.addLayout(layout)
         self.candidate = QPushButton(self.i18n['icons.pin'])
-        self.candidate.setIconSize(QSize(40, 40))
+        self.candidate.setIconSize(QSize(32, 32))
         self.candidate.clicked.connect(self._pin)
         layout.addWidget(self.candidate)
-        self.origin = FormLabel('', 'hint')
+        # A tab can be laid out at zero width before it is shown. Do not retain that
+        # provisional wrapped height as a minimum for every other tab.
+        self.origin = WrappedLabel('', 'hint')
         layout.addWidget(self.origin, 1, Qt.AlignVCenter)
+        self.found = QListWidget()
+        self.found.setObjectName('icon_results')
+        self.found.setAccessibleName(self.i18n['icons.found'])
+        self.found.setIconSize(QSize(32, 32))
+        self.found.setMinimumHeight(42)
+        self.found.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.found.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.found.setTextElideMode(Qt.ElideMiddle)
+        self.found.itemSelectionChanged.connect(self._select_found)
+        self.found.hide()
+        stack.addWidget(self.found, 1)
         self.tabs.addTab(found, self.i18n['icons.found'])
         self.theme = ThemePicker(self.i18n)
         self.theme.chosen.connect(self._choose_theme)
@@ -106,11 +130,58 @@ class IconPickerPage(WorkspacePage):
         self.browse = QPushButton(self.i18n['icons.browse'])
         self.browse.clicked.connect(self._browse)
         file_layout.addWidget(self.browse)
-        file_layout.addWidget(FormLabel(self.i18n['icons.drop']), 1, Qt.AlignVCenter)
+        file_layout.addWidget(WrappedLabel(self.i18n['icons.drop']), 1, Qt.AlignVCenter)
         self.target.dropped.connect(self._drop)
         self.tabs.addTab(self.target, self.i18n['icons.file'])
         self.tabs.currentChanged.connect(self._fit_sources)
+        self.tabs.currentChanged.connect(self._find)
         self.form.rows.addWidget(self.tabs)
+
+    def _find(self):
+        if self.results is not None or self.tabs.currentIndex() != 0 or self.host.current_page is not self:
+            return
+        self.results = CandidateResults()
+        self.results.found.connect(self._add_candidate, Qt.QueuedConnection)
+        self.results.finished.connect(self._discovered, Qt.QueuedConnection)
+        self.discovering = True
+        self._updated(self.row)
+        job = FindCandidates(self.row.model, self.icons, self.results, self.cancelled,
+                             self.icons.location(self.automatic))
+        QThreadPool.globalInstance().start(job)
+
+    def _source_label(self, kind):
+        if kind in ('snapd', 'appstream'):
+            return 'snapd' if kind == 'snapd' else 'AppStream'
+        key = {'file': 'icons.file', 'drop': 'icons.image', 'theme': 'icons.system',
+               'desktop': 'launch.desktop', 'local': 'icons.local', 'repository': 'repository',
+               'catalogue': 'icons.catalogue'}.get(kind, 'icons.personal')
+        return self.i18n[key].capitalize() if kind == 'repository' else self.i18n[key]
+
+    def _add_candidate(self, kind, location, image):
+        if self.cancelled.is_set() or self.saving or location == self.icons.location(self.automatic):
+            return
+        icon = QIcon.fromTheme(location) if image is None else QIcon(QPixmap.fromImage(image))
+        if icon.isNull() or icon.pixmap(32, 32).isNull():
+            return
+        label = f'{self._source_label(kind)} · {location}'
+        item = QListWidgetItem(icon, label)
+        item.setToolTip(escape(label))
+        item.setData(Qt.UserRole, (kind, location))
+        self.found.addItem(item)
+        self.found.show()
+        self._fit_sources()
+
+    def _discovered(self):
+        if not self.cancelled.is_set():
+            self.discovering = False
+            self._updated(self.row)
+
+    def _select_found(self):
+        items = self.found.selectedItems()
+        if items:
+            item = items[0]
+            kind, location = item.data(Qt.UserRole)
+            self._choose(item.icon(), kind, location, item.text())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -119,7 +190,7 @@ class IconPickerPage(WorkspacePage):
     def _fit_sources(self):
         # Reserve the current icon, preview and footer. Only the results scroll inside the grid.
         height = self.tabs.minimumSizeHint().height()
-        if self.tabs.currentWidget() is self.theme:
+        if self.tabs.currentWidget() is self.theme or (self.tabs.currentIndex() == 0 and self.found.count()):
             height = max(height, self.height() - 390)
         self.tabs.setFixedHeight(height)
 
@@ -177,29 +248,32 @@ class IconPickerPage(WorkspacePage):
         current = self.icons.icon(self.row)
         self._pixmap(current, self.current)
         location = self.icons.location(self.row)
-        source = 'icons.default' if current is self.icons.placeholder else 'icons.auto'
+        source = self.i18n['icons.default' if current is self.icons.placeholder else 'icons.auto']
         if choice:
-            source = {'file': 'icons.file', 'drop': 'icons.image',
-                      'theme': 'icons.system'}.get(choice.source, 'icons.personal')
+            source = self._source_label(choice.source)
             if choice.source == 'drop':
                 location = self.icons.choices.directory / choice.filename
-        self.source.setText(f"{self.i18n['source'].capitalize()} · {self.i18n[source]}")
+        self.source.setText(f"{self.i18n['source'].capitalize()} · {source}")
         self.path.setText(f"{self.i18n['inspector.path']} · {location or '—'}")
         self.reset.setEnabled(choice is not None)
         auto = self.icons.icon(self.automatic)
         available = auto is not self.icons.placeholder
         self.candidate.setEnabled(available)
         self.candidate.setIcon(auto if available else QIcon())
-        self.origin.setText((self.icons.location(self.automatic) or self.i18n['icons.auto'])
-                            if available else self.i18n['icons.default'])
+        self.origin.setText((self.icons.location(self.automatic) or self.i18n['icons.auto']) if available
+                            else self.i18n['screenshots.image.loading' if self.discovering else 'icons.empty'])
+        self.candidate.setVisible(available or not self.found.count())
+        self.origin.setVisible(available or not self.found.count())
         if self.resetting:
             self._show(auto, self.i18n['icons.auto'])
         elif not self.generation:
-            self._show(current, self.i18n[source])
+            self._show(current, source)
 
-    def _clear(self, *, keep_theme=False):
-        if not keep_theme:
+    def _clear(self, source=None):
+        if source != 'theme':
             self.theme.grid.clearSelection()
+        if source in (None, 'theme', 'automatic'):
+            self.found.clearSelection()
         self.generation += 1
         self.selection = None
         self.resetting = False
@@ -216,7 +290,7 @@ class IconPickerPage(WorkspacePage):
         self._choose(icon, 'theme', name, name)
 
     def _choose(self, icon, source, location, label):
-        self._clear(keep_theme=source == 'theme')
+        self._clear(source)
         image = icon.pixmap(PREVIEW_SIDE, PREVIEW_SIDE).toImage()
         if image.isNull():
             self._show(self.icons.icon(self.row), self.i18n['icons.invalid'])
@@ -287,6 +361,7 @@ class IconPickerPage(WorkspacePage):
         if self.saving:
             return False
         self.theme.cancelled.set()
+        self.cancelled.set()
         if self.automatic is not self.row:
             self.icons.release_preview(self.automatic)
         return True

@@ -82,6 +82,31 @@ class ReleaseIconTest(TestCase):
                 token.assert_not_called()
                 self.assertIn('256x256', get.call_args.args[0])
 
+    def test_manual_logos_do_not_change_automatic_cache_or_cross_the_release(self):
+        tree = [blob(path) for path in ('logo.png', 'site/tool-logo.svg', 'shot.png', '../logo.png',
+                                        'tool.desktop', 'assets/logo.exe', 'other/tool.png', 'plugin/icon.png')]
+        responses = [response(dict(tree=tree, truncated=False)), response(DESKTOP),
+                     response(b'first'), response(b'second'), response(b'third')]
+        with patch('requests.Session.get', side_effect=responses) as get:
+            results = list(self.source.alternatives(4096, self.cancelled))
+        self.assertEqual(['github.com/user/repo@v1/' + path for path in
+                          ('other/tool.png', 'logo.png', 'site/tool-logo.svg')], [path for path, _ in results])
+        self.assertTrue(all('v1' in str(call) and not call.kwargs['allow_redirects'] for call in get.call_args_list))
+        self.assertFalse(self.source.path.exists())
+        self.assertFalse(self.source.path.with_suffix('.missing').exists())
+
+    def test_manual_readme_fallback_rejects_foreign_images_and_parent_paths(self):
+        body = (b'![Logo](./logo.png) <source srcset=".github/assets/logo-dark.svg"> ![other](../logo.svg) '
+                b'<img src=".github/assets/../../../logo.svg"> <img src=".git/logo.svg"> '
+                b'<img src="https://example.invalid/logo.png"> ![other](//server/icon.svg)')
+        with patch('requests.Session.get', side_effect=[response(dict(tree=[], truncated=True)),
+                                                       response(body), response(b'one'), response(b'two')]) as get:
+            results = list(self.source.alternatives(4096, self.cancelled))
+        self.assertEqual([b'one', b'two'], [content for _, content in results])
+        self.assertEqual(4, get.call_count)
+        self.assertTrue(all(call.args[0].startswith('https://raw.githubusercontent.com/user/repo/refs/tags/v1/')
+                            for call in get.call_args_list[1:]))
+
     def test_logo_alone_competing_icons_and_unsafe_desktops_are_ineligible(self):
         files = {'tool.desktop': DESKTOP, LOGO: b'image', 'assets/logo.svg': b'logo', 'README.md': b'logo'}
         for paths in (['assets/logo.svg', 'README.md'], [*files, 'extra/tool.desktop'],

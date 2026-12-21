@@ -572,3 +572,5 @@ icons.failed=No se pudo guardar el icono. Inténtalo de nuevo o cancela el cambi
 icons.browse=Elegir archivo…
 icons.search=Buscar por nombre
 icons.empty=No se encontraron iconos
+icons.local=Archivo local
+icons.catalogue=Catálogo

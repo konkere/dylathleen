@@ -572,3 +572,5 @@ icons.failed=Symbol konnte nicht gespeichert werden. Erneut versuchen oder abbre
 icons.browse=Datei auswählen…
 icons.search=Nach Namen suchen
 icons.empty=Keine Symbole gefunden
+icons.local=Lokale Datei
+icons.catalogue=Katalog

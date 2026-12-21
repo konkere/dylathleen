@@ -572,3 +572,5 @@ icons.failed=Impossibile salvare l’icona. Riprova o annulla la modifica.
 icons.browse=Scegli file…
 icons.search=Cerca per nome
 icons.empty=Nessuna icona trovata
+icons.local=File locale
+icons.catalogue=Catalogo

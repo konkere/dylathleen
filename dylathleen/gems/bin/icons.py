@@ -79,6 +79,32 @@ def icon_path(paths, binary, read, *, repository=False):
             return sources[0]
 
 
+def _artwork_path(path):
+    # Some projects keep README logos in .github/assets. Never widen automatic tree matching.
+    return safe_path(path.removeprefix('.github/assets/'))
+
+
+def _manual_paths(paths, release, read):
+    """Only explicit user selection may promote a logo to an application icon."""
+    names = {release.binary.casefold(), release.project.split('/')[-1].casefold()}
+    for path in sorted(p for p in paths if PurePosixPath(p).name == release.binary + '.desktop')[:3]:
+        name = desktop_name(read(path, DESKTOP_LIMIT), release.binary)
+        if name:
+            names.add(name.removesuffix('.png').removesuffix('.svg').casefold())
+    matches = []
+    for path in paths:
+        file = PurePosixPath(path)
+        if file.suffix.lower() not in ('.png', '.svg') or not _artwork_path(path):
+            continue
+        stem = file.stem.casefold()
+        tokens = set(re.split('[-_.]', stem))
+        # A generic icon in a sibling component need not represent the installed command.
+        assets = file.parent.name in ('', 'images', 'img', 'icons', 'assets', 'branding', 'resources', 'pixmaps')
+        if stem in names or (tokens & {'logo', 'icon'} and (assets or tokens & names)):
+            matches.append((stem not in names, 'logo' not in stem, len(file.parts), path))
+    return [match[-1] for match in sorted(matches)]
+
+
 @dataclass(frozen=True)
 class ReleaseIcon:
     host: str
@@ -142,6 +168,32 @@ class ReleaseIcon:
 
     def invalid_image(self):
         self._mark(self.path.with_suffix('.error'))
+
+    def alternatives(self, limit, cancelled):
+        """Bounded, anonymous reads of this tag only. Leave the automatic cache untouched."""
+        with requests.Session() as session:
+            session.trust_env = False
+            api = IconRepository(self, session, limit, cancelled)
+            try:
+                paths = api.tree()
+            except ValueError:
+                # Large trees can exceed the response limit. Only follow relative image
+                # references in the tagged README, never arbitrary links or branch URLs.
+                if cancelled.is_set():
+                    return
+                body = api.read('README.md', DESKTOP_LIMIT).decode('utf-8')
+                pattern = r'''(?:!\[[^\]]*\]\(|src(?:set)?=["'])(?:\./)?([\w./+-]+\.(?:png|svg))(?=["')\s])'''
+                paths = {v for v in re.findall(pattern, body, re.I) if _artwork_path(v)}
+            remaining = limit
+            for path in _manual_paths(paths, self, api.read)[:6]:
+                if cancelled.is_set() or remaining <= 0 or monotonic() >= api.deadline:
+                    return
+                try:
+                    content = api.read(path, remaining, artwork=True)
+                except (ValueError, requests.RequestException):
+                    continue
+                remaining -= len(content)
+                yield f'{self.host}/{self.project}@{self.tag}/{path}', content
 
     @staticmethod
     def _mark(marker):
@@ -209,8 +261,8 @@ class IconRepository:
                 break
         raise ValueError('Incomplete repository tree')
 
-    def read(self, path, limit):
-        if not safe_path(path):
+    def read(self, path, limit, *, artwork=False):
+        if not (_artwork_path(path) if artwork else safe_path(path)):
             raise ValueError('Invalid repository path')
         tag = self.release.tag
         if self.github:

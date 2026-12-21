@@ -45,6 +45,9 @@ class RepositorySource(Protocol):
     def download(self, limit: int, cancelled: Event) -> bytes | None:
         ...
 
+    def alternatives(self, limit: int, cancelled: Event) -> Iterator[tuple[str, bytes]]:
+        ...
+
     def store(self, content: bytes):
         ...
 

@@ -577,3 +577,5 @@ icons.failed=Cannot save the icon. Try again or cancel the change.
 icons.browse=Choose file…
 icons.search=Search by name
 icons.empty=No icons found
+icons.local=Local file
+icons.catalogue=Catalogue

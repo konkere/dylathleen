@@ -577,3 +577,5 @@ icons.failed=Не удалось сохранить значок. Повтори
 icons.browse=Выбрать файл…
 icons.search=Поиск по имени
 icons.empty=Значки не найдены
+icons.local=Локальный файл
+icons.catalogue=Каталог

@@ -572,3 +572,5 @@ icons.failed=Simge kaydedilemedi. Yeniden deneyin veya değişikliği iptal edin
 icons.browse=Dosya seç…
 icons.search=Ada göre ara
 icons.empty=Simge bulunamadı
+icons.local=Yerel dosya
+icons.catalogue=Katalog

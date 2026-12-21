@@ -6,19 +6,29 @@ from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
 
+from requests import Response
 from PyQt5.QtCore import QMimeData, QPoint, QSize, Qt, QThreadPool, QUrl
 from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QIcon, QImage
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QFileDialog, QMenu, QPushButton
 
-from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE
+from dylathleen.commons.app_launch import ApplicationLauncher
+from dylathleen.commons.desktop_entry import DesktopCatalogue, LaunchCommand
 from dylathleen.commons.icon_import import import_image
+from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE
 from dylathleen.context import apply_style_sheet, set_theme
+from dylathleen.gems.appimage.model import AppImage
+from dylathleen.gems.bin.icons import ReleaseIcon
+from dylathleen.gems.bin.model import BinApplication
+from dylathleen.gems.debget.model import DebGetApplication
+from dylathleen.gems.snap.model import SnapApplication
+from dylathleen.gems.snap.snapd import SnapdClient
 from dylathleen.view.qt import icon_drop
 from dylathleen.view.qt.icon_picker import IconPickerPage
 from dylathleen.view.qt.icon_theme import theme_files
 from dylathleen.view.qt.inspector import LaunchIcon
 from dylathleen.view.qt.package_table_model import PackageColumn
+from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from dylathleen.view.util.translation import I18n, get_locale_keys
 from tests.view.test_application_icons import IconWindowTest, center, png, sized_png
@@ -85,6 +95,16 @@ class IconPickerTest(IconWindowTest):
     def wait_drop(self):
         self.assertTrue(QThreadPool.globalInstance().waitForDone(2500))
         self.qt.processEvents()
+
+    def alternatives(self, model):
+        self.first = PackageView(model, self.window.i18n)
+        self.table.update_packages([self.first])
+        self.table.selectRow(0)
+        self.settle()
+        page = self.open()
+        self.wait_drop()
+        self.assertFalse(page.discovering)
+        return page
 
     def drop(self, target, payload):
         mime = QMimeData()
@@ -203,6 +223,138 @@ class IconPickerTest(IconWindowTest):
         self.assertEqual(str(vector), self.icons.choice(self.first).location)
         self.check_row(Qt.blue)
 
+    def test_ambiguous_desktop_icons_are_manual_choices_without_selecting_a_launcher(self):
+        package = DebGetApplication('demo', None, ('1', 'installed'), 'github', None, {})
+        package.architecture = 'amd64'
+        files = []
+        for name, color in (('main', Qt.red), ('tray', Qt.blue), ('also-tray', Qt.blue)):
+            path = self.directory / (name + '.desktop')
+            icon = self.directory / (name.removeprefix('also-') + '.png')
+            icon.write_bytes(png(color))
+            path.write_text(f'[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/true\nIcon={icon}\n')
+            files.append(str(path))
+        ApplicationLauncher({}).populate(package, DesktopCatalogue((self.directory,)), {}, files=files)
+        self.assertIsNone(package.get_local_icons())
+        page = self.alternatives(package)
+        self.assertEqual(2, page.found.count())
+        self.assertIs(self.icons.placeholder, self.icons.icon(self.first))
+        self.assertFalse(page.save.isEnabled())
+        for i in range(page.found.count()):
+            item = page.found.item(i)
+            self.assertIn(self.window.i18n['launch.desktop'], item.text())
+            if 'tray.png' in item.text():
+                page.found.setCurrentItem(item)
+        self.assertEqual(Qt.blue, center(page.large.pixmap()))
+        self.assertEqual(Qt.blue, center(page.small.pixmap()))
+        self.assertIsNone(self.icons.choice(self.first))
+        page.save.click()
+        self.finish_choices()
+        self.assertEqual('desktop', self.icons.choice(self.first).source)
+        self.assertEqual(str(self.directory / 'tray.png'), self.icons.choice(self.first).location)
+        self.assertIsNone(package.get_local_icons())
+        self.assertFalse(package.can_be_run())
+        self.check_row(Qt.blue)
+
+    def test_repository_candidates_respect_offline_and_do_not_replace_automatic_icon(self):
+        package = BinApplication('/usr/bin/demo', {'url': 'github.com/example/demo', 'version': 'v1'},
+                                 False, self.window.i18n)
+        location = 'github.com/example/demo@v1/logo.png'
+        self.table.icon_cache.set_expiration(60)
+        with (patch('dylathleen.gems.bin.icons.CACHE_DIR', str(self.directory)),
+              patch.object(ReleaseIcon, 'alternatives', return_value=[(location, png(Qt.red))]) as alternatives,
+              patch.object(ReleaseIcon, 'download') as download):
+            page = self.alternatives(package)
+            self.assertEqual(0, page.found.count())
+            page.cancel.click()
+            self.window.context.internet_checker.offline = True
+            self.table.set_download_icons(True)
+            page = self.open()
+            self.wait_drop()
+            alternatives.assert_not_called()
+            page.cancel.click()
+            self.window.context.internet_checker.offline = False
+            page = self.open()
+            self.wait_drop()
+            self.assertEqual(1, page.found.count())
+            page.found.setCurrentRow(0)
+            self.assertIn(location, page.status.text())
+            self.assertEqual(Qt.red, center(page.small.pixmap()))
+            page.cancel.click()
+            self.assertIsNone(self.icons.choice(self.first))
+            self.assertIs(self.icons.placeholder, self.icons.icon(self.first))
+            self.window.context.internet_checker.offline = True
+            page = self.open()
+            self.wait_drop()
+            self.assertEqual(1, page.found.count())
+            alternatives.assert_called_once()
+            download.assert_not_called()
+
+    def test_flatpak_alternatives_keep_the_scope_and_branch_of_the_selected_installation(self):
+        root = self.directory / 'flatpak'
+        model = self.first.model
+        branch = root / 'app' / model.id / model.arch / model.branch
+        active = branch / ('a' * 64)
+        path = active / 'files/share/app-info/icons/flatpak/128x128' / (model.id + '.png')
+        path.parent.mkdir(parents=True)
+        path.write_bytes(png(Qt.blue))
+        (branch / 'active').symlink_to(active)
+        with patch.dict(os.environ, FLATPAK_SYSTEM_DIR=str(root), FLATPAK_USER_DIR=str(self.directory / 'empty')):
+            page = self.alternatives(model)
+            self.assertEqual(Qt.green, center(page.current.pixmap()))
+            self.assertEqual(1, page.found.count())
+            page.found.setCurrentRow(0)
+            self.assertIn('AppStream', page.status.text())
+            self.assertEqual(Qt.blue, center(page.large.pixmap()))
+            page.cancel.click()
+            self.assertEqual(0, self.alternatives(self.other.model).found.count())
+
+    def test_snap_uses_only_validated_desktops_of_its_instance(self):
+        active = self.directory / 'player/42'
+        active.mkdir(parents=True)
+        (active.parent / 'current').symlink_to(active)
+        model = SnapApplication(name='player', id='store', app=True, installed=True, rev='42',
+                                icon_url='/v2/icons/player/icon')
+        commands = []
+        for name, instance in (('one', 'player'), ('two', 'another')):
+            path = active / (name + '.png')
+            path.write_bytes(png(Qt.blue))
+            entry = self.directory / (name + '.desktop')
+            entry.write_text(f'[Desktop Entry]\nType=Application\nIcon={path}\n'
+                             f'X-SnapInstanceName={instance}\nX-SnapAppName={name}\n')
+            commands.append((name, LaunchCommand((), False, 'snap', str(entry), selector='player.' + name)))
+        model.launch_choices = tuple(commands)
+        with (patch('dylathleen.api.abstract.model.CACHE_DIR', str(self.directory)),
+              patch('dylathleen.gems.snap.snap.SNAP_MOUNTS', (self.directory,)),
+              patch('dylathleen.gems.snap.icons.DESKTOP_DIR', self.directory),
+              patch.object(SnapdClient, 'icon', return_value=png(Qt.red)) as socket):
+            page = self.alternatives(model)
+            socket.assert_called_once()
+            self.assertEqual(Qt.red, center(page.current.pixmap()))
+            self.assertEqual(1, page.found.count())
+            self.assertIn('one.png', page.found.item(0).text())
+
+    def test_appimage_catalogue_alternative_never_overwrites_the_bundled_icon(self):
+        url = 'https://appimage.github.io/database/Test/icons/demo.png'
+        model = AppImage(name='Demo', installed=True, install_id='demo', icon_path=str(self.original),
+                         url_icon=url, i18n=self.window.i18n)
+        response = Response()
+        response.status_code = 200
+        response._content = png(Qt.blue)
+        response._content_consumed = True
+        self.table.set_download_icons(True)
+        with patch('requests.Session.get', return_value=response) as get:
+            page = self.alternatives(model)
+            self.assertEqual(1, page.found.count())
+            self.assertEqual(url, get.call_args.args[0])
+            self.assertFalse(get.call_args.kwargs['allow_redirects'])
+            page.found.setCurrentRow(0)
+            self.assertEqual(Qt.blue, center(page.large.pixmap()))
+            self.assertEqual(Qt.red, center(page.current.pixmap()))
+            page.save.click()
+            self.finish_choices()
+            self.assertEqual(url, self.icons.choice(self.first).location)
+            self.assertEqual(png(Qt.red), self.original.read_bytes())
+
     def test_theme_inheritance_search_preview_and_saved_pixels(self):
         root = self.directory / 'icons'
         for theme, parent, color in (('Primary', 'Parent', Qt.red), ('Parent', 'Primary', Qt.blue),
@@ -298,6 +450,23 @@ class IconPickerTest(IconWindowTest):
         page.cancel.click()
         self.window.show_icon_picker(self.row())
         self.assertIsNone(self.window.current_page)
+
+    def test_switch_to_file_before_first_layout_does_not_keep_provisional_path_height(self):
+        long_path = self.directory / ('application-' * 10 + '.png')
+        long_path.write_bytes(png(Qt.blue))
+        self.first.model.get_disk_icon_path.return_value = str(long_path)
+        self.icons.request(self.first)
+        self.settle()
+        self.window.i18n = I18n(*get_locale_keys('ru'), *get_locale_keys('en'))
+        self.window.show_icon_picker(self.first)
+        page = self.window.current_page
+        page.tabs.setCurrentWidget(page.target)
+        QTest.qWait(50)
+        self.assertIn(str(long_path), page.path.text())
+        self.assertEqual(0, page.form.verticalScrollBar().maximum())
+        self.assertEqual(0, page.form.horizontalScrollBar().maximum())
+        self.assertTrue(page.form.viewport().rect().contains(
+            page.large.mapTo(page.form.viewport(), page.large.rect().bottomRight())))
 
     def test_layout_in_both_languages_and_every_theme(self):
         self.addCleanup(self.qt.setPalette, self.qt.palette())

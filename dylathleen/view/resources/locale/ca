@@ -572,3 +572,5 @@ icons.failed=No es pot desar la icona. Torneu-ho a provar o cancel·leu el canvi
 icons.browse=Tria un fitxer…
 icons.search=Cerca per nom
 icons.empty=No s’ha trobat cap icona
+icons.local=Fitxer local
+icons.catalogue=Catàleg

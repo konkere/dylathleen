@@ -572,3 +572,5 @@ icons.failed=无法保存图标。请重试或取消更改。
 icons.browse=选择文件…
 icons.search=按名称搜索
 icons.empty=未找到图标
+icons.local=本地文件
+icons.catalogue=目录

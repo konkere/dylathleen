@@ -572,3 +572,5 @@ icons.failed=Impossible d’enregistrer l’icône. Réessayez ou annulez la mod
 icons.browse=Choisir un fichier…
 icons.search=Rechercher par nom
 icons.empty=Aucune icône trouvée
+icons.local=Fichier local
+icons.catalogue=Catalogue
