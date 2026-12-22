@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 from dataclasses import asdict
 from hashlib import sha256
@@ -12,7 +13,7 @@ from dylathleen.commons import menu_icons
 from dylathleen.commons.desktop_entry import unescape
 from dylathleen.commons.icon_choices import icon_key, _read
 from dylathleen.commons.icons import MAX_LOCAL_BYTES
-from dylathleen.commons.menu_entries import directories, read_source
+from dylathleen.commons.menu_entries import directories, Entry, LIMIT, read_source
 from dylathleen.commons.window_files import folder, INSTANCE, Overrides, SIZES, theme
 from dylathleen.commons.window_target import identify
 
@@ -72,6 +73,38 @@ def _instance(target, windows, previous, candidates):
 _FIELD = re.compile(r'^\s*(Icon(?:\[[^]]+\])?|StartupWMClass)\s*=\s*(.*?)\s*$', re.M)
 
 
+def _scan_entry(path):
+    # This is a veto list, never a trusted source for a command or a copy.
+    # Older private profiles can contain unrelated world-writable launchers.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= LIMIT:
+            raise Limited('shared')
+        data = stream.read(LIMIT + 1)
+        if (len(data) != before.st_size or b'\0' in data
+                or before.st_ctime_ns != os.fstat(stream.fileno()).st_ctime_ns):
+            raise Limited('shared')
+        return data
+
+
+def _same_export(path, data, target):
+    # A pinned XFCE copy may predate file forwarding in the current export.
+    # Only exempt its StartupWMClass. Icon fields always veto a shared name.
+    if target.backend != 'flatpak' or path.is_symlink() or read_source(path) != data:
+        return False
+    pinned = Entry.parse(path, data)
+    if pinned.fields.get('X-XFCE-Source') != target.desktop.as_uri():
+        return False
+    original = Entry.parse(target.desktop, read_source(target.desktop))
+    app = original.fields.get('X-Flatpak')
+    if not app or pinned.fields.get('X-Flatpak') != app:
+        return False
+    args = original.argv
+    if args[-4:] == ('--file-forwarding', app, '@@u', '@@'):
+        args = (*args[:-4], app)
+    return pinned.argv in (args, original.argv)
+
+
 def _consumers(name, target, choice):
     roots = directories()
     config = Path(os.getenv('XDG_CONFIG_HOME') or Path.home() / '.config')
@@ -97,11 +130,13 @@ def _consumers(name, target, choice):
                 if not entry.endswith('.desktop'):
                     continue
                 path = Path(parent) / entry
-                for field, raw in _FIELD.findall(read_source(path).decode()):
+                data = _scan_entry(path)
+                for field, raw in _FIELD.findall(data.decode()):
                     value = unescape(raw)
                     if field == 'StartupWMClass':
                         if value.casefold() in claimed and path not in allowed:
-                            raise Limited('shared')
+                            if root != config / 'xfce4/panel' or not _same_export(path, data, target):
+                                raise Limited('shared')
                     elif value in icons:
                         raise Limited('shared')
 

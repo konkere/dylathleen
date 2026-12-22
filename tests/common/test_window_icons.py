@@ -193,6 +193,41 @@ class WindowSyncTest(TestCase):
             path.unlink()
         self.assertFalse(theme().exists())
 
+    def test_unrelated_writable_launcher_is_scanned_but_never_copied(self):
+        path = self.root / 'data/applications/other.desktop'
+        path.parent.mkdir(parents=True)
+        path.write_text('[Desktop Entry]\nIcon=Other\n')
+        path.chmod(0o666)
+        self.save()
+        self.assertEqual('ready', self.sync())
+        path.write_text('[Desktop Entry]\nIcon=Demo\n')
+        self.assertEqual('shared', self.sync())
+        self.assertFalse(self.path.exists())
+        self.assertEqual('[Desktop Entry]\nIcon=Demo\n', path.read_text())
+
+    def test_pinned_flatpak_copy_must_match_export_and_keep_independent_icon(self):
+        from dylathleen.commons.window_icons import _consumers, Limited
+        from dylathleen.commons.window_target import Target
+
+        source = self.root / 'lower/applications/org.test.Demo.desktop'
+        source.parent.mkdir(parents=True)
+        pinned = self.root / 'config/xfce4/panel/launcher-8/pinned.desktop'
+        pinned.parent.mkdir(parents=True)
+        common = ('[Desktop Entry]\nName=Demo\nType=Application\nX-Flatpak=org.test.Demo\n'
+                  'StartupWMClass=demo\nIcon=org.test.Demo\n'
+                  'Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=demo ')
+        source.write_text(common + '--file-forwarding org.test.Demo @@u %U @@\n')
+        copy = common + f'org.test.Demo\nX-XFCE-Source={source.as_uri()}\n'
+        pinned.write_text(copy)
+        target = Target('flatpak', self.root, source, 'demo')
+        choice = self.save()
+        _consumers('demo', target, choice)
+        for data in (copy.replace('stable', 'beta'), copy.replace('file:', 'other:'),
+                     copy.replace('Icon=org.test.Demo', 'Icon=demo'), copy + '[Desktop Action A]\nIcon=demo\n'):
+            pinned.write_text(data)
+            with self.assertRaises(Limited):
+                _consumers('demo', target, choice)
+
     def test_broken_link_and_higher_priority_theme_are_preserved(self):
         self.save()
         link = theme().parent / 'Demo.png'
