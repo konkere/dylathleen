@@ -69,6 +69,18 @@ Cloudsmith provides free hosting for the [Dylath-Leen package repository](https:
 - Mark the updates you want and review them in a single confirmation across formats. Selecting several rows also lets you mark applicable updates, clear their marks or review removal of the selected installed applications. The operation panel shows results and logs. During bulk updates it shows progress for the current package or group and for the entire queue. Transfer size and speed appear when the backend reports them.
 - Open **Backend actions** in the navigator for common actions or select an individual backend. **Settings** has searchable sections, including **Appearance** for the Light, Dark and Dracula themes and **Backends** to enable or configure formats. A missing client has an installation guide where available.
 
+## Application icons and names
+
+Right-click an installed application and choose **Change icon**. In Extended view, open **Manage** in the inspector. The trash button beside it opens the removal confirmation.
+
+Choose a suggested icon under **Found**, browse **System**, or open a static PNG or SVG under **From file** (up to 16 MiB and 4096×4096 pixels). You can also drop the file onto the inspector icon. Check the preview and save. Dylath-Leen keeps a copy for this installation, so you can move the original file. To undo the change, choose **Restore automatic selection** and save.
+
+**Also use in the applications menu** is off by default. Select it to apply the icon to the menu entry as well. Clear it and save to restore the menu entry while keeping your icon in Dylath-Leen. If another program has edited the entry or the launcher is ambiguous, Dylath-Leen reports the conflict and leaves the entry alone.
+
+On XFCE/X11, the Window Buttons plugin can also pick up your icon when Dylath-Leen can identify the window and the application leaves the icon to the desktop. This works independently of the menu option and requires GTK 3, Wnck and XRes (`gir1.2-gtk-3.0`, `gir1.2-wnck-3.0`, `libxres1`). Check the inspector for limitations. The panel may need a new window to show the change.
+
+For installed Flatpak and Snap applications, the table and inspector use a local application title when available. Sorting by **Name** follows the visible title. The package ID and launch command stay the same.
+
 ## AppImage
 
 Search uses a local SQLite snapshot of [AppImageHub](https://appimage.github.io/). The last good snapshot is searchable offline. Each installed x86-64 AppImage tracks its own publisher, release channel and filename rule independently of the catalogue. GitHub releases are fetched on demand. You can set `DYLATHLEEN_GITHUB_TOKEN` in the launching environment to increase the GitHub API allowance. The token is sent only to `api.github.com`.

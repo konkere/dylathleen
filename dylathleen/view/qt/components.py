@@ -13,6 +13,7 @@ from dylathleen.api.abstract.view import SingleSelectComponent, InputOption, Mul
     TextInputComponent, FormComponent, FileChooserComponent, ViewComponent, TabGroupComponent, PanelComponent, \
     TwoStateButtonComponent, TextComponent, SpacerComponent, RangeInputComponent, ViewObserver, TextInputType, \
     ViewComponentAlignment
+from dylathleen.view.qt.application_icons import FileIconCheck, checked_icon
 from dylathleen.view.util.translation import I18n
 
 
@@ -319,7 +320,11 @@ class CheckboxQt(QCheckBox):
         self.setToolTip(model.tooltip)
 
         if model.icon_path:
-            if model.icon_path.startswith('/'):
+            if model.read_only and model.icon_path.startswith('/'):
+                self.check = FileIconCheck()
+                self.check.checked.connect(self._icon_loaded, Qt.QueuedConnection)
+                self.check.request(model.icon_path, model.icon_path)
+            elif model.icon_path.startswith('/'):
                 self.setIcon(QIcon(model.icon_path))
             else:
                 self.setIcon(QIcon.fromTheme(model.icon_path))
@@ -333,6 +338,9 @@ class CheckboxQt(QCheckBox):
         if model.extra_properties:
             for name, val in model.extra_properties.items():
                 self.setProperty(name, val)
+
+    def _icon_loaded(self, path, image):
+        self.setIcon(checked_icon(path, image))
 
     def _set_checked(self, state):
         checked = state == 2

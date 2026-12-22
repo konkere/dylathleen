@@ -3,7 +3,8 @@ from typing import Optional, Set, Iterable
 from dylathleen.api.abstract.model import SoftwarePackage, CustomSoftwareAction
 from dylathleen.commons import resource
 from dylathleen.commons.app_launch import LaunchablePackage
-from dylathleen.gems.snap import ROOT_DIR
+from dylathleen.gems.snap import ROOT_DIR, snap
+from dylathleen.gems.snap.icons import SnapIcons
 
 
 class SnapApplication(LaunchablePackage, SoftwarePackage):
@@ -53,9 +54,23 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
         self.channel = channel
         self.app = app
         self.installed_size = installed_size
+        self.install_date = None
+
+    def get_icon_identity(self):
+        if self.supports_disk_cache():
+            if self.id:
+                return self.name, 'store', self.id
+            if self.install_date:
+                return self.name, 'local', self.install_date
 
     def supports_disk_cache(self):
-        return self.installed
+        return self.installed and bool(snap.INSTANCE.fullmatch(self.name or ''))
+
+    def get_local_icons(self):
+        if self.supports_disk_cache():
+            command = self.launch_state.command
+            return SnapIcons(self.name, self.rev, self.icon_url == f'/v2/icons/{self.name}/icon',
+                             command.selector if command else '', command.desktop if command else '')
 
     def has_history(self):
         return False

@@ -51,7 +51,7 @@ def _natural(value):
 def _field(row, column):
     model = row.model
     if column == Column.NAME:
-        return _natural(model.get_display_name())
+        return _natural(row.application_name)
     if column == Column.VERSION:
         return _natural(model.version)
     if column == Column.DESCRIPTION:

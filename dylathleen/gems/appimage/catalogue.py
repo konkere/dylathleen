@@ -10,7 +10,7 @@ from hashlib import sha256
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin, urlsplit
 
 from dylathleen.gems.appimage.transport import SourceError, bounded_body, https_url, request
 
@@ -137,23 +137,48 @@ class AppImageHub(CatalogueAdapter):
         author = next((v for a in authors if isinstance(a, dict) and (v := short_text(a.get('name')))), None) \
             if isinstance(authors, list) else None
         return CatalogueEntry(entry_id, name, short_text(item.get('description'), 8192) or '',
-                              repository, page, cls._media(item.get('icons')), cls._media(item.get('screenshots')),
+                              repository, page, cls._media(item.get('icons'), icon=True), cls._media(item.get('screenshots')),
                               short_text(item.get('license')), author)
 
     @classmethod
-    def _media(cls, links):
+    def _media(cls, links, *, icon=False):
         if isinstance(links, list):
             for value in links:
-                if isinstance(value, str):
-                    url = urljoin(cls.url, value)
-                    if optional_url(url) and https_url(url).hostname == 'appimage.github.io':
+                if not isinstance(value, str):
+                    continue
+                try:
+                    url = cls._icon_url(value) if icon else urljoin(cls.url, value)
+                    if https_url(url).hostname == 'appimage.github.io':
                         return url
+                except (ValueError, SourceError):
+                    continue
+
+    @classmethod
+    def _icon_url(cls, value):
+        # Feed paths are relative to database/, unlike absolute media references.
+        # A few directory names include a colon (fre:ac) or literal spaces.
+        if any(ord(c) < 32 for c in value):
+            raise SourceError('Invalid AppImageHub icon URL')
+        if re.match(r'^[^/]+/icons/', value):
+            value = './' + value
+        value = value.replace(' ', '%20')
+        parts = urlsplit(value)
+        path = unquote(parts.path)
+        if not path or '..' in path.split('/') or '\\' in path or (parts.scheme and not parts.netloc):
+            raise SourceError('Invalid AppImageHub icon path')
+        base = cls.url if parts.path.removeprefix('./').startswith('database/') else urljoin(cls.url, 'database/')
+        return urljoin(base, value)
 
 
+# A feed ETag describes the input bytes, not the way we indexed them.
+_PARSER_VERSION = 1
 _SCHEMA = '''
 CREATE TABLE IF NOT EXISTS snapshots (
     adapter TEXT PRIMARY KEY, revision TEXT NOT NULL, etag TEXT, checked REAL NOT NULL,
     received REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS snapshot_parsers (
+    adapter TEXT PRIMARY KEY, revision TEXT NOT NULL, received REAL NOT NULL, parser_version INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entries (
     adapter TEXT NOT NULL, entry_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
@@ -172,11 +197,19 @@ class CatalogueIndex:
         with closing(sqlite3.connect(self.path.absolute().as_uri() + '?mode=ro', uri=True)) as db:
             yield db
 
-    def snapshot_info(self, adapter_id):
+    def snapshot_info(self, adapter_id, *, current_parser=False):
+        query = 'SELECT revision, etag, checked, received FROM snapshots'
+        if current_parser:
+            # Older clients write all five snapshot columns positionally. Keep the
+            # marker separate and invalidate it when they replace a snapshot.
+            query += ' JOIN snapshot_parsers USING (adapter, revision, received) WHERE adapter=? AND parser_version=?'
+            params = (adapter_id, _PARSER_VERSION)
+        else:
+            query += ' WHERE adapter=?'
+            params = (adapter_id,)
         try:
             with self._reader() as db:
-                return db.execute('SELECT revision, etag, checked, received FROM snapshots WHERE adapter=?',
-                                  (adapter_id,)).fetchone()
+                return db.execute(query, params).fetchone()
         except sqlite3.Error:
             return None
 
@@ -211,7 +244,7 @@ class CatalogueIndex:
         with self.path.with_suffix('.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             healthy = self._healthy()
-            previous = self.snapshot_info(adapter.id) if healthy else None
+            previous = self.snapshot_info(adapter.id, current_parser=True) if healthy else None
             if previous and not force and time.time() - previous[2] < max_age:
                 return False
             snapshot = adapter.fetch(previous[1] if previous else None)
@@ -257,3 +290,5 @@ class CatalogueIndex:
                             for entry in snapshot.entries))
             db.execute('INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?, ?, ?)',
                        (adapter_id, snapshot.revision, snapshot.etag, now, now))
+            db.execute('INSERT OR REPLACE INTO snapshot_parsers VALUES (?, ?, ?, ?)',
+                       (adapter_id, snapshot.revision, now, _PARSER_VERSION))

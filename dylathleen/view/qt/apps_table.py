@@ -1,17 +1,15 @@
-import os
 from html import escape
 from logging import Logger
 from typing import Iterable, List, Optional
 
 from PyQt5.QtCore import QEvent, QRectF, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer, pyqtSignal
-from PyQt5.QtGui import QFontMetrics, QContextMenuEvent, QPixmap, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
+from PyQt5.QtGui import QFontMetrics, QContextMenuEvent, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, QToolButton, QWidget, \
     QStyle, QStyleOptionToolButton, QHeaderView, QLabel, QHBoxLayout, QSizePolicy
 
 from dylathleen.api.abstract.cache import MemoryCache
-from dylathleen.api.abstract.model import PackageStatus
-from dylathleen.commons.regex import RE_URL
 from dylathleen.stylesheet import LIGHT
+from dylathleen.view.qt.application_icons import ApplicationIcons
 from dylathleen.view.qt.components import IconButton, QCustomMenuAction, QCustomToolbar
 from dylathleen.view.qt.package_actions import detail_actions, inspector_actions, installation_action, menu_actions, \
     select_uninstall_targets, select_upgrade_targets
@@ -21,7 +19,6 @@ from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS, package_type_ic
 from dylathleen.view.qt.qt_utils import emphasize_font
 from dylathleen.view.qt.runtime_usage import (DEPENDENCY_GLYPHS, DependencyCountButton, RuntimeUsage, dependency_count_label,
                                              dependency_directions, dependency_links, dependency_object_name)
-from dylathleen.view.qt.thread import URLFileDownloader
 from dylathleen.view.qt.view_model import PackageKey, PackageView
 from dylathleen.view.qt.workspace_icons import glyph_icon
 from dylathleen.view.util import resource
@@ -164,11 +161,11 @@ class PackagesTable(PackageTableLayout):
     activePackageChanged = pyqtSignal()
     activePackageUpdated = pyqtSignal()
 
-    def __init__(self, parent: QWidget, icon_cache: MemoryCache, download_icons: bool, logger: Logger):
+    def __init__(self, parent: QWidget, icon_cache: MemoryCache, download_icons: bool, logger: Logger, *,
+                 manager=None, internet_checker=None):
         super().__init__(parent)
         self.window = parent
         self.i18n = self.window.i18n
-        self.download_icons = download_icons
         self.logger = logger
         self._table_model = PackageTableModel(self.i18n, self)
         self.setModel(self._table_model)
@@ -190,9 +187,11 @@ class PackagesTable(PackageTableLayout):
         self.horizontalScrollBar().setCursor(QCursor(Qt.PointingHandCursor))
         self.verticalScrollBar().setCursor(QCursor(Qt.PointingHandCursor))
 
-        self._icon_downloaders: set[URLFileDownloader] = set()
         self.icon_cache = icon_cache
         self.placeholder_icon = QIcon(resource.get_path('img/application-placeholder.svg'))
+        self.icons = ApplicationIcons(self, icon_cache, self.placeholder_icon, manager, logger,
+                                      download_icons, internet_checker)
+        self.icons.changed.connect(self._icon_changed)
         self.theme_buttons(LIGHT)
         self._column_hints = None
         self._headings = {}
@@ -224,13 +223,14 @@ class PackagesTable(PackageTableLayout):
             return tuple(row for row in self._measurement_rows if row.update_checked)
         return ()
 
-    def batch(self, context=None):
+    def batch(self):
+        """The inspector can also show the update queue after an explicit toggle."""
         rows = self.selected_packages()
         if len(rows) > 1:
             return rows, False
-        elif self._show_marks or context is not None:
+        if self._show_marks:
             rows = self.marked_updates()
-            if len(rows) > 1 and (context is None or any(row is context for row in rows)):
+            if len(rows) > 1:
                 return rows, True
         return (), False
 
@@ -335,13 +335,12 @@ class PackagesTable(PackageTableLayout):
         pkg = index.data(PackageTableModel.PackageRole)
         if pkg is None or not self.isEnabled():
             return False
-        rows, marks = self.batch(pkg)
         if position is None:
             self.scrollTo(index)
             position = self.viewport().mapToGlobal(self.visualRect(index).bottomLeft())
-        return self.show_pkg_actions(pkg, position, batch=(rows, marks), context=True)
+        return self.show_pkg_actions(pkg, position, context=True)
 
-    def show_pkg_actions(self, pkg: PackageView, position=None, *, batch=((), False), context=False):
+    def show_pkg_actions(self, pkg: PackageView, position=None, *, context=False):
         menu_row = QMenu()
         menu_row.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Preferred)
         menu_row.setObjectName('app_actions')
@@ -349,9 +348,9 @@ class PackagesTable(PackageTableLayout):
 
         names = {'history': 'app_history', 'downgrade': 'app_downgrade',
                  'ignore_updates': 'ignore_updates', 'revert_ignore_updates': 'revert_ignore_updates'}
-        rows, marks = batch
-        if rows:
-            for name, label, glyph, callback in self.batch_actions(rows, marks):
+        rows = self.selected_packages() if context else ()
+        if len(rows) > 1:
+            for name, label, glyph, callback in self.batch_actions(rows, marks=False):
                 menu_row.addAction(QCustomMenuAction(menu_row, label, callback, 'batch_' + name,
                                                      glyph_icon(glyph, self.colors['muted'])))
             actions = ()
@@ -396,41 +395,19 @@ class PackagesTable(PackageTableLayout):
                     button.setFocus(Qt.OtherFocusReason)
                 else:
                     self.setFocus(Qt.OtherFocusReason)
-            if self.download_icons and self._should_download_icon(pkg):
-                downloader = self._start_file_downloader(max_workers=1, max_downloads=1)
-                downloader.get(pkg.model.icon_url, (pkg, pkg.model))
 
     def _editor_contains(self, row, column, widget):
         editor = self.indexWidget(self._table_model.index(row, column))
         return editor is not None and widget is not None and editor.isAncestorOf(widget)
 
-    def _update_pkg_icon(self, url: str, content: Optional[bytes], target):
-        pkg, model = target
+    def _icon_changed(self, pkg):
         row = self._table_model.row_for(pkg)
-        if not self.download_icons or not content or row < 0 or pkg.model is not model or model.icon_url != url:
-            return
-
-        icon_data = self.icon_cache.get(url)
-        if not icon_data:
-            pixmap = QPixmap()
-            if not pixmap.loadFromData(content):
-                return
-            icon_data = {'icon': QIcon(pixmap), 'bytes': content}
-            self.icon_cache.add(url, icon_data)
-
-        label = self.indexWidget(self._table_model.index(row, PackageColumn.ICON))
-        if label is not None:
-            self._update_icon(label, icon_data['icon'])
-            if self.active_package() is pkg:
-                self.activePackageUpdated.emit()
-        if model.supports_disk_cache() and icon_data['bytes']:
-            path = model.get_disk_icon_path()
-            if path and not os.path.exists(path):
-                self.window.manager.cache_to_disk(pkg=model, icon_bytes=icon_data['bytes'], only_icon=True)
-
-    @staticmethod
-    def _should_download_icon(pkg):
-        return bool(pkg.model.status == PackageStatus.READY and pkg.model.icon_url and RE_URL.match(pkg.model.icon_url))
+        if row >= 0:
+            label = self.indexWidget(self._table_model.index(row, PackageColumn.ICON))
+            if label is not None:
+                self._update_icon(label, self.application_icon(pkg))
+                if self.active_package() is pkg:
+                    self.activePackageUpdated.emit()
 
     def scroll_anchor(self):
         # At the start of the list a refresh should show the new first row,
@@ -448,12 +425,11 @@ class PackagesTable(PackageTableLayout):
         # A page may hide the active package temporarily. Only user selection
         # and a change to the underlying list clear its saved key.
         with QSignalBlocker(self.selectionModel()):
+            self.icons.reset()
             self._table_model.set_packages(pkgs, update_check_enabled)
             self.setEnabled(True)
             self.setColumnHidden(PackageColumn.UPDATES, not (pkgs and update_check_enabled))
             active_row = -1
-            if self.download_icons:
-                self._download_package_icons(pkgs)
 
             for row, pkg in enumerate(pkgs):
                 self._update_row(row)
@@ -535,6 +511,7 @@ class PackagesTable(PackageTableLayout):
         return False
 
     def _update_row(self, row):
+        self.icons.request(self._table_model.package_at(row))
         for column in PackageColumn:
             index = self._table_model.index(row, column)
             if self.isPersistentEditorOpen(index):
@@ -695,39 +672,7 @@ class PackagesTable(PackageTableLayout):
         return item
 
     def application_icon(self, pkg: PackageView):
-        model = pkg.model
-        if model.installed and model.supports_disk_cache():
-            path = model.get_disk_icon_path()
-            if path and path not in (model.get_default_icon_path(), model.get_type_icon_path()):
-                icon = self._read_cached_icon(path, model.icon_url)
-                if icon is not None:
-                    return icon
-
-        icon_data = self.icon_cache.get(model.icon_url) if model.icon_url else None
-        return icon_data['icon'] if icon_data else self.placeholder_icon
-
-    def _read_cached_icon(self, path, url):
-        icon_bytes = None
-        if os.path.isabs(path):
-            try:
-                if not os.path.isfile(path):
-                    return None
-                with open(path, 'rb') as f:
-                    icon_bytes = f.read()
-            except OSError:
-                return None
-            pixmap = QPixmap()
-            if not pixmap.loadFromData(icon_bytes):
-                return None
-            icon = QIcon(pixmap)
-        else:
-            icon = QIcon.fromTheme(path)
-            if icon.isNull():
-                return None
-
-        if url:
-            self.icon_cache.add_non_existing(url, {'icon': icon, 'bytes': icon_bytes})
-        return icon
+        return self.icons.icon(pkg)
 
     def _icon_widget(self, pkg: PackageView):
         label = QLabel()
@@ -947,7 +892,7 @@ class PackagesTable(PackageTableLayout):
         bold = QFontMetrics(font)
         for row in self._measurement_rows:
             model = row.model
-            name = model.get_display_name().strip() or '...'
+            name = row.display_name
             preferred[PackageColumn.NAME] = max(preferred[PackageColumn.NAME], bold.horizontalAdvance(name) + 20)
             publisher = (model.get_publisher() or '').strip() or self.i18n['unknown']
             verified = 20 if model.is_trustable() else 0
@@ -1017,41 +962,15 @@ class PackagesTable(PackageTableLayout):
             if row >= 0:
                 self.scrollTo(self._table_model.index(row, PackageColumn.NAME), QAbstractItemView.PositionAtTop)
 
-    def _start_file_downloader(self, max_workers: int = 50, max_downloads: int = -1) -> URLFileDownloader:
-        downloader = URLFileDownloader(logger=self.logger, max_workers=max_workers, max_downloads=max_downloads,
-                                       parent=self)
-        self._icon_downloaders.add(downloader)
-        downloader.signal_downloaded.connect(self._update_pkg_icon)
-        downloader.finished.connect(self._finish_file_downloader)
-        downloader.start()
-        return downloader
-
     def set_download_icons(self, enabled):
-        if self.download_icons == enabled:
+        if self.icons.downloads == enabled:
             return
-        self.download_icons = enabled
-        if enabled:
-            model = self._table_model
-            self._download_package_icons(model.package_at(row) for row in range(model.rowCount()))
-        else:
-            self.stop_file_downloader()
-
-    def _download_package_icons(self, packages):
-        targets = [pkg for pkg in packages if self._should_download_icon(pkg)]
-        if targets:
-            downloader = self._start_file_downloader()
-            for pkg in targets:
-                downloader.get(pkg.model.icon_url, (pkg, pkg.model))
-
-    def _finish_file_downloader(self):
-        downloader = self.sender()
-        self._icon_downloaders.discard(downloader)
-        downloader.deleteLater()
+        self.icons.downloads = enabled
+        self.icons.reset()
+        for row in range(self._table_model.rowCount()):
+            pkg = self._table_model.package_at(row)
+            self.icons.request(pkg)
+            self._icon_changed(pkg)
 
     def stop_file_downloader(self, wait: bool = False) -> None:
-        downloaders = tuple(self._icon_downloaders)
-        for downloader in downloaders:
-            downloader.stop()
-        if wait:
-            for downloader in downloaders:
-                downloader.wait()
+        self.icons.cancel(wait)

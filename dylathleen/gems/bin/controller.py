@@ -22,6 +22,8 @@ from dylathleen.api.user import is_root
 from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
 from dylathleen.commons.app_launch import ApplicationLauncher
 from dylathleen.commons.desktop_entry import DesktopCatalogue
+from dylathleen.commons.icon_choices import IconChoices, icon_key
+from dylathleen.gems.bin.archive_icons import ArchiveIcons
 from dylathleen.gems.bin.client import BinCommand, BinRegistry, Cancelled, ChoiceRequired
 from dylathleen.gems.bin.model import ICON, BinApplication
 from dylathleen.commons.update_schedule import version_cache_seconds
@@ -297,11 +299,12 @@ class BinManager(SoftwareManager, SettingsController):
         asset = self._choose(watcher, 'bin.info.asset', release.assets, lambda a: a.name, body)
         watcher.report_progress(Progress(Phase.DOWNLOADING, detail=asset.name))
         try:
-            return command.install(release.url, asset.name)
+            return command.install(release.url, asset.name), None
         except ChoiceRequired:
-            members = repo.archive_members(asset, should_stop=watcher.should_stop, watcher=watcher)
+            icons = ArchiveIcons()
+            members = repo.archive_members(asset, should_stop=watcher.should_stop, watcher=watcher, icons=icons)
         member = self._choose(watcher, 'bin.info.member', members, str, escape(asset.name))
-        return command.install(release.url, asset.name, member)
+        return command.install(release.url, asset.name, member), icons
 
     def _directories(self):
         try:
@@ -315,7 +318,7 @@ class BinManager(SoftwareManager, SettingsController):
             value = str(Path.home() / value[1:].lstrip('/'))
         return absolute_path(value)
 
-    def _save(self, scope, key, expected, entry, watcher, artifact=None, password=None, replace_hash=None):
+    def _save(self, scope, key, expected, entry, watcher, artifact=None, password=None, replace_hash=None, icons=None):
         def save(password):
             return self.registries[scope == 'system'].save(
                 key, expected, entry, self._directory(self._directories()[scope]), artifact, password, replace_hash=replace_hash)
@@ -329,6 +332,12 @@ class BinManager(SoftwareManager, SettingsController):
             else:
                 save(None)
             self.update_errors.pop(f'{scope}:{key}', None)
+        if icons:
+            try:
+                icons.store(scope, key, entry)
+            except Exception as error:
+                # The binary and registry have already been committed.
+                self.logger.debug('Could not cache archive icon (%s)', type(error).__name__)
 
     def install_url(self, root_password, watcher):
         try:
@@ -356,7 +365,7 @@ class BinManager(SoftwareManager, SettingsController):
             directory = self._directory(directories[scope.get_selected()])
             key = str(absolute_path(str(directory / name)))
             with self._command(watcher=watcher) as command:
-                entry = self._install_release(command, repo, tag.get_selected(), watcher)
+                entry, icons = self._install_release(command, repo, tag.get_selected(), watcher)
                 if entry.get('version') != tag.get_selected().version:
                     raise BinError(self.i18n['bin.release_changed'])
                 selected_scope = scope.get_selected()
@@ -371,7 +380,8 @@ class BinManager(SoftwareManager, SettingsController):
                                                         window_cancel=True):
                         raise Cancelled()
                     replace_hash = checksum
-                self._save(selected_scope, key, None, entry, watcher, command.target, root_password, replace_hash)
+                self._save(selected_scope, key, None, entry, watcher, command.target, root_password,
+                           replace_hash=replace_hash, icons=icons)
             return True
         except Cancelled:
             return False
@@ -431,11 +441,11 @@ class BinManager(SoftwareManager, SettingsController):
                 if update.url and repo.host != 'gitlab.com':
                     release = replace(release, url=update.url)
                 with self._command(watcher=watcher) as selected:
-                    entry = self._install_release(selected, repo, release, watcher,
-                                                  self.i18n['bin.update.select'].format(escape(pkg.name), escape(update.version)))
+                    body = self.i18n['bin.update.select'].format(escape(pkg.name), escape(update.version))
+                    entry, icons = self._install_release(selected, repo, release, watcher, body)
                     if entry.get('version') != update.version:
                         raise BinError(self.i18n['bin.release_changed'])
-                    self._save(pkg.scope, pkg.key, pkg.entry, entry, watcher, selected.target, password)
+                    self._save(pkg.scope, pkg.key, pkg.entry, entry, watcher, selected.target, password, icons=icons)
                 return entry['version']
             self._save(pkg.scope, pkg.key, pkg.entry, entry, watcher, command.target, password)
         return entry['version']
@@ -494,9 +504,12 @@ class BinManager(SoftwareManager, SettingsController):
                     try:
                         registry = self.registries[system]
                         native = self._system_call(registry.read, watcher=watcher) if system else registry.read()
-                        paths = [BinApplication(key, entry, system, self.i18n).path
-                                 for key, entry in native['bins'].items()]
-                        with self.launcher.profiles.relocate_bin(scope, paths, directories[scope]):
+                        apps = [BinApplication(key, entry, system, self.i18n) for key, entry in native['bins'].items()]
+                        paths = [app.path for app in apps]
+                        moves = {icon_key(app): icon_key(BinApplication(
+                            str(directories[scope] / Path(app.path).name), app.entry, system, self.i18n)) for app in apps}
+                        with (self.launcher.profiles.relocate_bin(scope, paths, directories[scope]),
+                              IconChoices().relocate(moves)):
                             if system:
                                 result = self._system_call(registry.migrate, directories[scope], watcher=watcher)
                                 self.system_entries = result['bins']

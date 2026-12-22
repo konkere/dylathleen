@@ -1,8 +1,13 @@
+import hashlib
+import json
 from typing import Tuple
 
 from dylathleen.api.abstract.model import SoftwarePackage, PackageStatus, CustomSoftwareAction
 from dylathleen.commons import resource
+from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.gems.flatpak import ROOT_DIR, VERSION_1_2
+from dylathleen.gems.flatpak.icons import FlatpakIcons
+from dylathleen.gems.flatpak.launchers import FlatpakTarget
 from dylathleen.view.util.translation import I18n
 
 
@@ -80,8 +85,26 @@ class FlatpakApplication(SoftwarePackage):
     def is_application(self):
         return not self.runtime and not self.partial and not self.update_component
 
+    def get_cache_key(self):
+        # The former ID-only directory cannot be attributed to one installation.
+        identity = json.dumps((self.get_view_identity(), self.commit)).encode()
+        return hashlib.sha256(identity).hexdigest()
+
+    def get_icon_identity(self):
+        try:
+            return FlatpakTarget.for_package(self).key, self.origin or ''
+        except LauncherError:
+            return None
+
     def get_disk_cache_path(self):
-        return super(FlatpakApplication, self).get_disk_cache_path() + '/installed/' + self.id
+        return f'{super().get_disk_cache_path()}/deployments/{self.get_cache_key()}'
+
+    def get_local_icons(self):
+        if self.installed and self.is_application():
+            try:
+                return FlatpakIcons(FlatpakTarget.for_package(self), self.origin, self.commit)
+            except LauncherError:
+                return None
 
     def get_data_to_cache(self):
         if not self.update_component:

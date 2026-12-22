@@ -246,12 +246,15 @@ sys.exit(23)
              patch.object(catalogue, 'machine', return_value=('amd64', 'jammy', 'ubuntu')), \
              patch('dylathleen.gems.debget.controller.DesktopCatalogue',
                    return_value=DesktopCatalogue((self.user, self.system))), \
-             patch.object(catalogue.subprocess, 'run',
-                          return_value=SimpleNamespace(stdout=output, returncode=0)) as run:
+             patch.object(catalogue.subprocess, 'run', side_effect=[
+                 SimpleNamespace(stdout='sample-app\tamd64\tinstalled\n', returncode=0),
+                 SimpleNamespace(stdout=output, returncode=0)]) as run:
             pkg = manager.read_installed(None, -1, True, None, False).installed[0]
             info = manager.get_info(pkg)
-        self.assertEqual(run.call_args.args[0], ['/usr/bin/dpkg-query', '-L', '--', 'sample-app'])
-        self.assertEqual(run.call_count, 1)
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ['/usr/bin/dpkg-query', '-W', '-f=${Package}\t${Architecture}\t${db:Status-Status}\n', '--', 'sample-app'],
+            ['/usr/bin/dpkg-query', '-L', '--', 'sample-app']])
+        self.assertEqual(('sample-app', 'amd64'), pkg.get_icon_identity())
         self.assertEqual(info['desktop_file'], str(desktop))
         self.assertEqual(shlex.split(info['launch_command']), [str(program), 'two words'])
         self.assertEqual(info['binary_path'], str(program))

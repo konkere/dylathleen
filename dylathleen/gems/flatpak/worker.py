@@ -50,7 +50,7 @@ class FlatpakAsyncDataLoader(Thread):
 
                         loaded_data = self.app.get_data_to_cache()
 
-                        self.api_cache.add(self.app.id, loaded_data)
+                        self.api_cache.add(self.app.get_cache_key(), loaded_data)
                         self.persist = self.app.supports_disk_cache()
                 elif res is not None:
                     self.logger.warning("No Flathub metadata for %s (HTTP %s)", self.app.id, res.status_code)

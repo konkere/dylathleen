@@ -1,5 +1,20 @@
 [Русская версия](CHANGELOG.ru.md)
 
+# Dylath-Leen 1.1.0 — 2026-12-22
+
+## Application icons
+
+- The table and inspector load icons in the background for Flatpak, Snap, AppImage, deb-get and bin. Available sources include local launchers, installed files, catalogues and release archives. Cached icons remain available offline.
+- Right-click an installed application and choose **Change icon**. Preview a suggested icon, browse the system theme or import a static PNG or SVG. You can also drop a file onto the inspector icon. Dylath-Leen saves a copy for that installation and lets you restore automatic selection.
+- Optionally use the same icon in the applications menu. On XFCE/X11, an individual window can also use the icon when the application supplies none of its own. The inspector explains conflicts, including shared window classes and pinned launchers.
+- When removing applications, choose whether to clean up their personal icons. Cleanup follows confirmed removals and preserves shared copies and externally edited files.
+- Improve rendering of SVG symbols, patterns and paths in desktop themes. The DEB now depends on `gir1.2-gdkpixbuf-2.0` and `librsvg2-common`.
+
+## Application names and actions
+
+- Installed Flatpak and Snap applications use local application titles when available. The table sorts by the name shown in the inspector and the list. Package identifiers and launch commands stay the same.
+- In the inspector, **Manage** expands the available actions. A separate trash button opens the removal confirmation. The context menu follows the selected rows even when other updates are marked.
+
 # Dylath-Leen 1.0.0 — 2026-12-19
 
 ## Main window and settings

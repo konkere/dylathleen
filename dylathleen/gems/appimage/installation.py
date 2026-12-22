@@ -181,6 +181,10 @@ def _write_integration(change, before, after):
                 os.fchmod(stream.fileno(), change['mode'])
                 stream.write(after)
                 stream.flush()
+                if change.get('new_mark'):
+                    from dylathleen.gems.appimage import menu
+                    mark = change['new_mark'] if after == change['new'] else change['old_mark']
+                    menu.attach(stream.fileno(), after.encode(), mark)
                 os.fsync(stream.fileno())
                 staged.replace(path)
             finally:

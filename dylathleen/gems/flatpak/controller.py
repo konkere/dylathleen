@@ -19,6 +19,7 @@ from dylathleen.api.abstract.model import PackageHistory, PackageUpdate, Softwar
 from dylathleen.api.abstract.view import MessageType, FileChooserComponent, FormComponent, SingleSelectComponent, \
     InputOption, SelectViewType, PanelComponent, ViewComponentAlignment
 from dylathleen.api.progress import Outcome, Phase, Progress
+from dylathleen.commons.application_names import flatpak_title
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.commons.html import strip_html, bold
@@ -59,7 +60,8 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
         app = FlatpakApplication(**app_json, i18n=self.i18n)
         app.installed = installed
-        api_data = self.api_cache.get(app_json['id'])
+        app.application_title = flatpak_title(app, getattr(self.i18n, 'current_key', None))
+        api_data = self.api_cache.get(app.get_cache_key())
 
         expired_data = api_data and api_data.get('expires_at') and api_data['expires_at'] <= datetime.utcnow()
 
@@ -164,7 +166,7 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
     def clean_cache_for(self, pkg: FlatpakApplication):
         super(FlatpakManager, self).clean_cache_for(pkg)
-        self.api_cache.delete(pkg.id)
+        self.api_cache.delete(pkg.get_cache_key())
 
     def upgrade(self, requirements: UpgradeRequirements, root_password: Optional[str], watcher: ProcessWatcher) -> bool:
         flatpak_version = flatpak.get_version()

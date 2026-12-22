@@ -30,7 +30,7 @@ from dylathleen.gems.bin.controller import BinManager
 from dylathleen.view.util.translation import get_locale_keys
 
 
-def executable_archive(version, replacement=False):
+def executable_archive(version, replacement=False, icons=False):
     content = io.BytesIO()
     with tarfile.open(fileobj=content, mode='w:gz') as archive:
         for filename in ('other', 'replacement' if replacement else 'tool'):
@@ -39,6 +39,17 @@ def executable_archive(version, replacement=False):
             entry.mode = 0o755
             entry.size = len(body)
             archive.addfile(entry, io.BytesIO(body))
+            if icons:
+                resources = {
+                    f'{filename}.desktop': f'[Desktop Entry]\nType=Application\nExec={filename} %F\nIcon={filename}\n',
+                    f'icons/scalable/apps/{filename}.svg': f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
+                                                           f'<title>{filename} {version}</title><circle r="10"/></svg>'
+                }
+                for name, text in resources.items():
+                    resource = tarfile.TarInfo(f'tool-{version}/{name}')
+                    resource.mode = 0o644
+                    resource.size = len(text)
+                    archive.addfile(resource, io.BytesIO(text.encode()))
     return content.getvalue()
 
 
@@ -51,7 +62,7 @@ class ReleaseHandler(BaseHTTPRequestHandler):
         if endpoint.startswith('/asset/'):
             version, asset = endpoint.split('/')[-2:]
             if asset.endswith('.tar.gz'):
-                body = executable_archive(version, replacement=version == 'v3.0.0')
+                body = executable_archive(version, replacement=version == 'v3.0.0', icons=self.server.icons)
             else:
                 body = b'other asset'
             self.send_response(200)
@@ -169,6 +180,7 @@ class BinIntegrationTest(unittest.TestCase):
         server.base = f'http://127.0.0.1:{server.server_port}'
         server.latest = 'v2.0.0'
         server.fail_checks = False
+        server.icons = False
         server.asset_interval = 0
         server.asset_length_known = True
         server.asset_started = Event()
@@ -306,6 +318,22 @@ class BinIntegrationTest(unittest.TestCase):
         self.assertTrue(self.manager.uninstall(package, None, self.watcher, None).success)
         self.assertFalse(self.binary.exists())
         self.assertEqual(registry.read_registry(self.config)['bins'], {})
+
+    def test_archive_resources_follow_selected_member_on_install_and_reselection(self):
+        self.server.icons = True
+        with patch('dylathleen.gems.bin.icons.CACHE_DIR', str(self.root / 'cache')):
+            self.assertTrue(self.manager.install_url(None, self.watcher), self.watcher.errors)
+            first = self.installed().get_icon_repository().path
+            self.assertIn('tool v1.0.0', first.read_text())
+            self.upgrade(self.installed())
+            # Direct CLI updates expose only the binary, never reuse the old image.
+            self.assertFalse(self.installed().get_icon_repository().path.exists())
+            self.server.latest = 'v3.0.0'
+            self.upgrade(self.installed())
+            last = self.installed().get_icon_repository().path
+            self.assertIn('replacement v3.0.0', last.read_text())
+            self.assertNotEqual(first, last)
+            self.assertEqual(self.run_binary(), 'replacement v3.0.0')
 
     def test_api_failure_is_reported_with_installed_entry(self):
         self.assertTrue(self.manager.install_url(None, self.watcher), self.watcher.errors)

@@ -21,6 +21,10 @@ class InterfaceProfile:
     def preview(self) -> bool:
         return self.command == 'dylathleen-preview'
 
+    @property
+    def data_dir(self) -> Path:
+        return _xdg_dir('XDG_DATA_HOME', '.local/share') / self.command
+
 
 _profile = InterfaceProfile(__app_name__, DISPLAY_NAME, __version__, Path(CONFIG_DIR), Path(CACHE_DIR),
                             Path(LOGS_DIR))

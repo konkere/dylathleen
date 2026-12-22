@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (QApplication, QCheckBox, QFrame, QGroupBox, QHBoxLa
 
 from dylathleen.commons.html import description_text
 from dylathleen.commons.view_utils import get_human_size_str
+from dylathleen.view.qt.application_icons import FileIconCheck, checked_icon
 from dylathleen.view.qt.dialog import add_dialog_buttons
 from dylathleen.view.qt.inspector import NAMES, WrappedLabel
 from dylathleen.view.qt.package_type_list import BACKEND_GLYPHS
@@ -85,6 +86,30 @@ def _target_fields(layout, req, tr, removing):
         measures.addStretch()
 
 
+def cleanup_widgets(plans, tr):
+    """Use the same opt-out and review list for single and batch removal."""
+    widgets = []
+    available = [item for _, item in plans if item.resources]
+    if available:
+        box = QCheckBox(tr['icons.cleanup'])
+        box.setObjectName('icon_cleanup')
+        box.setChecked(True)
+
+        def toggle(enabled):
+            for item in available:
+                item.enabled = enabled
+
+        box.toggled.connect(toggle)
+        widgets.extend((box, WrappedLabel(tr['icons.cleanup.keep'], 'warning')))
+    for name, item in plans:
+        widgets.append(WrappedLabel(name, 'name'))
+        if not item.resources:
+            widgets.append(WrappedLabel(tr['icons.cleanup.unavailable'], 'warning'))
+        for path in item.resources:
+            widgets.append(WrappedLabel(path, 'muted'))
+    return widgets
+
+
 class UpgradePreviewQt(QWidget):
     def __init__(self, preview, tr):
         super().__init__()
@@ -106,19 +131,26 @@ class UpgradePreviewQt(QWidget):
         self.consequences = QVBoxLayout()
         self.consequences.setSpacing(4)
         layout.addLayout(self.consequences)
+        for widget in cleanup_widgets(preview.icon_cleanup, tr):
+            self.consequences.addWidget(widget)
         if len(requirements) == 1:
             req, = requirements
             pkg = req.pkg
             card = self._row(layout, False)
             header = QHBoxLayout()
             card.addLayout(header)
-            icon = QIcon(pkg.get_disk_icon_path() or '')
-            if icon.pixmap(40, 40).isNull():
-                icon = QIcon(pkg.get_type_icon_path() or '')
-            if not icon.isNull():
-                image = QLabel()
-                image.setPixmap(icon.pixmap(40, 40))
-                header.addWidget(image, 0, Qt.AlignTop)
+            path = pkg.get_disk_icon_path()
+            fallback = QIcon(pkg.get_type_icon_path() or '')
+            if path or not fallback.isNull():
+                self.image = QLabel()
+                self.image.setFixedSize(40, 40)
+                self.image.setAlignment(Qt.AlignCenter)
+                self.image.setPixmap(fallback.pixmap(40, 40))
+                header.addWidget(self.image, 0, Qt.AlignTop)
+                if path:
+                    self.check = FileIconCheck()
+                    self.check.checked.connect(self._icon_loaded, Qt.QueuedConnection)
+                    self.check.request(str(path), path)
             _target_fields(header, req, tr, preview.removing)
             if pkg.description:
                 card.addWidget(WrappedLabel(description_text(pkg.description)))
@@ -137,6 +169,11 @@ class UpgradePreviewQt(QWidget):
             self.details.hide()
             layout.addWidget(self.details)
             self.toggle.toggled.connect(self.details.setVisible)
+
+    def _icon_loaded(self, path, image):
+        pixmap = checked_icon(path, image).pixmap(40, 40)
+        if not pixmap.isNull():
+            self.image.setPixmap(pixmap)
 
     @staticmethod
     def _row(parent, alternate):

@@ -1,5 +1,6 @@
 import socket
 from logging import Logger
+from time import monotonic
 from typing import Optional, List
 
 from requests import RequestException, Session
@@ -7,7 +8,9 @@ from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection
 from urllib3.connectionpool import HTTPConnectionPool
 
+from dylathleen.commons.icons import read_response
 from dylathleen.commons.system import run_cmd
+from dylathleen.gems.snap.snap import INSTANCE
 
 URL_BASE = 'http://snapd/v2'
 LOCAL_TIMEOUT = (3, 5)
@@ -85,6 +88,18 @@ class SnapdClient:
         except (RequestException, ValueError) as error:
             self.logger.warning('Could not query snapd (%s): %s', path, error)
         return None
+
+    def icon(self, instance, limit, cancelled):
+        """Read only the fixed binary icon endpoint through the Unix socket."""
+        if not INSTANCE.fullmatch(instance) or cancelled.is_set():
+            return
+        deadline = monotonic() + sum(LOCAL_TIMEOUT)
+        try:
+            with self.session.get(f'{URL_BASE}/icons/{instance}/icon', timeout=LOCAL_TIMEOUT,
+                                  stream=True, allow_redirects=False) as response:
+                return read_response(response, limit, cancelled, deadline)
+        except (RequestException, OSError, ValueError) as error:
+            self.logger.debug('Could not read snapd icon for %s (%s)', instance, type(error).__name__)
 
     def query(self, query: str) -> Optional[List[dict]]:
         if query.strip():

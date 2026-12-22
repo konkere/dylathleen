@@ -45,6 +45,8 @@ QGroupBox::title { subcontrol-origin: margin; left: 7px; padding: 0 4px; color: 
 QTabBar::tab { background: $soft; color: $muted; padding: ${gap}px ${inset}px; border-bottom: 2px solid transparent; }
 QTabBar::tab:hover { background: $hover; color: $text; }
 QTabBar::tab:selected { background: $surface; color: $text; border-bottom-color: $accent; }
+QTabBar#icon_categories::tab { padding: 3px 8px; }
+QTabBar#icon_categories QToolButton { padding: 0; border-radius: 0; }
 QTabBar::tab:disabled, QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled { color: $disabled; }
 QAbstractItemView { selection-background-color: $selected; selection-color: $text; }
 QProgressBar { background: $soft; border: 0; border-radius: 3px; max-height: 4px; }
@@ -88,6 +90,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 QWidget#about_page, QWidget#about_content, QWidget#form_body, QWidget#preferences, QWidget#backend_actions { background: $background; }
 QWidget#preference { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
+QWidget#icon_drop { border: 1px dashed $muted; border-radius: ${radius}px; }
 QWidget#form_body QLabel[detail="heading"] { font-size: ${title}px; font-weight: $strong; }
 QWidget#form_body QLabel[detail="group"] { color: $accent; font-weight: $medium; }
 QWidget#form_body QLabel[detail="field"] { font-weight: $medium; }
@@ -132,3 +135,8 @@ QCheckBox#upgrade_details_toggle { border-top-color: $line; padding-top: 4px; }
 
 QFrame#runtime_usage { background: $surface; border: 1px solid $line; border-radius: ${radius}px; }
 QLabel#runtime_usage_title { color: $accent; font-size: ${title}px; font-weight: $strong; }
+QListView#icon_results, QListView#icon_grid { background: $surface; border: 0; outline: 0; }
+QListView#icon_results::item, QListView#icon_grid::item { border-radius: ${radius}px; color: $text; }
+QListView#icon_results::item:hover, QListView#icon_grid::item:hover { background: $hover; }
+QListView#icon_results::item:selected, QListView#icon_grid::item:selected { background: $selected; color: $text; }
+QListView#icon_results::item:focus, QListView#icon_grid::item:focus { border: 1px solid $accent; }

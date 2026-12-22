@@ -85,8 +85,10 @@ class AppImage(SoftwarePackage):
         self.symlink = symlink
         self.manual_update = manual_update  # True when the user is manually installing/upgrading an AppImage file
         self.install_id = install_id
+        self.ambiguous_install_id = False
         self.catalogue_id = catalogue_id
         self.desktop_entry = desktop_entry
+        self.desktop_hash = kwargs.get('desktop_hash')
         self.source_page = source_page
         self.manual_source = manual_source
         self.update_source = (update_source if isinstance(update_source, UpdateSource)
@@ -154,6 +156,8 @@ class AppImage(SoftwarePackage):
         if self.install_id:
             data['schema_version'] = 1
             data['install_id'] = self.install_id
+        if self.desktop_hash:
+            data['desktop_hash'] = self.desktop_hash
         if self.desktop_entry:
             data['desktop_entry'] = self.desktop_entry
         if self.update_source:
@@ -230,6 +234,10 @@ class AppImage(SoftwarePackage):
 
     def is_update_ignored(self) -> bool:
         return self.updates_ignored
+
+    def get_icon_identity(self):
+        if self.install_id and not self.ambiguous_install_id:
+            return self.install_id,
 
     def get_view_identity(self) -> tuple | None:
         if self.install_id:

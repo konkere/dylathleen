@@ -92,7 +92,7 @@ class AsyncDiskCacheLoader(Thread, DiskCacheLoader):
             cache = self.cache_map.get(pkg.__class__)
 
             if cache:
-                cache.add_non_existing(str(pkg.id), cached_data)
+                cache.add_non_existing(pkg.get_cache_key(), cached_data)
 
             return True
 

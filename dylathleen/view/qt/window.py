@@ -21,6 +21,7 @@ from dylathleen.api.abstract.model import SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.http import HttpClient
 from dylathleen.commons.html import bold, description_text
+from dylathleen.commons.icon_choices import icon_key
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.tray_client import notify_tray
@@ -47,6 +48,7 @@ from dylathleen.view.qt.progress import LogDivider, OperationLog, OperationProgr
 from dylathleen.view.qt.root import RootDialog
 from dylathleen.view.qt.screenshots import ScreenshotsDialog
 from dylathleen.view.qt.settings import SettingsPage
+from dylathleen.view.qt.icon_picker import IconPickerPage
 from dylathleen.view.qt.backend_actions import BackendActionsPage
 from dylathleen.view.qt.thread import UpgradeSelected, RefreshApps, UninstallPackage, DowngradePackage, ShowPackageInfo, \
     ShowPackageHistory, SearchPackages, InstallPackage, NotifyPackagesReady, \
@@ -419,6 +421,7 @@ class ManageWindow(QWidget):
         self.table_apps = PackagesTable(parent=self,
                                         icon_cache=self.icon_cache,
                                         download_icons=bool(self.config['download']['icons']),
+                                        manager=self.manager, internet_checker=context.internet_checker,
                                         logger=logger)
         self._normal_sort = PackageSort.load(window_settings)
         self._sort = self._normal_sort
@@ -1187,7 +1190,7 @@ class ManageWindow(QWidget):
         self._handle_console_option(False)
         self._finish_refresh_packages({'installed': None, 'types': None}, as_installed=False)
 
-    def begin_uninstall(self, pkg: PackageView):
+    def begin_uninstall(self, pkg: PackageView, cleanup=None):
         pwd, proceed = self._ask_root_password(SoftwareAction.UNINSTALL, pkg)
 
         if not proceed:
@@ -1199,6 +1202,8 @@ class ManageWindow(QWidget):
         self.comp_manager.set_groups_visible(False, GROUP_UPPER_BAR, GROUP_LOWER_BTS)
         self._handle_console_option(True)
 
+        self.table_apps.icons.removing(True)
+        self.thread_uninstall.cleanup = cleanup
         self.thread_uninstall.pkg = pkg
         self.thread_uninstall.root_pwd = pwd
         if label_key := package_cancel_label(pkg.model, uninstall=True):
@@ -1206,6 +1211,7 @@ class ManageWindow(QWidget):
         self.thread_uninstall.start()
 
     def _finish_uninstall(self, res: dict):
+        self.table_apps.icons.removing(False, res.get('removed'))
         self._finish_action(action_id=ACTION_UNINSTALL, result=res)
         pkg = res['pkg']
         self._write_operation_logs('uninstall', pkg)
@@ -1215,6 +1221,7 @@ class ManageWindow(QWidget):
         self._finish_installation_change(pkg, res, installing=False)
 
     def begin_uninstall_selected(self, targets):
+        self.table_apps.icons.removing(True)
         worker = self.thread_uninstall_selected
         worker.targets = targets
         self._begin_action(self.i18n['batch.removing'], ACTION_UNINSTALL_SELECTED, worker=worker)
@@ -1224,6 +1231,7 @@ class ManageWindow(QWidget):
         worker.start()
 
     def _finish_uninstall_selected(self, result):
+        self.table_apps.icons.removing(False, result.get('removed'))
         self._finish_action(ACTION_UNINSTALL_SELECTED, result=result)
         if result['types']:
             self._write_operation_logs('uninstall')
@@ -1244,6 +1252,8 @@ class ManageWindow(QWidget):
 
     def _finish_launch_package(self, success: bool):
         self._finish_action(action_id=ACTION_LAUNCH, result=dict(success=success))
+        if success:
+            QTimer.singleShot(1500, self.table_apps.icons.check_windows)
         if not success:
             self._show_console_errors()
 
@@ -1354,7 +1364,6 @@ class ManageWindow(QWidget):
         page = paginate_packages(self.matched_packages, self.page_index, self.display_limit)
         self.page_index = page.index
         self.pkgs = page.packages
-        self.table_apps.stop_file_downloader()
         self.table_apps.update_packages(self.pkgs, update_check_enabled=self._page_update_check, page=page.index, top=top)
         self.inspector.render(force=True)
         self.pager.show()
@@ -1450,6 +1459,7 @@ class ManageWindow(QWidget):
         self.pkgs_available = list(packages)
         if as_installed:
             self.pkgs_installed = self.pkgs_available
+            self.table_apps.icons.inventory(self.pkgs_installed)
             self.inspector.summary.recount(self.pkgs_installed)
 
         if not keep_filters:
@@ -1892,6 +1902,7 @@ class ManageWindow(QWidget):
             self.pkgs_available = self.pkgs_installed
 
         self.inspector.summary.recount(self.pkgs_installed)
+        self.table_apps.icons.inventory(self.pkgs_installed)
         if not installing or not success:
             notify_tray()
 
@@ -1999,12 +2010,17 @@ class ManageWindow(QWidget):
         elif not self.leave_page():
             self.installed_button.setChecked(False)
 
-    def open_page(self, page_type):
+    def show_icon_picker(self, row, dropped=None):
+        if (self.current_page is None and self.table_apps.isEnabled()
+                and self.table_apps.model().row_for(row) >= 0 and icon_key(row.model)):
+            self.open_page(IconPickerPage, row, dropped)
+
+    def open_page(self, page_type, *args):
         if self._progress_run is not None or self._upgrade_confirmation is not None:
             return
-        if isinstance(self.current_page, page_type) or not self.leave_page(lambda: self.open_page(page_type)):
+        if isinstance(self.current_page, page_type) or not self.leave_page(lambda: self.open_page(page_type, *args)):
             return
-        page = page_type(self)
+        page = page_type(self, *args)
         table = self.table_apps
         self._page_scroll = [(bar, bar.value()) for bar in
                              (table.verticalScrollBar(), table.horizontalScrollBar())]

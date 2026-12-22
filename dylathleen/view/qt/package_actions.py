@@ -7,7 +7,9 @@ from PyQt5.QtGui import QIcon
 from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.progress import package_key
+from dylathleen.commons import icon_cleanup
 from dylathleen.commons.html import bold
+from dylathleen.commons.icon_choices import icon_key
 from dylathleen.view.qt.dialog import ConfirmationDialog
 from dylathleen.view.qt.view_model import PackageView
 
@@ -60,12 +62,19 @@ def _parag(text: str) -> str:
 
 
 def request_uninstall(window, pkg: PackageView) -> None:
+    from dylathleen.view.qt.upgrade_preview import cleanup_widgets
+
     i18n = window.i18n
+    cleanup = icon_cleanup.plan(pkg.model)
+    widgets = cleanup_widgets([(pkg.model.name, cleanup)], i18n) if cleanup else None
     if ConfirmationDialog(title=i18n['manage_window.apps_table.row.actions.uninstall.popup.title'],
                           body=_parag(i18n['manage_window.apps_table.row.actions.uninstall.popup.body'].format(
                               _bold(str(pkg)))),
-                          i18n=i18n).ask():
-        window.begin_uninstall(pkg)
+                          widgets=widgets, min_width=480 if widgets else None, i18n=i18n).ask():
+        if cleanup:
+            window.begin_uninstall(pkg, cleanup)
+        else:
+            window.begin_uninstall(pkg)
 
 
 def request_install(window, pkg: PackageView) -> None:
@@ -155,6 +164,9 @@ def menu_actions(pkg: PackageView, i18n) -> Iterable[PackageAction]:
                                 'bell' if ignored else 'bell-off', lambda window, row: window.begin_ignore_updates(row))
     for action in model.get_custom_actions() or ():
         yield _backend_action(i18n, action)
+    if icon_key(model):
+        yield PackageAction('change_icon', i18n['icons.change'], 'images',
+                            lambda window, row: window.show_icon_picker(row))
 
 
 def detail_actions(pkg: PackageView, i18n) -> Iterable[tuple[PackageAction, bool]]:

@@ -21,6 +21,7 @@ from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage,
 from dylathleen.api.abstract.view import SingleSelectComponent, SelectViewType, InputOption, PanelComponent, FormComponent, MessageType, MultipleSelectComponent
 from dylathleen.api.exception import OperationOutcomeUnknown
 from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
+from dylathleen.commons.application_names import snap_title
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.config import save_yaml_atomically
 from dylathleen.commons.app_launch import ApplicationLauncher, LaunchState
@@ -116,6 +117,7 @@ class SnapManager(SoftwareManager, SettingsController):
             pkg.snap_commands = tuple(commands[pkg.name])
             choices = snap.launch_choices(pkg.name, pkg.id, pkg.snap_commands)
             pkg.app = bool(choices)
+            pkg.application_title = snap_title(pkg, getattr(self.i18n, 'current_key', None))
             self.launcher.populate_commands(pkg, choices, pkg.name, profiles)
             if not choices and any(command.get('daemon') for command in pkg.snap_commands):
                 pkg.launch_state = LaunchState(reason='snap.launch.services')
@@ -756,6 +758,7 @@ class SnapManager(SoftwareManager, SettingsController):
                               app_type=app_json.get('type'),
                               installed_size=app_json.get('installed-size'))
 
+        app.install_date = app_json.get('install-date')
         app.status = PackageStatus.READY
         return app
 

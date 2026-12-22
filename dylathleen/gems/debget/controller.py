@@ -133,9 +133,15 @@ class DebGetManager(SoftwareManager, SettingsController):
                 app.update, app.latest_version = False, app.version
         installed = [app for app in result if app.installed] if read_launch else []
         if installed:
+            try:
+                arches = catalogue.installed_architectures(app.deb_name for app in installed)
+            except (OSError, subprocess.SubprocessError, UnicodeError, DebGetError) as error:
+                self.logger.warning('deb-get: could not resolve package architectures: %s', error)
+                arches = {}
             desktops = DesktopCatalogue()
             profiles = self.launcher.saved_profiles()
             for app in installed:
+                app.architecture = arches.get(app.deb_name)
                 try:
                     files = catalogue.installed_files(app.deb_name)
                 except (OSError, subprocess.SubprocessError, UnicodeError) as error:

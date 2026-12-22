@@ -99,7 +99,7 @@ class PackageTableModel(QAbstractTableModel):
                 return bool(model.installed)
         if role == Qt.DisplayRole:
             if column == PackageColumn.NAME:
-                return model.get_display_name().strip() or '...'
+                return pkg.display_name
             if column == PackageColumn.DESCRIPTION:
                 if model.description is not None or not model.is_application() or model.status == PackageStatus.READY:
                     return strip_html(model.description.split('\n', 1)[0]) if model.description else ''
@@ -117,6 +117,11 @@ class PackageTableModel(QAbstractTableModel):
                 return self.i18n[reason]
             if column == PackageColumn.NAME:
                 label = self.i18n['app.name'].lower()
+                if getattr(model, 'application_title', None):
+                    identity = model.name
+                    if model.get_type() == 'flatpak':
+                        identity = f"{model.id} · {self.i18n['launcher.' + model.installation]}"
+                    return f'{label}: {pkg.display_name} ({identity})'
                 return f'{label}: {model.get_name_tooltip()}' if model.get_display_name().strip() else label
             if column == PackageColumn.DESCRIPTION and model.description:
                 return '<p>' + escape(model.description).replace('\n', '<br>') + '</p>'

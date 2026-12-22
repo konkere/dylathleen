@@ -30,8 +30,78 @@ class CatalogueTest(TestCase):
         ]}
         snapshot = AppImageHub.parse(json.dumps(feed).encode(), None)
         self.assertEqual(['first/editor', 'second/editor', None], [p.repository for p in snapshot.entries])
-        self.assertEqual('https://appimage.github.io/editor/icon.png', snapshot.entries[0].icon)
+        self.assertEqual('https://appimage.github.io/database/editor/icon.png', snapshot.entries[0].icon)
         self.assertIsNone(snapshot.entries[0].screenshot)
+
+    def test_icon_base_is_applied_once_and_only_to_relative_icons(self):
+        host = 'https://appimage.github.io/'
+        for value, expected in (
+                ('demo/icons/a.svg', 'database/demo/icons/a.svg'),
+                ('./demo/icons/a.svg', 'database/demo/icons/a.svg'),
+                ('database/demo/icon.png', 'database/demo/icon.png'),
+                ('/database/demo/icon.png', 'database/demo/icon.png'),
+                ('/assets/logo.png', 'assets/logo.png'),
+                (host + 'assets/logo.png?size=64', 'assets/logo.png?size=64'),
+                ('fre:ac/icons/a b.png', 'database/fre:ac/icons/a%20b.png')):
+            with self.subTest(value=value):
+                entry = AppImageHub._entry({'name': 'demo', 'icons': [value],
+                                            'screenshots': ['demo/screenshot.png']})
+                self.assertEqual(host + expected, entry.icon)
+                self.assertEqual(host + 'demo/screenshot.png', entry.screenshot)
+
+    def test_media_rejects_foreign_or_invalid_urls_and_tries_next_link(self):
+        invalid = ['https://[bad', '//other.example/a', 'https://user@appimage.github.io/a',
+                   'http://appimage.github.io/a', 'https://appimage.github.io:8080/a', 'file:///a']
+        icons = invalid + ['../a.png', '%2e%2e/a.png', 'a\\b.png', '']
+        entry = AppImageHub._entry({'name': 'demo', 'icons': icons, 'screenshots': invalid})
+        self.assertIsNone(entry.icon)
+        self.assertIsNone(entry.screenshot)
+        entry = AppImageHub._entry({'name': 'demo', 'icons': icons + ['logo.svg'],
+                                    'screenshots': invalid + ['https://appimage.github.io/shot.jpg']})
+        self.assertEqual('https://appimage.github.io/database/logo.svg', entry.icon)
+        self.assertEqual('https://appimage.github.io/shot.jpg', entry.screenshot)
+
+    def test_legacy_snapshot_reparsed_even_when_fresh_and_etag_unchanged(self):
+        feed = json.dumps({'version': 1, 'items': [{'name': 'Demo', 'icons': ['Demo/icons/demo.png'],
+                                                    'screenshots': ['Demo/screenshot.png']}]}).encode()
+        etag = '"same"'
+        snapshot = AppImageHub.parse(feed, etag)
+        entry, = snapshot.entries
+        self.adapter.fetch.return_value = snapshot
+        self.index.refresh(self.adapter, 0)
+        old_icon = 'https://appimage.github.io/Demo/icons/demo.png'
+        with sqlite3.connect(self.index.path) as db:
+            db.execute('DROP TABLE snapshot_parsers')
+            db.execute('UPDATE entries SET icon=?', (old_icon,))
+        first = self.index.snapshot_info(AppImageHub.id)
+        adapter = AppImageHub()
+        with patch.object(adapter, 'fetch', side_effect=[SourceError('offline'), None, snapshot, None]) as fetch:
+            for force in (False, True):
+                with self.assertRaises(SourceError):
+                    self.index.refresh(adapter, 3600, force=force)
+                fetch.assert_called_with(None)
+                self.assertEqual(first, self.index.snapshot_info(adapter.id))
+                self.assertEqual(old_icon, self.index.search('demo')[0].icon)
+            self.assertTrue(self.index.refresh(adapter, 3600))
+            fetch.assert_called_with(None)
+            self.assertEqual((entry,), self.index.search('demo'))
+            self.assertEqual('https://appimage.github.io/database/Demo/icons/demo.png', entry.icon)
+            self.assertFalse(self.index.refresh(adapter, 3600))
+            self.assertEqual(3, fetch.call_count)
+            self.assertFalse(self.index.refresh(adapter, 0))
+            fetch.assert_called_with(etag)
+
+    def test_legacy_client_can_replace_a_snapshot_and_invalidates_its_parser_marker(self):
+        self.index.refresh(self.adapter, 0)
+        revision, etag, checked, received = self.index.snapshot_info(self.adapter.id)
+        with sqlite3.connect(self.index.path) as db:
+            db.execute('INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?, ?, ?)',
+                       (self.adapter.id, revision, etag, checked, received + 1))
+            db.execute("UPDATE entries SET icon='https://appimage.github.io/old.png'")
+        self.adapter.fetch.reset_mock()
+        self.assertTrue(self.index.refresh(self.adapter, 3600))
+        self.adapter.fetch.assert_called_once_with(None)
+        self.assertEqual(self.adapter.fetch.return_value.entries, self.index.search('editor'))
 
     def test_last_good_snapshot_survives_failed_fetch_and_failed_commit(self):
         self.assertTrue(self.index.refresh(self.adapter, max_age=60))

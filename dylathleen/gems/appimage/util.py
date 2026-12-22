@@ -2,8 +2,7 @@ import os
 import re
 from typing import Optional
 
-RE_DESKTOP_EXEC = re.compile(r'(\n?\s*\w*Exec\s*=(.+))')
-RE_MANY_SPACES = re.compile(r'\s+')
+RE_DESKTOP_EXEC = re.compile(r'((?:^|\n)[ \t]*(TryExec|Exec)[ \t]*=)(.*)')
 
 
 def find_appimage_file(folder: str) -> Optional[str]:
@@ -23,36 +22,20 @@ def desktop_exec(path) -> str:
 
 
 def replace_desktop_entry_exec_command(desktop_entry: str, appname: str, file_path: str) -> str:
-    execs = RE_DESKTOP_EXEC.findall(desktop_entry)
-
-    if not execs:
-        return desktop_entry
-
     executable = desktop_exec(file_path)
-    final_entry = desktop_entry
     treated_name = appname.strip().lower()
 
-    for exec_groups in execs:
-        full_match = exec_groups[0]
+    def replace_command(match):
+        prefix, key, value = match.groups()
+        if key == 'TryExec':
+            return ''
+        words = value.split()
+        if not words:
+            return prefix
+        for index, word in enumerate(words):
+            if word.lower() == treated_name:
+                words[index] = executable
+                return prefix + ' '.join(words)
+        return prefix + executable
 
-        if full_match.strip().startswith("TryExec"):  # TryExec cause issues in some DE to display the app icon
-            final_entry = final_entry.replace(full_match, "")
-            continue
-
-        cmd = RE_MANY_SPACES.sub(' ', exec_groups[1].strip())
-        if cmd:
-            words = cmd.split(' ')
-            changed = False
-
-            for idx in range(len(words)):
-                if words[idx].lower() == treated_name:
-                    words[idx] = executable
-                    changed = True
-                    break
-
-            if not changed:
-                words = [executable]
-
-            final_entry = final_entry.replace(full_match, full_match.replace(exec_groups[1], ' '.join(words)))
-
-    return final_entry
+    return RE_DESKTOP_EXEC.sub(replace_command, desktop_entry)
