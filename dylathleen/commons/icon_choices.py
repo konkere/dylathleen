@@ -5,12 +5,12 @@ import os
 import re
 import stat
 from contextlib import contextmanager, ExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from uuid import uuid4
 
 from dylathleen.commons import menu_files, menu_icons
-from dylathleen.commons.menu_entries import MenuError
+from dylathleen.commons.menu_entries import ExternalEdit, MenuError
 from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, decode
 from dylathleen.view.core.profile import get_profile
 
@@ -191,7 +191,8 @@ class IconChoices:
     def reset(self, key, **options):
         self._change(key, None, None, **options)
 
-    def _change(self, key, choice, data, *, model=None, menu=None, expected=None, approved=None, keep=False):
+    def _change(self, key, choice, data, *, model=None, menu=None, expected=None, approved=None,
+                keep=False, check_previous=False, allow_detach=False):
         if not key or key == "_menu_pending":
             raise ValueError('Missing installation identity')
         linked = bool(menu or (expected and expected.menu))
@@ -203,7 +204,7 @@ class IconChoices:
             old = IconChoice(**choices[key]) if key in choices else None
             if model is not None and icon_key(model) != key:
                 raise MenuError()
-            if (linked or (old and old.menu)) and (old != expected or model is None):
+            if (check_previous or linked or (old and old.menu)) and (old != expected or model is None):
                 raise MenuError()
             if keep:
                 if not old:
@@ -216,7 +217,20 @@ class IconChoices:
                     if _read(fd, choice.filename, MAX_LOCAL_BYTES) != data:
                         raise ValueError('Conflicting icon copy')
             if linked:
-                return menu_icons.change(self, fd, choices, key, model, old, choice, menu, approved, managed)
+                try:
+                    return menu_icons.change(self, fd, choices, key, model, old, choice, menu, approved, managed)
+                except ExternalEdit as error:
+                    if not allow_detach:
+                        raise
+                    # Do not claim or prune the edited entry or its PNG. A personal
+                    # reset or replacement remains possible without touching either.
+                    if choice:
+                        choices[key] = asdict(replace(choice, menu=None))
+                    else:
+                        del choices[key]
+                    self._publish(fd, choices)
+                    error.personal_saved = True
+                    raise
             if choice:
                 choices[key] = asdict(choice)
             elif old:

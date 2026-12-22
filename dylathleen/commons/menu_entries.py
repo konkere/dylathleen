@@ -18,6 +18,11 @@ class MenuError(ValueError):
     def __init__(self, reason='conflict'):
         super().__init__(reason)
         self.reason = reason
+        self.personal_saved = False
+
+
+class ExternalEdit(MenuError):
+    """The public entry has ceased to be ours. No switch has been started."""
 
 
 def desktop_name(name):
@@ -38,7 +43,7 @@ def directories():
 def read_source(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= LIMIT:
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o002 or not 0 < info.st_size <= LIMIT:
             raise MenuError()
         data = stream.read(LIMIT + 1)
         if len(data) != info.st_size or b'\0' in data:

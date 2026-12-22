@@ -3,12 +3,14 @@ from html import escape
 from pathlib import Path
 from threading import Event
 
-from PyQt5.QtCore import QSize, Qt, QThreadPool, QTimer
+from PyQt5.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt5.QtGui import QIcon, QPixmap
-from PyQt5.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
+from PyQt5.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
                              QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 
 from dylathleen.commons.icon_choices import icon_key
+from dylathleen.commons.menu_entries import MenuError
+from dylathleen.commons.menu_icons import status
 from dylathleen.commons.icons import PREVIEW_SIDE
 from dylathleen.view.qt.dialog import DialogButton, add_dialog_buttons
 from dylathleen.view.qt.icon_candidates import CandidateResults, FindCandidates
@@ -37,6 +39,20 @@ def _image(side, label):
     return image
 
 
+class _MenuResult(QObject):
+    ready = pyqtSignal(object, object)
+
+
+class _CheckMenu(QRunnable):
+    def __init__(self, choice, result):
+        super().__init__()
+        self.choice = choice
+        self.result = result
+
+    def run(self):
+        self.result.ready.emit(self.choice, status(self.choice))
+
+
 class IconPickerPage(WorkspacePage):
     def __init__(self, window, row, dropped=None):
         super().__init__(window)
@@ -46,6 +62,11 @@ class IconPickerPage(WorkspacePage):
         self.icons = window.table_apps.icons
         self.automatic = row
         self.saving = False
+        self.menu_result = _MenuResult()
+        self.menu_result.ready.connect(self._checked, Qt.QueuedConnection)
+        self.checked_choice = None
+        self.menu_edited = False
+        self.approved = None
         self.selection = None
         self.resetting = False
         self.generation = 0
@@ -207,6 +228,12 @@ class IconPickerPage(WorkspacePage):
         info.addWidget(FormLabel(self.i18n['launcher.preview'], 'group'))
         self.status = FormLabel('')
         info.addWidget(self.status)
+        self.menu = QCheckBox(self.i18n['icons.menu'])
+        self.menu.clicked.connect(self._toggle_menu)
+        info.addWidget(self.menu)
+        self.menu_note = FormLabel('', 'hint')
+        self.menu_note.hide()
+        info.addWidget(self.menu_note)
         card.addLayout(info, 1)
         self.small = _image(self.host.table_apps.DEFAULT_ICON_SIZE.width(), '16×16')
         self.large = _image(ICON_AREA, '80×80')
@@ -244,10 +271,43 @@ class IconPickerPage(WorkspacePage):
         self._pixmap(icon, self.large)
         self.status.setText(status)
 
+    def _check_menu(self, choice):
+        self.checked_choice = choice
+        self.approved = None
+        self.menu_note.setText('')
+        self.menu_note.hide()
+        if choice and choice.menu:
+            QThreadPool.globalInstance().start(_CheckMenu(choice, self.menu_result))
+
+    def _checked(self, choice, result):
+        if self.cancelled.is_set() or self.saving or choice != self.checked_choice or not result:
+            return
+        conflict = result == 'conflict'
+        self.approved = None if conflict else result
+        self.menu_note.setText(self.i18n['icons.menu.conflict' if conflict else 'icons.menu.changed'])
+        self.menu_note.setVisible(self.menu.isChecked())
+        if self.approved and not self.generation:
+            self.save.setEnabled(True)
+
+    def _toggle_menu(self):
+        self.menu_edited = True
+        self.error.hide()
+        self.menu_note.setVisible(bool(self.menu_note.text()) and self.menu.isChecked())
+        self.save.setEnabled(bool(self.selection or self._menu_change()))
+
+    def _menu_change(self):
+        choice = self.icons.choice(self.row)
+        return (choice and not self.generation
+                and (self.menu.isChecked() != bool(choice.menu) or self.approved))
+
     def _updated(self, row):
         if self.saving or (row is not self.row and row is not self.automatic):
             return
         choice = self.icons.choice(self.row)
+        if choice != self.checked_choice:
+            self._check_menu(choice)
+        if not self.menu_edited and not self.resetting:
+            self.menu.setChecked(bool(choice and choice.menu))
         if choice and self.automatic is self.row:
             self.automatic = self.icons.automatic_preview(self.row)
         current = self.icons.icon(self.row)
@@ -279,6 +339,10 @@ class IconPickerPage(WorkspacePage):
             self.theme.clear_selection()
         if source in (None, 'theme', 'automatic'):
             self.found.clearSelection()
+        if self.resetting:
+            self.menu.setEnabled(True)
+            self.menu.setChecked(bool(self.checked_choice and self.checked_choice.menu))
+            self.menu_note.setVisible(bool(self.menu_note.text()) and self.menu.isChecked())
         self.generation += 1
         self.selection = None
         self.resetting = False
@@ -311,6 +375,9 @@ class IconPickerPage(WorkspacePage):
     def _reset(self):
         self._clear()
         self.resetting = True
+        self.menu.setChecked(False)
+        self.menu.setEnabled(False)
+        self.menu_note.hide()
         self.tabs.setCurrentIndex(0)
         self._show(self.icons.icon(self.automatic), self.i18n['icons.auto'])
         self.save.setEnabled(True)
@@ -340,7 +407,7 @@ class IconPickerPage(WorkspacePage):
         self.save.setEnabled(True)
 
     def _save(self):
-        if self.saving or not (self.resetting or self.selection):
+        if self.saving or not (self.resetting or self.selection or self._menu_change()):
             return
         self.saving = True
         self.setEnabled(False)
@@ -349,8 +416,10 @@ class IconPickerPage(WorkspacePage):
                 raise ValueError('Stale installation')
             if self.resetting:
                 self.icons.reset_choice(self.row)
+            elif self.selection:
+                self.icons.save_choice(self.row, *self.selection, menu=self.menu.isChecked(), approved=self.approved)
             else:
-                self.icons.save_choice(self.row, *self.selection)
+                self.icons.set_menu(self.row, self.menu.isChecked(), self.approved)
         except ValueError as error:
             self._finished(self.key, error)
 
@@ -362,7 +431,23 @@ class IconPickerPage(WorkspacePage):
             self.back()
         else:
             self.setEnabled(True)
-            self.error.setText(self.i18n['icons.failed'])
+            message = self.i18n['icons.failed']
+            if isinstance(error, MenuError):
+                message = self.i18n['icons.menu.' + error.reason]
+                if getattr(error, 'personal_saved', False):
+                    self.menu.setChecked(False)
+                    self.tabs.setEnabled(False)
+                    self.menu.setEnabled(False)
+                    self.menu_note.hide()
+                    self.reset.setEnabled(False)
+                    self.save.setEnabled(False)
+                    self.cancel.setText(self.i18n['close'].capitalize())
+                    if self.selection:
+                        message = self.i18n['icons.menu.saved'] + ' ' + message
+                elif error.reason == 'changed':
+                    self.approved = None
+                    self._check_menu(self.icons.choice(self.row))
+            self.error.setText(message)
             self.error.show()
             self.form.ensureWidgetVisible(self.error)
 

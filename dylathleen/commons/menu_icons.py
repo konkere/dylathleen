@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from dylathleen.commons import menu_files
-from dylathleen.commons.menu_entries import desktop_name, directories, MenuError, read_source, source_for
+from dylathleen.commons.menu_entries import desktop_name, directories, ExternalEdit, MenuError, read_source, source_for
 
 
 def installation_lock(model, linked):
@@ -71,7 +71,10 @@ def change(store, fd, index, key, model, old, choice, enabled, approved, managed
         before = None
         extra = None
         if previous:
-            before, _ = menu_files.verify(folder, name, previous)
+            try:
+                before, _ = menu_files.verify(folder, name, previous)
+            except MenuError as error:
+                raise ExternalEdit() from error
         if managed:
             if name != managed.name:
                 raise MenuError()

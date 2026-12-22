@@ -374,6 +374,8 @@ class ApplicationIconsTest(IconWindowTest):
     def test_one_result_for_row_and_inspector_with_zero_ttl(self):
         self.table.icon_cache.set_expiration(0)
         inspector = self.full_view()
+        # Let the window manager constrain the initial size before measuring the icon load.
+        self.wait_for_table_layout()
         row = self.row()
         content = png(Qt.green)
         with (patch.object(application_icons, 'download', return_value=content) as download,

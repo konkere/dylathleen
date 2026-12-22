@@ -13,6 +13,7 @@ from PyQt5.QtGui import QIcon, QImage, QPixmap
 
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
 from dylathleen.commons.desktop_icons import DesktopIcons
+from dylathleen.commons.menu_entries import MenuError
 from dylathleen.commons.icon_choices import IconChoice, IconChoices, icon_key
 from dylathleen.commons.icons import (MAX_LOCAL_BYTES, LocalIcons, RepositorySource, decode, read_response,
                                       uses_svg_symbols)
@@ -240,20 +241,36 @@ class _Save(QRunnable):
 
 
 class _ChangeChoice(QRunnable):
-    def __init__(self, choices, key, selection, finished):
+    def __init__(self, choices, key, selection, finished, **options):
         super().__init__()
         self.choices = choices
         self.key = key
         self.selection = selection
+        self.options = options
         self.finished = finished
 
     def run(self):
         try:
             if self.selection is None:
-                self.choices.reset(self.key)
+                self.choices.reset(self.key, **self.options)
+            elif self.selection:
+                self.choices.save(self.key, *self.selection, **self.options)
             else:
-                self.choices.save(self.key, *self.selection)
+                self.choices.set_menu(self.key, **self.options)
         except Exception as error:
+            if self.options['menu']:
+                if not isinstance(error, MenuError):
+                    error = MenuError('unavailable')
+                old = self.options['expected']
+                # A failed first binding still permits the confirmed personal choice.
+                # Re-check the revision under lock, including any interrupted switch.
+                if self.selection and not (old and old.menu):
+                    try:
+                        self.choices.save(self.key, *self.selection, model=self.options['model'],
+                                          expected=old, check_previous=True)
+                        error.personal_saved = True
+                    except Exception as failure:
+                        error = failure
             self.finished.emit(self.key, error)
         else:
             self.finished.emit(self.key, None)
@@ -328,24 +345,30 @@ class ApplicationIcons(QObject):
         if request and request.preview:
             del self._rows[id(preview)]
 
-    def save_choice(self, row, image, source, location):
+    def save_choice(self, row, image, source, location, *, menu=None, approved=None):
         if not isinstance(image, QImage):
             raise ValueError('Expected an application icon image')
-        self._change_choice(row, (QImage(image), source, location))
+        self._change_choice(row, (QImage(image), source, location), menu, approved)
+
+    def set_menu(self, row, enabled, approved=None):
+        self._change_choice(row, (), enabled, approved)
 
     def reset_choice(self, row):
-        self._change_choice(row, None)
+        self._change_choice(row, None, False)
 
-    def _change_choice(self, row, selection):
+    def _change_choice(self, row, selection, menu, approved=None):
         request = self._rows.get(id(row))
         key = icon_key(row.model)
         if (not key or not request or request.preview or request.model is not row.model
                 or request.source.choice_key != key):
             raise ValueError('Missing or stale installation')
-        self._writes.start(_ChangeChoice(self.choices, key, selection, self._written))
+        if menu is None:
+            menu = bool(request.choice and request.choice.menu)
+        self._writes.start(_ChangeChoice(self.choices, key, selection, self._written, model=copy(row.model),
+                                         menu=menu, approved=approved, expected=request.choice, allow_detach=True))
 
     def _choice_written(self, key, error):
-        if error is None:
+        if error is None or getattr(error, 'personal_saved', False):
             # Do not let a previous load (even of this same path) satisfy the new selection.
             for location, (job, targets) in list(self._pending.items()):
                 for target, request in list(targets.items()):
