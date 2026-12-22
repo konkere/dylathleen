@@ -12,8 +12,9 @@ from pathlib import Path
 from dylathleen.commons import menu_icons
 from dylathleen.commons.desktop_entry import unescape
 from dylathleen.commons.icon_choices import icon_key, _read
-from dylathleen.commons.icons import MAX_LOCAL_BYTES
+from dylathleen.commons.icons import decode, MAX_LOCAL_BYTES
 from dylathleen.commons.menu_entries import directories, LIMIT, MenuError
+from dylathleen.commons.menu_files import read_at
 from dylathleen.commons.window_files import folder, INSTANCE, Overrides, SIZES, theme
 from dylathleen.commons.window_probe import local_display
 from dylathleen.commons.window_target import identify, same_launcher
@@ -82,7 +83,9 @@ def _instance(target, windows, previous, candidates):
     if (not INSTANCE.fullmatch(name or '') or '..' in name or not window['group']
             or target.startup and target.startup not in (name, window['group'])):
         raise Limited('identity')
-    if (len(matches) != 1 or previous and previous != name or
+    if previous and previous != name:
+        raise Limited('identity')
+    if (len(matches) != 1 or
             any(other != window and (other['instance'] == name or other['group'] == window['group'])
                 for other in windows)):
         raise Limited('shared')
@@ -161,24 +164,55 @@ def desktop_entries(roots, config):
                 yield root, path, data
 
 
+def _user_icon(name, expected):
+    """Fingerprint a single unthemed fallback. It never becomes a managed file."""
+    original = None
+    for base in (Path.home() / '.icons', theme().parent):
+        for suffix in ('.png', '.svg', '.xpm'):
+            path = base / (name + suffix)
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise Limited('userfile', path) from error
+            try:
+                if (original or suffix != '.png' or not base.is_relative_to(Path.home())
+                        or base.resolve(strict=True) != base):
+                    raise Limited('userfile', path)
+                fd = os.open(base, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+                try:
+                    stamp, data = read_at(fd, path.name, MAX_LOCAL_BYTES)
+                finally:
+                    os.close(fd)
+                if not data or not data.startswith(b'\x89PNG\r\n\x1a\n') or decode(data) is None:
+                    raise Limited('userfile', path)
+                original = (path, stamp)
+            except (OSError, MenuError, RuntimeError) as error:
+                raise Limited('userfile', path) from error
+        for path in (base / 'hicolor').glob(f'*/*/{name}.*'):
+            if str(path) not in expected.values():
+                raise Limited('theme', path)
+    return original
+
+
 def _priority(name, paths, files):
     expected = {size: str(folder(size) / (name + '.png')) for size in files}
+    original = _user_icon(name, expected)
+    if original:
+        # Before publication GTK must actually use this fallback at each unowned size.
+        for size in SIZES:
+            expected.setdefault(size, str(original[0]))
     for size, path in paths.items():
         if size in expected:
             if path != expected[size]:
-                raise Limited('theme')
+                raise Limited('theme', Path(path) if path else None)
         elif (not path or Path(path).is_symlink() or not Path(path).is_file()
               or Path(path).parent not in (Path('/usr/share/pixmaps'), Path('/usr/local/share/pixmaps'))):
-            raise Limited('theme')
+            raise Limited('theme', Path(path) if path else None)
     if not expected.keys() <= paths.keys():
         raise Limited('theme')
-    for base in (Path.home() / '.icons', theme().parent):
-        for suffix in ('.png', '.svg', '.xpm'):
-            if os.path.lexists(base / (name + suffix)):
-                raise Limited('theme')
-        for path in (base / 'hicolor').glob(f'*/*/{name}.*'):
-            if str(path) not in expected.values():
-                raise Limited('theme')
+    return original
 
 
 def _current(store, fd, key, choice):
@@ -232,7 +266,7 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
             if (_instance(target, state['windows'], previous, candidates) != name or identify(model, choice) != target
                     or target.binding != binding):
                 raise Limited('identity')
-            _priority(name, state['paths'], old.files)
+            original = _priority(name, state['paths'], old.files)
             reason = None
         except Limited as error:
             reason = error.status
@@ -257,7 +291,9 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
                     return 'ready'
                 current.publish(name, binding, choice.digest, image)
                 after = probe(name)
-                _priority(name, after['paths'], current.files)
+                fallback = _priority(name, after['paths'], current.files)
+                if original != fallback:
+                    raise Limited('changed', (original or fallback)[0])
                 if _instance(target, after['windows'], name, candidates) != name:
                     raise Limited('identity')
                 _consumers(name, target, choice, panel_flatpak=after.get('panel_flatpak', False))

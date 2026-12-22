@@ -414,7 +414,7 @@ class ApplicationIcons(QObject):
     def _window_result(self, key, status):
         code = status.code if isinstance(status, window_icons.Issue) else status
         if key in self._installed and code in ('waiting', 'ready', 'shared', 'native', 'theme', 'identity',
-                                                'launcher', 'consumer', 'scan', 'multiple', 'userfile'):
+                                                'launcher', 'consumer', 'scan', 'multiple', 'userfile', 'changed'):
             if not self._retry.isActive():
                 self._retry.start(15000)
         if self._window_status.get(key) != status:

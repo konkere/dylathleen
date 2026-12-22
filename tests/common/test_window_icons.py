@@ -235,11 +235,11 @@ class WindowSyncTest(TestCase):
         link = theme().parent / 'Demo.png'
         link.parent.mkdir()
         link.symlink_to(self.root / 'missing')
-        self.assertEqual('theme', self.sync())
+        self.assertEqual(Issue('userfile', link), self.sync())
         self.assertTrue(link.is_symlink())
         link.unlink()
         self.probe.side_effect = lambda name='': dict(windows=self.windows, paths={'16': '/theme/Demo.svg'})
-        self.assertEqual('theme', self.sync())
+        self.assertEqual(Issue('theme', Path('/theme/Demo.svg')), self.sync())
         self.assertFalse(self.path.exists())
 
     def test_obsolete_inventory_cannot_publish(self):
@@ -480,3 +480,109 @@ class FlatpakWindowTest(TestCase):
         self.assertEqual(Issue('scan', self.link), self.sync())
         self.assertTrue(self.link.is_symlink())
         self.assertFalse(theme().exists())
+
+    def fallback(self, path):
+        from dylathleen.commons import window_icons
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.assertTrue(image(Qt.yellow).save(str(path), 'PNG'))
+
+        def lookup(name=''):
+            result = self.inspect(name)
+            for size in ('16', '32'):
+                result['paths'].setdefault(size, str(path))
+            return result
+
+        probe = patch.object(window_icons, 'probe', side_effect=lookup)
+        result = probe.start()
+        self.addCleanup(probe.stop)
+        return result
+
+    def test_both_launchers_user_png_replacement_and_reset(self):
+        for path in (self.root / '.icons/demo.png', theme().parent / 'demo.png'):
+            self.fallback(path)
+            self.store.save(self.key, image(Qt.red), 'theme', 'folder')
+            files = (path, self.link, self.pin)
+
+            def snapshot():
+                return [(p.lstat().st_ino, p.lstat().st_ctime_ns, p.read_bytes()) for p in files]
+
+            before = snapshot()
+            self.assertEqual('ready', self.sync())
+            self.assertEqual(before, snapshot())
+            self.store.save(self.key, image(Qt.green), 'file', 'other.png')
+            self.assertEqual('ready', self.sync())
+            self.assertTrue(all(QImage(str(p)).pixelColor(0, 0) == Qt.green for p in self.paths))
+            self.assertEqual(before, snapshot())
+            self.store.reset(self.key)
+            self.assertIsNone(self.sync())
+            self.assertFalse(any(p.exists() for p in self.paths))
+            self.assertEqual(before, snapshot())
+            path.unlink()
+
+    def test_user_change_during_publication_rolls_back_only_managed_files(self):
+        path = self.root / '.icons/demo.png'
+        probe = self.fallback(path)
+        lookup = probe.side_effect
+
+        def replace(name=''):
+            if all(p.exists() for p in self.paths):
+                image(Qt.blue).save(str(path), 'PNG')
+            return lookup(name)
+
+        probe.side_effect = replace
+        self.assertEqual(Issue('changed', path), self.sync())
+        self.assertEqual(Qt.blue, QImage(str(path)).pixelColor(0, 0))
+        self.assertFalse(any(p.exists() for p in self.paths))
+
+    def test_user_edit_while_active_survives_reset(self):
+        path = self.root / '.icons/demo.png'
+        self.fallback(path)
+        self.assertEqual('ready', self.sync())
+        path.write_bytes(b'changed')
+        self.store.reset(self.key)
+        self.assertIsNone(self.sync())
+        self.assertEqual(b'changed', path.read_bytes())
+        self.assertFalse(any(p.exists() for p in self.paths))
+
+    def test_symlink_hardlink_invalid_and_competing_fallbacks(self):
+        path = self.root / '.icons/demo.png'
+        self.fallback(path)
+        extra = theme().parent / path.name
+        extra.parent.mkdir()
+        extra.write_bytes(path.read_bytes())
+        self.assertEqual(Issue('userfile', extra), self.sync())
+        extra.rename(self.root / 'other')
+        path.unlink()
+        path.symlink_to(self.root / 'other')
+        self.assertEqual(Issue('userfile', path), self.sync())
+        self.assertTrue(path.is_symlink())
+        path.unlink()
+        os.link(self.root / 'other', path)
+        self.assertEqual(Issue('userfile', path), self.sync())
+        path.unlink()
+        path.write_bytes(b'invalid')
+        self.assertEqual(Issue('userfile', path), self.sync())
+        self.assertEqual(b'invalid', path.read_bytes())
+        self.assertFalse(any(p.exists() for p in self.paths))
+
+    def test_inconsistent_gtk_lookup_or_occupied_destination(self):
+        path = self.root / '.icons/demo.png'
+        probe = self.fallback(path)
+        lookup = probe.side_effect
+        other = self.root / 'theme/demo.png'
+
+        def shadow(name=''):
+            state = lookup(name)
+            state['paths']['32'] = str(other)
+            return state
+
+        probe.side_effect = shadow
+        self.assertEqual(Issue('theme', other), self.sync())
+        probe.side_effect = lookup
+        occupied = self.paths[0]
+        occupied.parent.mkdir(parents=True)
+        occupied.write_bytes(b'foreign')
+        self.assertEqual(Issue('theme', occupied), self.sync())
+        self.assertEqual(b'foreign', occupied.read_bytes())
+        self.assertFalse(self.paths[1].exists())
