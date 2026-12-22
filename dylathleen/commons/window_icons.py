@@ -5,7 +5,7 @@ import os
 import re
 import stat
 import subprocess
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
 
@@ -13,14 +13,22 @@ from dylathleen.commons import menu_icons
 from dylathleen.commons.desktop_entry import unescape
 from dylathleen.commons.icon_choices import icon_key, _read
 from dylathleen.commons.icons import MAX_LOCAL_BYTES
-from dylathleen.commons.menu_entries import directories, Entry, LIMIT, read_source
+from dylathleen.commons.menu_entries import directories, LIMIT, MenuError
 from dylathleen.commons.window_files import folder, INSTANCE, Overrides, SIZES, theme
 from dylathleen.commons.window_probe import local_display
-from dylathleen.commons.window_target import identify
+from dylathleen.commons.window_target import identify, same_launcher
+
+
+@dataclass(frozen=True)
+class Issue:
+    code: str
+    path: Path
 
 
 class Limited(ValueError):
-    pass
+    def __init__(self, code, path=None):
+        super().__init__(code)
+        self.status = Issue(code, path) if path else code
 
 
 def probe(name=''):
@@ -100,46 +108,35 @@ def _scan_entry(path):
         return data
 
 
-def _same_export(path, data, target):
-    # A pinned XFCE copy may predate file forwarding in the current export.
-    # Only exempt its StartupWMClass. Icon fields always veto a shared name.
-    if target.backend != 'flatpak' or path.is_symlink() or read_source(path) != data:
-        return False
-    pinned = Entry.parse(path, data)
-    if pinned.fields.get('X-XFCE-Source') != target.desktop.as_uri():
-        return False
-    original = Entry.parse(target.desktop, read_source(target.desktop))
-    app = original.fields.get('X-Flatpak')
-    if not app or pinned.fields.get('X-Flatpak') != app:
-        return False
-    args = original.argv
-    if args[-4:] == ('--file-forwarding', app, '@@u', '@@'):
-        args = (*args[:-4], app)
-    return pinned.argv in (args, original.argv)
-
-
-def _consumers(name, target, choice):
+def _consumers(name, target, choice, *, panel_flatpak=False):
     roots = directories()
     config = Path(os.getenv('XDG_CONFIG_HOME') or Path.home() / '.config')
     allowed = {target.desktop}
     if choice.menu:
         if menu_icons.status(choice):
-            raise Limited('shared')
+            raise Limited('conflict')
         allowed.add(roots[0] / choice.menu['name'])
     if not config.is_absolute():
-        raise Limited('shared')
+        raise Limited('scan', config)
     claimed = {name.casefold(), target.startup.casefold()} - {''}
     icons = {name + suffix for suffix in ('', '.png', '.svg', '.xpm')}
     icons.update(str(folder(size) / (name + '.png')) for size in SIZES)
     for root, path, data in desktop_entries(roots, config):
-        for field, raw in _FIELD.findall(data.decode()):
+        fields = _FIELD.findall(data.decode())
+        for field, raw in fields:
             value = unescape(raw)
             if field == 'StartupWMClass':
                 if value.casefold() in claimed and path not in allowed:
-                    if root != config / 'xfce4/panel' or not _same_export(path, data, target):
-                        raise Limited('shared')
+                    try:
+                        if (sum(key == 'StartupWMClass' for key, _ in fields) == 1
+                                and same_launcher(path, data, target, panel=root == config / 'xfce4/panel',
+                                                  panel_flatpak=panel_flatpak)):
+                            continue
+                    except Exception:
+                        logging.getLogger(__name__).debug('Unverified secondary launcher', exc_info=True)
+                    raise Limited('launcher', path)
             elif value in icons:
-                raise Limited('shared')
+                raise Limited('consumer', path)
 
 
 def desktop_entries(roots, config):
@@ -147,16 +144,21 @@ def desktop_entries(roots, config):
     for root in (*roots, config / 'xfce4/panel', Path.home() / 'Desktop'):
         def failed(error):
             if not isinstance(error, FileNotFoundError):
-                raise error
+                raise Limited('scan', root) from error
 
         for parent, subdirs, files in os.walk(root, onerror=failed):
             if any((Path(parent) / sub).is_symlink() for sub in subdirs):
-                raise Limited('shared')
+                raise Limited('scan', Path(parent))
             for entry in files:
                 if not entry.endswith('.desktop'):
                     continue
                 path = Path(parent) / entry
-                yield root, path, _scan_entry(path)
+                try:
+                    data = _scan_entry(path)
+                    data.decode()
+                except (OSError, ValueError) as error:
+                    raise Limited('scan', path) from error
+                yield root, path, data
 
 
 def _priority(name, paths, files):
@@ -224,16 +226,18 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
             if name.casefold() not in candidates:
                 raise Limited('identity')
             if name.casefold() in neighbours or aliases(model).intersection(neighbours):
-                raise Limited('shared')
-            _consumers(name, target, choice)
+                raise Limited('multiple')
             state = probe(name)
+            _consumers(name, target, choice, panel_flatpak=state.get('panel_flatpak', False))
             if (_instance(target, state['windows'], previous, candidates) != name or identify(model, choice) != target
                     or target.binding != binding):
                 raise Limited('identity')
             _priority(name, state['paths'], old.files)
             reason = None
         except Limited as error:
-            reason = str(error)
+            reason = error.status
+        except MenuError as error:
+            reason = 'multiple' if error.reason == 'multiple' else 'identity'
         except Exception:
             logging.getLogger(__name__).debug('Window identity unavailable', exc_info=True)
             reason = 'identity'
@@ -256,7 +260,7 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
                 _priority(name, after['paths'], current.files)
                 if _instance(target, after['windows'], name, candidates) != name:
                     raise Limited('identity')
-                _consumers(name, target, choice)
+                _consumers(name, target, choice, panel_flatpak=after.get('panel_flatpak', False))
                 if cancelled and cancelled.is_set():
                     current.withdraw()
                     return
@@ -266,7 +270,7 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
                 current.withdraw()
                 raise
     except Limited as error:
-        return str(error)
+        return error.status
     except Exception:
         logging.getLogger(__name__).debug('Could not verify window icon files', exc_info=True)
         return 'conflict'

@@ -1,11 +1,13 @@
 """Match a local X client to one current installation, independently of window titles."""
+import configparser
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from dylathleen.commons.desktop_entry import executable_path
-from dylathleen.commons.menu_entries import directories, source_for, MenuError
+from dylathleen.commons.menu_entries import directories, Entry, read_source, source_for, MenuError
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,9 @@ def _flatpak(model):
                                      text=True, env=dict(os.environ, LC_ALL='C.UTF-8'))
     rows = [row.split('\t') for row in output.splitlines() if row.split('\t')[0] == target.id]
     active = (installation_root(target.installation) / 'app' / target.ref / 'active').resolve(strict=True)
-    if (len(rows) != 1 or len(rows[0]) != 6 or not model.origin or
+    if len(rows) > 1:
+        raise MenuError('multiple')
+    if (not rows or len(rows[0]) != 6 or not model.origin or
             rows[0][1:5] != [target.arch, target.branch, model.origin, target.installation]
             or not rows[0][5] or not active.name.startswith(rows[0][5])):
         raise MenuError()
@@ -105,3 +109,62 @@ def identify(model, choice):
     else:
         raise MenuError()
     return Target(backend, path, entry.path, entry.fields.get('StartupWMClass', ''))
+
+
+def _default_command(target, app, args):
+    """Check the default of the unique active deployment established in _flatpak."""
+    metadata = target.path.parent / 'metadata'
+    if metadata.is_symlink():
+        return
+    config = configparser.ConfigParser(interpolation=None, delimiters=('=',))
+    config.optionxform = str
+    config.read_string(read_source(metadata).decode())
+    section = config['Application']
+    command = section.get('command')
+    if (config.defaults() or section.get('name') != app or not command or args[-1:] != (app,)
+            or not re.fullmatch(r'[A-Za-z0-9_./+-]+', command)):
+        return
+    # source_for has already matched the required arch and branch to the installation.
+    options = args[2:-1]
+    if (len(options) == 2 or len(options) == 3 and '--command=' + command in options):
+        return command
+
+
+def same_launcher(path, data, target, *, panel, panel_flatpak):
+    """Exempt only StartupWMClass. Never use a secondary entry to launch or change a file."""
+    if not target.desktop or not target.startup or read_source(path) != data:
+        return False
+    source = target.desktop
+    entry = Entry.parse(path, data)
+    if entry.fields.get('StartupWMClass') != target.startup:
+        return False
+    if path.is_symlink() and path.resolve(strict=True) == source.resolve(strict=True):
+        return data == read_source(source)
+    if target.backend != 'flatpak':
+        return False
+    original = Entry.parse(source, read_source(source))
+    app = original.fields.get('X-Flatpak')
+    if not app or entry.fields.get('X-Flatpak', app) != app or source.name != app + '.desktop':
+        return False
+    args = original.argv
+    if args[-4:] == ('--file-forwarding', app, '@@u', '@@'):
+        args = (*args[:-4], app)
+    if path.is_symlink():
+        # A link to the original desktop inside /app can have an unwrapped Exec.
+        inner = target.path / 'share/applications' / source.name
+        if path.resolve(strict=True) != inner:
+            return False
+        command = _default_command(target, app, args)
+        return bool(command and entry.argv == (command,) and
+                    entry.fields['Exec'] in (command, *(command + ' %' + code for code in 'uUfF')))
+    if (not panel or not re.fullmatch(r'launcher-[0-9]+', path.parent.name)
+            or path.stat().st_uid != os.geteuid() or entry.fields.get('X-XFCE-Source') != source.as_uri()):
+        return False
+    if entry.fields.get('X-Flatpak') == app and entry.argv in (args, original.argv):
+        if entry.fields['Exec'] == original.fields['Exec'] or '%' not in entry.fields['Exec']:
+            return True
+    # Match the entire raw command. Field-code expansion must not hide options or extra arguments.
+    command = entry.fields['Exec']
+    if command != '/usr/bin/flatpak run ' + app and not (panel_flatpak and command == 'flatpak run ' + app):
+        return False
+    return bool(_default_command(target, app, args))

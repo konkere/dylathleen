@@ -752,6 +752,8 @@ class IconPickerTest(IconWindowTest):
         self.check_row(Qt.red)
 
     def test_window_icon_status_fits_the_picker_and_follows_the_installation(self):
+        from dylathleen.commons.window_icons import Issue
+
         self.window.resize(820, 550)
         for language in ('ca', 'de', 'en', 'es', 'fr', 'it', 'pt', 'ru', 'tr', 'zh'):
             self.window.i18n = I18n(*get_locale_keys(language), *get_locale_keys('en'))
@@ -765,6 +767,11 @@ class IconPickerTest(IconWindowTest):
                     self.assertIsNone(self.icons.window_status(self.other))
                     self.assertEqual(0, page.form.horizontalScrollBar().maximum())
                     self.assertEqual(0, page.form.verticalScrollBar().maximum())
+            self.icons._window_result(page.key, Issue('launcher', Path('/tmp/a<b.desktop')))
+            self.assertIn(page.i18n.current['icons.window.launcher'], page.source.text())
+            self.assertIn('a&lt;b.desktop', page.source.toolTip())
+            self.icons._window_result(page.key, 'ready')
+            self.assertFalse(page.source.toolTip())
             page.cancel.click()
 
     def test_layout_in_both_languages_and_every_theme(self):

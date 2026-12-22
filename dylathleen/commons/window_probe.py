@@ -3,6 +3,7 @@ import ctypes as c
 import json
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -59,7 +60,7 @@ def client_pids(windows):
         xlib.XCloseDisplay(display)
 
 
-def tasklist():
+def panel_context():
     import dbus
 
     bus = dbus.SessionBus()
@@ -75,8 +76,16 @@ def tasklist():
     def get(path):
         return xfconf.GetProperty('xfce4-panel', path)
 
-    return any(get(f'/plugins/plugin-{plugin}') == 'tasklist'
-               for panel in get('/panels') for plugin in get(f'/panels/panel-{panel}/plugin-ids'))
+    if not any(get(f'/plugins/plugin-{plugin}') == 'tasklist'
+               for panel in get('/panels') for plugin in get(f'/panels/panel-{panel}/plugin-ids')):
+        raise ProbeError('tasklist')
+    # A bare "flatpak" in a pinned Exec is resolved by the panel, not by this helper.
+    path = os.fsdecode(env.get(b'PATH', b''))
+    if not all(os.path.isabs(part) for part in path.split(os.pathsep)):
+        return False
+    found = shutil.which('flatpak', path=path)
+    return bool(found and found in ('/usr/bin/flatpak', '/bin/flatpak')
+                and Path(found).resolve() == Path('/usr/bin/flatpak').resolve())
 
 
 def inspect(name):
@@ -87,8 +96,7 @@ def inspect(name):
     from gi.repository import GdkPixbuf, Gtk, Wnck
 
     try:
-        if not tasklist():
-            raise ProbeError('tasklist')
+        panel_flatpak = panel_context()
     except ProbeError:
         raise
     except Exception as error:
@@ -122,7 +130,7 @@ def inspect(name):
                 if (loaded.get_width() != size or loaded.get_height() != size
                         or loaded.get_pixels() != original.get_pixels()):
                     raise ProbeError('theme')
-    return dict(windows=result, paths=paths)
+    return dict(windows=result, paths=paths, panel_flatpak=panel_flatpak)
 
 
 if __name__ == '__main__':

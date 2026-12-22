@@ -12,6 +12,7 @@ from dylathleen.commons import menu_files
 from dylathleen.commons.icon_choices import IconChoices
 from dylathleen.commons.menu_entries import MenuError
 from dylathleen.commons.window_files import Overrides, folder, theme
+from dylathleen.commons.window_icons import Issue
 from tests.common.test_icon_choices import image
 
 
@@ -176,7 +177,7 @@ class WindowSyncTest(TestCase):
             self.assertEqual(expected, self.sync())
             self.assertFalse(theme().exists())
         self.windows = [self.window]
-        self.assertEqual('shared', self.sync(neighbours={'demo'}))
+        self.assertEqual('multiple', self.sync(neighbours={'demo'}))
         self.assertEqual('ready', self.sync())
         self.windows.append(dict(self.window, pid=9, group='Other'))
         self.assertEqual('shared', self.sync())
@@ -189,7 +190,8 @@ class WindowSyncTest(TestCase):
             path.parent.mkdir(parents=True)
             for field in ('Icon=Demo', 'Icon[ru]=Demo', 'StartupWMClass=demo', '[Desktop Action A]\nIcon=Demo'):
                 path.write_text('[Desktop Entry]\n' + field + '\n')
-                self.assertEqual('shared', self.sync())
+                expected = 'launcher' if 'StartupWMClass' in field else 'consumer'
+                self.assertEqual(Issue(expected, path), self.sync())
             path.unlink()
         self.assertFalse(theme().exists())
 
@@ -201,7 +203,7 @@ class WindowSyncTest(TestCase):
         self.save()
         self.assertEqual('ready', self.sync())
         path.write_text('[Desktop Entry]\nIcon=Demo\n')
-        self.assertEqual('shared', self.sync())
+        self.assertEqual(Issue('consumer', path), self.sync())
         self.assertFalse(self.path.exists())
         self.assertEqual('[Desktop Entry]\nIcon=Demo\n', path.read_text())
 
@@ -371,3 +373,110 @@ class WindowProbeTest(TestCase):
                 expected = code if code != 'unknown' else 'session'
                 with patch('subprocess.check_output', side_effect=error), self.assertRaisesRegex(Limited, expected):
                     probe()
+
+
+class FlatpakWindowTest(TestCase):
+    row = 'org.demo.Player\tx86_64\tstable\tflathub\tsystem\tabcdef\n'
+    common = ('[Desktop Entry]\nName=Player\nType=Application\nStartupWMClass=demo\n'
+              'Icon=org.demo.Player\n')
+
+    def setUp(self):
+        from dylathleen.commons import window_icons
+        from dylathleen.commons.icon_choices import icon_key
+        from dylathleen.gems.flatpak.model import FlatpakApplication
+
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        repo = self.root / 'flatpak'
+        exports = repo / 'exports/share'
+        lower = self.root / 'system'
+        config = self.root / 'config'
+        env = patch.dict(os.environ, HOME=temp.name, FLATPAK_SYSTEM_DIR=str(repo), XDG_CONFIG_HOME=str(config),
+                         XDG_DATA_HOME=str(self.root / 'data'), XDG_DATA_DIRS=f'{exports}:{lower}')
+        env.start()
+        self.addCleanup(env.stop)
+        self.store = IconChoices()
+        model = FlatpakApplication(id='org.demo.Player', name='Player', installation='system', installed=True,
+                                   arch='x86_64', branch='stable', origin='flathub')
+        self.key = icon_key(model)
+        active = repo / 'app/org.demo.Player/x86_64/stable/abcdef123456'
+        entry = 'applications/org.demo.Player.desktop'
+        source = exports / entry
+        inner = active / 'files/share' / entry
+        exported = active / 'export/share' / entry
+        self.link = lower / entry
+        self.pin = config / 'xfce4/panel/launcher-19/123.desktop'
+        for path in (source, inner, exported, self.pin, self.link):
+            path.parent.mkdir(parents=True)
+        (active.parent / 'active').symlink_to(active)
+        self.metadata = active / 'metadata'
+        self.metadata.write_text('[Application]\nname=org.demo.Player\ncommand=startdemo\n')
+        exported.write_text(self.common + 'X-Flatpak=org.demo.Player\nExec=/usr/bin/flatpak run --branch=stable '
+                            '--arch=x86_64 --command=startdemo --file-forwarding org.demo.Player @@u %U @@\n')
+        source.symlink_to(exported)
+        inner.write_text(self.common + 'Exec=startdemo %U\n')
+        self.link.symlink_to(inner)
+        self.pinned = self.common + f'Exec=flatpak run org.demo.Player\nX-XFCE-Source={source.as_uri()}\n'
+        self.pin.write_text(self.pinned)
+        self.store.save(self.key, image(), 'theme', 'folder')
+        self.windows = [dict(instance='demo', group='Demo', pid=10, normal=True, fallback=True)]
+        self.panel_flatpak = True
+        self.sync = lambda: window_icons.sync(self.store, model)
+        self.paths = [folder(size) / 'demo.png' for size in ('16', '32')]
+        for item in (patch('dylathleen.commons.window_target.Target.owns', lambda target, pid: pid == 10),
+                     patch.object(window_icons, 'probe', side_effect=self.inspect)):
+            item.start()
+            self.addCleanup(item.stop)
+        refs = patch('subprocess.check_output', return_value=self.row)
+        self.refs = refs.start()
+        self.addCleanup(refs.stop)
+
+    def inspect(self, name=''):
+        paths = {size: str(path) for size, path in zip(('16', '32'), self.paths) if path.is_file()}
+        return dict(windows=self.windows, paths=paths, panel_flatpak=self.panel_flatpak)
+
+    def test_active_inner_link_and_verified_short_panel_command(self):
+        for suffix in ('', 'X-Flatpak=org.demo.Player\n'):
+            self.pin.write_text(self.pinned + suffix)
+            self.assertEqual('ready', self.sync())
+        self.panel_flatpak = False
+        self.assertEqual(Issue('launcher', self.pin), self.sync())
+        self.assertFalse(any(path.exists() for path in self.paths))
+        self.pin.write_text(self.pinned.replace('Exec=flatpak', 'Exec=/usr/bin/flatpak'))
+        self.assertEqual('ready', self.sync())
+        self.refs.return_value += self.row.replace('system', 'user')
+        self.assertEqual('multiple', self.sync())
+        self.assertFalse(any(path.exists() for path in self.paths))
+
+    def test_unverified_pin_and_icon_consumers_still_block(self):
+        for data in (self.pinned.replace('file:', 'other:'), self.pinned.replace('run ', 'run --branch=beta '),
+                     self.pinned.replace('run ', 'run --command=other '), self.pinned.replace('run ', 'run %U '),
+                     self.pinned.replace('run org.demo.Player', 'run org.demo.Other'),
+                     self.pinned + 'X-Flatpak=org.demo.Other\n',
+                     self.pinned + '[Desktop Action A]\nStartupWMClass=demo\n'):
+            self.pin.write_text(data)
+            self.assertEqual(Issue('launcher', self.pin), self.sync())
+            self.assertEqual(data, self.pin.read_text())
+        for data in ('Icon[ru]=demo', '[Desktop Action A]\nIcon=demo.png'):
+            self.pin.write_text(self.pinned + data + '\n')
+            self.assertEqual(Issue('consumer', self.pin), self.sync())
+        self.assertFalse(theme().exists())
+
+    def test_foreign_window_command_or_duplicate_file_is_not_proof(self):
+        self.windows[0]['pid'] = 11
+        self.assertEqual('identity', self.sync())
+        self.windows[0]['pid'] = 10
+        metadata = self.metadata.read_text()
+        self.metadata.write_text(metadata.replace('startdemo', 'another'))
+        self.assertEqual(Issue('launcher', self.link), self.sync())
+        self.metadata.write_text(metadata)
+        copy = self.root / 'copy'
+        copy.write_bytes(self.link.read_bytes())
+        self.link.unlink()
+        self.link.symlink_to(copy)
+        self.assertEqual(Issue('launcher', self.link), self.sync())
+        copy.unlink()
+        self.assertEqual(Issue('scan', self.link), self.sync())
+        self.assertTrue(self.link.is_symlink())
+        self.assertFalse(theme().exists())

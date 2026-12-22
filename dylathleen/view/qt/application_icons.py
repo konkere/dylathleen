@@ -4,6 +4,7 @@ import os
 import stat
 from copy import copy
 from dataclasses import dataclass, replace
+from html import escape
 from threading import Event
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
@@ -403,10 +404,17 @@ class ApplicationIcons(QObject):
             self._writes.start(self._checking)
 
     def window_status(self, row):
-        return self._window_status.get(icon_key(row.model))
+        status = self._window_status.get(icon_key(row.model))
+        return status.code if isinstance(status, window_icons.Issue) else status
+
+    def window_tooltip(self, row):
+        status = self._window_status.get(icon_key(row.model))
+        return f'<qt>{escape(str(status.path))}</qt>' if isinstance(status, window_icons.Issue) else ''
 
     def _window_result(self, key, status):
-        if status in ('waiting', 'ready', 'shared', 'native', 'theme', 'identity') and key in self._installed:
+        code = status.code if isinstance(status, window_icons.Issue) else status
+        if key in self._installed and code in ('waiting', 'ready', 'shared', 'native', 'theme', 'identity',
+                                                'launcher', 'consumer', 'scan', 'multiple', 'userfile'):
             if not self._retry.isActive():
                 self._retry.start(15000)
         if self._window_status.get(key) != status:
