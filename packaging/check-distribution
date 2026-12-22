@@ -11,9 +11,10 @@ apt-get -qy --no-install-recommends install "$package" flake8 desktop-file-utils
 dpkg-deb --info "$package" >/dev/null
 desktop-file-validate /usr/share/applications/dylathleen*.desktop
 flake8 --select=E9,F821,F822,F823 dylathleen tests packaging
-python3 -m unittest discover
+# Desktop integrations deliberately refuse to write a root user's profile.
+useradd -m tester
+su -s /bin/sh tester -c 'PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover'
 dylathleen --version
 dylathleen-cli --help
-useradd -m tester
 su -s /bin/sh tester -c "QT_QPA_PLATFORM=offscreen PYTHONPATH=/usr/lib/dylathleen python3 '$PWD/packaging/smoke.py'"
 su -s /bin/sh tester -c "QT_QPA_PLATFORM=offscreen PYTHONPATH=/usr/lib/dylathleen python3 '$PWD/packaging/check-preview.py'"
