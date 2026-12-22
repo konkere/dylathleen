@@ -91,7 +91,8 @@ class Entry:
         newline = '\r\n' if '\r\n' in text else '\n'
         section = _ICON.sub(lambda m: f'{m[1]}={value}' + ('\r' if m[0].endswith('\r') else ''), main[0])
         if 'Icon' not in self.fields:
-            section = section.rstrip('\r\n') + newline + 'Icon=' + value + newline
+            start = section.index('\n') + 1
+            section = section[:start] + 'Icon=' + value + newline + section[start:]
         data = (text[:main.start()] + section + text[main.end():]).encode()
         if len(data) > LIMIT:
             raise MenuError()

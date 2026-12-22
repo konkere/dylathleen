@@ -410,6 +410,94 @@ class ReplacementTest(TestCase):
         self.assertEqual(self.original[self.ignored], self.ignored.read_bytes())
         self.assertFalse(list((self.live.parent / '.transactions').iterdir()))
 
+    def link_menu(self):
+        from dylathleen.commons.icon_choices import IconChoices, icon_key
+        from tests.common.test_icon_choices import image
+
+        home = self.live.parent.parent / 'profile'
+        self.stack.enter_context(patch.dict(os.environ, XDG_DATA_HOME=str(home)))
+        self.stack.enter_context(patch.object(controller, 'AppImageConfigManager', return_value=self.manager.configman))
+        self.desktop = home / 'applications' / self.desktop.name
+        self.desktop.parent.mkdir(parents=True)
+        self.stack.enter_context(patch.object(controller, 'DESKTOP_ENTRIES_DIR', str(self.desktop.parent)))
+        self.stock = (f'[Desktop Entry]\nType=Application\nName=Demo\nExec="{self.image}" %U\nIcon={self.icon}\n'
+                      'Icon[ru]=localized\n[Desktop Action Help]\nName=Help\nExec=/bin/true\nIcon=action\n')
+        self.desktop.write_text(self.stock)
+        self.pkg, = self.manager.read_installed(None).installed
+        self.pkg.update_candidate = self.update_source, self.new_release, self.new_asset
+        self.store = IconChoices()
+        self.key = icon_key(self.pkg)
+        self.choice = self.store.save(self.key, image(), 'theme', 'player', menu=True, model=self.pkg)
+        self.assertEqual(2, self.desktop.read_text().count(self.choice.filename))
+        self.assertIn('Icon=action', self.desktop.read_text())
+
+    def test_menu_toggle_and_linked_uninstall(self):
+        self.link_menu()
+        personal = self.store.set_menu(self.key, menu=False, model=self.pkg, expected=self.choice)
+        self.assertEqual(self.stock, self.desktop.read_text())
+        self.store.set_menu(self.key, menu=True, model=self.pkg, expected=personal)
+        self.assertTrue(self.manager.uninstall(self.pkg, None, self.watcher).success)
+        self.assertFalse(self.desktop.exists())
+        self.assertFalse(self.live.exists())
+
+    def test_menu_override_follows_replacement_and_move_then_restores_latest_stock(self):
+        self.link_menu()
+        self.prepare_candidate()
+        self.assertTrue(self.upgrade())
+        self.assertIn('Categories=Game;', self.desktop.read_text())
+        self.assertIn(self.choice.filename, self.desktop.read_text())
+        target = self.live.parent.parent / 'Portable apps'
+        view, = self.manager.get_settings()
+        view.component.components[0].components[0].set_value(str(target))
+        with patch.object(self.manager.configman, 'save_config', side_effect=OSError):
+            self.assertFalse(view.save(self.watcher)[0])
+        self.assertIn(self.choice.filename, self.desktop.read_text())
+        self.assertTrue(view.save(self.watcher)[0])
+        app, = self.manager.read_installed(None).installed
+        self.assertIn(self.choice.filename, self.desktop.read_text())
+        self.store.reset(self.key, model=app, expected=self.choice)
+        text = self.desktop.read_text()
+        self.assertIn('Categories=Game;', text)
+        self.assertIn(f'Icon={target / self.live.name / self.icon.name}', text)
+        self.assertNotIn('localized', text)
+        self.assertNotIn(self.choice.filename, text)
+        self.desktop.write_text(text + '# owner edit\n')
+        self.assertFalse(self.manager.uninstall(app, None, self.watcher).success)
+        self.assertTrue(self.desktop.read_text().endswith('# owner edit\n'))
+        self.assertTrue(Path(app.install_dir).exists())
+
+    def test_menu_override_survives_aborted_replacement(self):
+        self.link_menu()
+        self.prepare_candidate()
+        original = self.desktop.read_bytes()
+        replace_file = os.replace
+
+        def fail_commit(src, dst):
+            if dst == self.image:
+                raise OSError('injected failure')
+            replace_file(src, dst)
+
+        with patch.object(os, 'replace', side_effect=fail_commit):
+            self.assertFalse(self.upgrade())
+        self.assertEqual(original, self.desktop.read_bytes())
+        self.store.reset(self.key, model=self.pkg, expected=self.choice)
+        self.assertEqual(self.stock, self.desktop.read_text())
+
+    def test_appimage_foreign_menu_edit_blocks_reset_upgrade_move_and_uninstall(self):
+        self.link_menu()
+        content = self.desktop.read_text() + '# edited\n'
+        self.desktop.write_text(content)
+        with self.assertRaises(ValueError):
+            self.store.reset(self.key, model=self.pkg, expected=self.choice)
+        self.prepare_candidate()
+        self.assertFalse(self.upgrade())
+        view, = self.manager.get_settings()
+        view.component.components[0].components[0].set_value(str(self.live.parent.parent / 'other'))
+        self.assertFalse(view.save(self.watcher)[0])
+        self.assertFalse(self.manager.uninstall(self.pkg, None, self.watcher).success)
+        self.assertEqual(content, self.desktop.read_text())
+        self.assertEqual(b'old image', self.image.read_bytes())
+
     def test_upgrade(self):
         self.prepare_candidate()
         self.assertTrue(self.upgrade())

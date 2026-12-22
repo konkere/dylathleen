@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
+from hashlib import sha256
 from html import escape
 from uuid import uuid4
 from pathlib import Path
@@ -34,7 +35,7 @@ from dylathleen.commons.html import bold
 from dylathleen.commons.icons import confined_file
 from dylathleen.commons.update_schedule import version_cache_seconds
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
-from dylathleen.gems.appimage import appdir, artifact, installation, replacement, tracking, INSTALLATION_DIR, SYMLINKS_DIR, \
+from dylathleen.gems.appimage import appdir, artifact, installation, menu, replacement, tracking, INSTALLATION_DIR, SYMLINKS_DIR, \
     UPDATES_IGNORED_FILE, util, get_default_manual_installation_file_dir, \
     APPIMAGE_CACHE_DIR, get_icon_path
 from dylathleen.gems.appimage.catalogue import AppImageHub, CatalogueIndex, github_repository
@@ -652,7 +653,8 @@ class AppImageManager(SoftwareManager, SettingsController):
                         return False
                     contents[metadata] = data
                     watcher.report_progress(Progress(Phase.APPLYING, pkg.name, stop_mode=StopMode.AFTER_CURRENT))
-                    replacement.publish(work, image, desktop, contents)
+                    binding = menu.linked(pkg, desktop, image)
+                    replacement.publish(work, image, desktop, contents, binding=binding)
                 pkg.__dict__.update(vars(candidate))
                 watcher.print(self.i18n['appimage.operation.completed'])
                 return True
@@ -730,6 +732,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                     break
             content = ''.join(parts)
         candidate.icon_url = candidate.icon_path
+        candidate.desktop_hash = sha256(content.encode()).hexdigest()
         launcher = work / 'launcher.desktop'
         with launcher.open('x', encoding='utf-8') as staged:
             staged.write(content)
@@ -752,8 +755,12 @@ class AppImageManager(SoftwareManager, SettingsController):
             link = Path(pkg.symlink) if pkg.symlink else None
             owned_link = link and link.is_symlink() and link.resolve().parent == live.resolve()
             if live.is_dir():
-                shutil.rmtree(live)
+                image = installation.installed_image(live, link if owned_link else None)
+                binding = menu.linked(pkg, desktop, image)
+                if not binding and desktop.exists():
+                    installation.desktop_contents(desktop.read_text(), desktop, live, live, image)
                 desktop.unlink(missing_ok=True)
+                shutil.rmtree(live)
                 self._set_update_ignored(pkg, False)
             if owned_link:
                 link.unlink()
@@ -776,7 +783,7 @@ class AppImageManager(SoftwareManager, SettingsController):
     def get_info(self, pkg: AppImage) -> dict:
         data = pkg.get_data_to_cache()
         for key in ('categories', 'update_source', 'current_release', 'schema_version', 'install_id', 'desktop_entry',
-                    'catalogue_id'):
+                    'desktop_hash', 'catalogue_id'):
             data.pop(key, None)
         if pkg.source_page:
             data['source_page'] = pkg.source_page
@@ -863,6 +870,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                             self._write_ignored_updates(specific)
                         replacement.publish(work, image, desktop, {**files, out / 'data.json': metadata})
                         pkg.icon_path, pkg.icon_url = candidate.icon_path, candidate.icon_url
+                        pkg.desktop_hash = candidate.desktop_hash
                 finally:
                     if not image.exists() and out.is_dir() and not any(out.iterdir()):
                         out.rmdir()
@@ -988,7 +996,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             data = json.loads(metadata.read_text())
             if not isinstance(data.get('name'), str) or not data['name'].strip():
                 raise ValueError(f'Invalid AppImage metadata: {metadata}')
-            pkg = AppImage(**data)
+            pkg = AppImage(installed=True, **data)
             final = target / live.name
             link = Path(pkg.symlink) if pkg.symlink else None
             if link and (not link.is_absolute() or link.parent.resolve() != Path(SYMLINKS_DIR).resolve()):
@@ -996,11 +1004,18 @@ class AppImageManager(SoftwareManager, SettingsController):
             link_target = installation.integration_value(link, True) if link else None
             image = installation.installed_image(live, link if link_target is not None else None)
             desktop = Path(self._gen_desktop_entry_path(pkg))
+            binding = menu.linked(pkg, desktop, image)
             if os.path.lexists(desktop):
                 before = installation.integration_value(desktop, False)
-                new = installation.desktop_contents(before, desktop, live, final, image)
+                marks = {}
+                if binding:
+                    new, old_mark, new_mark, stock = menu.move(binding, desktop, live, final, image)
+                    marks = {'old_mark': old_mark, 'new_mark': new_mark}
+                else:
+                    stock = new = installation.desktop_contents(before, desktop, live, final, image)
+                data['desktop_hash'] = sha256(stock.encode()).hexdigest()
                 changes.append({'path': str(desktop), 'old': before, 'new': new, 'symlink': False,
-                                'mode': stat.S_IMODE(desktop.stat().st_mode)})
+                                'mode': stat.S_IMODE(desktop.stat().st_mode), **marks})
             if link:
                 if link_target is not None or link.parent.is_dir():
                     changes.append({'path': str(link), 'old': link_target,

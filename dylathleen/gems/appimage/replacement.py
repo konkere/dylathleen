@@ -81,8 +81,12 @@ def staging(root, desktop_dir):
             logging.getLogger(__name__).exception('Deferred AppImage cleanup in %s', work)
 
 
-def publish(work, image, desktop, contents):
+def publish(work, image, desktop, contents, *, binding=None):
     """contents maps final metadata, icon and launcher paths to staged files."""
+    if binding:
+        from dylathleen.gems.appimage import menu
+        personalized, mark = menu.prepare(binding, desktop, contents[desktop].read_bytes())
+        contents[desktop].write_bytes(personalized)
     manifest = {'installation': image.parent.name, 'files': []}
     desktop.parent.mkdir(parents=True, exist_ok=True)
     for target in contents:
@@ -100,6 +104,9 @@ def publish(work, image, desktop, contents):
         if existed:
             pending.chmod(target.stat().st_mode & 0o777)
             os.link(target, backup)
+        if binding and target == desktop:
+            with pending.open('rb') as stream:
+                menu.attach(stream.fileno(), personalized, mark)
     (work / 'prepared').touch()
     for target, pending, _, _ in files:
         os.replace(pending, target)
