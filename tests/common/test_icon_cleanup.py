@@ -109,6 +109,36 @@ class CleanupTest(TestCase):
         self.assertTrue(cleanup.apply())
         self.assertFalse(self.png.exists())
 
+    def test_localized_desktop_and_indirect_icon_reference_protect_png(self):
+        cleanup = self.save(menu=False)
+        config = self.root / 'config'
+        config.mkdir()
+        (config / 'user-dirs.dirs').write_text('XDG_DESKTOP_DIR="$HOME/Рабочий стол"\n')
+        desktop = self.root / 'Рабочий стол'
+        desktop.mkdir()
+        link = self.root / 'alias.png'
+        link.symlink_to(self.png)
+        pinned = desktop / 'copy.desktop'
+        pinned.write_text(f'[Desktop Entry]\nIcon[ru]={link}\n')
+        self.residue(cleanup)
+        self.assertTrue(link.is_file())
+        self.assertTrue(self.png.exists())
+
+    def test_failure_unlinking_staged_copy_keeps_it_available_for_retry(self):
+        cleanup = self.save(menu=False)
+        unlink = os.unlink
+
+        def fail(name, **kwargs):
+            if name.startswith('.retired-'):
+                raise OSError()
+            unlink(name, **kwargs)
+
+        with patch('os.unlink', side_effect=fail):
+            self.residue(cleanup)
+        self.assertTrue(self.png.exists())
+        self.assertTrue(cleanup.apply())
+        self.assertFalse(self.png.exists())
+
     def test_conflict_log_protects_both_possible_dependencies(self):
         cleanup = self.save(menu=False)
         conflict = self.store.directory / '.menu-conflict-1.json'

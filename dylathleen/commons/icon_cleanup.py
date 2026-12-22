@@ -7,7 +7,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
+from PyQt5.QtCore import QStandardPaths
+
 from dylathleen.commons import menu_files, menu_icons
+from dylathleen.commons.desktop_entry import unescape
 from dylathleen.commons.icon_choices import IconChoice, IconChoices, _read, icon_key
 from dylathleen.commons.icons import MAX_LOCAL_BYTES
 from dylathleen.commons.menu_entries import MenuError, desktop_name, directories
@@ -60,18 +63,35 @@ def _prune(fd, index, choice):
     config = Path(os.getenv('XDG_CONFIG_HOME') or Path.home() / '.config')
     if not config.is_absolute():
         raise MenuError()
-    for _, _, data in desktop_entries(directories(), config):
+    desktop = Path(QStandardPaths.writableLocation(QStandardPaths.DesktopLocation))
+    # Never expand a disabled or redirected desktop into a scan of the entire home or filesystem.
+    if desktop == Path.home() or not desktop.is_relative_to(Path.home()) or '..' in desktop.parts or desktop.is_symlink():
+        raise MenuError()
+    roots = directories()
+    if desktop != Path.home() / 'Desktop':
+        roots = (*roots, desktop)
+    for _, _, data in desktop_entries(roots, config):
         if name.encode() in data:
             raise MenuError()
+        # A localized Icon or a desktop action may use an alias with an unrelated basename.
+        for line in data.decode().splitlines():
+            field, _, value = line.partition('=')
+            if field.strip().startswith('Icon') and value.lstrip().startswith('/'):
+                try:
+                    info = os.stat(unescape(value.strip()))
+                except FileNotFoundError:
+                    continue
+                if [info.st_dev, info.st_ino] == before[:2]:
+                    raise MenuError()
     temporary = '.retired-' + uuid4().hex
     menu_files._rename(fd, name, temporary)
     try:
         if _check_copy(fd, temporary, choice.digest) != before:
             raise MenuError()
+        os.unlink(temporary, dir_fd=fd)
     except Exception:
         menu_files._rename(fd, temporary, name)
         raise
-    os.unlink(temporary, dir_fd=fd)
     os.fsync(fd)
 
 
