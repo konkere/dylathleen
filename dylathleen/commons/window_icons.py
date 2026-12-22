@@ -55,8 +55,10 @@ def probe(name=''):
         raise Limited('session') from error
 
 
-def aliases(model):
-    names = (model.name, model.id, getattr(model, 'deb_name', None))
+def aliases(model, *, include_label=True):
+    names = (model.id, getattr(model, 'deb_name', None))
+    if include_label or model.get_type() != 'flatpak':
+        names += (model.name,)
     result = {name.casefold() for name in names if isinstance(name, str) and name}
     if model.get_type() == 'flatpak' and model.id:
         result.add(model.id.rsplit('.', 1)[-1].casefold())
@@ -259,7 +261,9 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
             name = _instance(target, windows, previous, candidates)
             if name.casefold() not in candidates:
                 raise Limited('identity')
-            if name.casefold() in neighbours or aliases(model).intersection(neighbours):
+            # Flatpak labels can be shared by unrelated apps. Always check the
+            # observed instance against every neighbour alias, including labels.
+            if name.casefold() in neighbours or aliases(model, include_label=False).intersection(neighbours):
                 raise Limited('multiple')
             state = probe(name)
             _consumers(name, target, choice, panel_flatpak=state.get('panel_flatpak', False))

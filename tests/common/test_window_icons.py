@@ -169,6 +169,33 @@ class WindowSyncTest(TestCase):
         self.assertIsNone(self.sync())
         self.assertFalse(self.path.exists())
 
+    def test_flatpaks_with_same_label_and_distinct_window_names(self):
+        from dylathleen.commons.icon_choices import icon_key
+        from dylathleen.commons.window_icons import aliases
+        from dylathleen.commons.window_target import Target
+        from dylathleen.gems.flatpak.model import FlatpakApplication
+
+        def app(app_id, scope='system'):
+            return FlatpakApplication(id=app_id, name='Plex', installation=scope, arch='x86_64',
+                                      branch='stable', origin='flathub', installed=True)
+
+        self.model = app('com.plexamp.Plexamp')
+        self.key = icon_key(self.model)
+        self.save()
+        desktop = aliases(app('tv.plex.PlexDesktop'))
+        self.assertEqual({'plex'}, aliases(self.model) & desktop)
+        self.windows = [dict(self.window, instance='plexamp', group='Plexamp'),
+                        dict(self.window, instance='plexdesktop', group='PlexDesktop', pid=9)]
+        path = folder('32') / 'plexamp.png'
+        with patch('dylathleen.commons.window_icons.identify', return_value=Target('flatpak', self.root / 'Demo')):
+            self.assertEqual('ready', self.sync(neighbours=desktop))
+            self.assertTrue(path.exists())
+            self.assertEqual('multiple', self.sync(neighbours=aliases(app(self.model.id, 'user'))))
+            self.assertFalse(path.exists())
+            self.windows[0]['instance'] = 'plex'
+            self.assertEqual('multiple', self.sync(neighbours=desktop))
+            self.assertFalse((folder('32') / 'plex.png').exists())
+
     def test_mismatch_own_icon_and_shared_name(self):
         choice = self.save()
         for change, expected in ((dict(pid=9), 'identity'), (dict(fallback=False), 'native'),
