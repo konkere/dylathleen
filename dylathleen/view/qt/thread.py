@@ -25,6 +25,8 @@ from dylathleen.api.abstract.view import UpgradePreview, MessageType, MultipleSe
     FormComponent, ViewComponent
 from dylathleen.api.exception import NoInternetException, OperationOutcomeUnknown
 from dylathleen.api.progress import OperationQueue, Outcome, Phase, Progress, ProgressEvent, package_key
+from dylathleen.commons import icon_cleanup
+from dylathleen.commons.icon_choices import icon_key
 from dylathleen.commons.internet import InternetChecker
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
 from dylathleen.commons.view_utils import get_human_size_str
@@ -521,8 +523,37 @@ class RefreshApps(AsyncAction):
             self.upgraded = {}
 
 
-def _remove_package(manager, icon_cache, pkg, password, watcher):
+def _cleanup_icons(cleanup, pkg, result, watcher):
+    if not cleanup or not cleanup.enabled:
+        return
+
+    def matches(model):
+        return type(model) is type(pkg) and icon_cleanup.removed_key(model) == cleanup.key
+
+    if not any(matches(model) for model in result.removed or ()) or any(
+            matches(model) for model in result.installed or ()):
+        return
+    tr = watcher.i18n
+    while not cleanup.apply():
+        paths = [path for path in cleanup.resources if os.path.lexists(path)]
+        lines = [str(pkg.name), tr['icons.cleanup.incomplete'], *paths]
+        watcher.print('\n'.join(lines))
+        # Keep long paths wrappable without interpreting package metadata as HTML.
+        body = '<br>'.join('&#8203;'.join(escape(line[i:i+24]) for i in range(0, len(line), 24))
+                            for line in lines)
+        if not watcher.request_confirmation(title=tr['icons.cleanup'], body=body, min_width=480,
+                                            confirmation_label=tr['icons.cleanup.retry'], deny_label=tr['close']):
+            return
+
+
+def _remove_package(manager, icon_cache, pkg, password, watcher, cleanup=None):
+    reviewed = cleanup if cleanup and cleanup.key == icon_key(pkg) else None
     result = manager.uninstall(pkg, password, watcher, None)
+    try:
+        _cleanup_icons(reviewed, pkg, result, watcher)
+    except Exception:
+        manager.logger.exception('Could not complete icon cleanup')
+        watcher.print(watcher.i18n['icons.cleanup.incomplete'])
     for removed in result.removed or ():
         try:
             if removed.icon_url:
@@ -537,6 +568,7 @@ class UninstallPackage(AsyncAction):
 
     def __init__(self, manager: SoftwareManager, icon_cache: MemoryCache, i18n: I18n, pkg: PackageView = None):
         super(UninstallPackage, self).__init__(i18n=i18n)
+        self.cleanup = None
         self.pkg = pkg
         self.manager = manager
         self.icon_cache = icon_cache
@@ -546,7 +578,7 @@ class UninstallPackage(AsyncAction):
         if self.pkg:
             result = {'success': False, 'removed': None, 'pkg': self.pkg}
             try:
-                res = _remove_package(self.manager, self.icon_cache, self.pkg.model, self.root_pwd, self)
+                res = _remove_package(self.manager, self.icon_cache, self.pkg.model, self.root_pwd, self, self.cleanup)
                 result.update(success=res.success, removed=res.removed)
             except UpgradeCancelled:
                 result['cancelled'] = True
@@ -556,6 +588,7 @@ class UninstallPackage(AsyncAction):
             except Exception:
                 self.manager.logger.exception('Package removal failed')
             finally:
+                self.cleanup = None
                 self.pkg = None
                 self.root_pwd = None
                 self.notify_finished(result)
@@ -595,9 +628,12 @@ class UninstallSelected(AsyncAction):
         targets = self.targets
         if not targets:
             return
+        plans = [(pkg, icon_cleanup.plan(pkg)) for pkg in targets]
+        review = [(pkg.name, item) for pkg, item in plans if item]
         if self.should_stop() or not self.request_confirmation(
                 title=self.i18n['batch.remove_summary'], body='',
-                components=[UpgradePreview((UpgradeRequirement(pkg) for pkg in targets), removing=True)],
+                components=[UpgradePreview((UpgradeRequirement(pkg) for pkg in targets), removing=True,
+                                           icon_cleanup=review)],
                 confirmation_label=self.i18n['uninstall'].capitalize(), deny_label=self.i18n['cancel'].capitalize(),
                 min_width=460):
             raise UpgradeCancelled()
@@ -610,7 +646,7 @@ class UninstallSelected(AsyncAction):
 
         self.set_operation_queue(targets)
         complete = True
-        for pkg in targets:
+        for pkg, cleanup in plans:
             if self.should_stop():
                 raise UpgradeCancelled()
             if not pkg.installed or not pkg.can_be_uninstalled():
@@ -618,7 +654,7 @@ class UninstallSelected(AsyncAction):
                 continue
             self.begin_items((pkg,))
             result['types'].add(type(pkg))
-            removed = _remove_package(self.manager, self.icon_cache, pkg, password, self)
+            removed = _remove_package(self.manager, self.icon_cache, pkg, password, self, cleanup)
             result['removed'].extend(removed.removed or ())
             self.finish_active_items(Outcome.SUCCESS if removed.success else Outcome.FAILED)
             complete = complete and removed.success

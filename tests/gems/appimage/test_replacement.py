@@ -460,6 +460,26 @@ class ReplacementTest(TestCase):
         self.assertFalse(self.desktop.exists())
         self.assertFalse(self.live.exists())
 
+    def _remove_linked_appimage(self, enabled):
+        from dylathleen.commons.icon_cleanup import plan
+
+        self.link_menu()
+        with patch.dict(os.environ, XDG_DATA_DIRS=str(self.live.parent / 'lower'),
+                        XDG_CONFIG_HOME=str(self.live.parent / 'config')):
+            cleanup = plan(self.pkg)
+            cleanup.enabled = enabled
+            self.assertTrue(self.manager.uninstall(self.pkg, None, self.watcher).success)
+            self.assertFalse(self.desktop.exists() or self.live.exists())
+            self.assertTrue(cleanup.apply())
+            self.assertEqual(not enabled, (self.store.directory / self.choice.filename).exists())
+            self.assertEqual(not enabled, bool(self.store.load(self.key)[0]))
+
+    def test_appimage_launcher_removed_even_if_personal_icons_are_kept(self):
+        self._remove_linked_appimage(False)
+
+    def test_appimage_cleanup_does_not_require_the_removed_launcher(self):
+        self._remove_linked_appimage(True)
+
     def test_menu_override_follows_replacement_and_move_then_restores_latest_stock(self):
         self.link_menu()
         self.prepare_candidate()

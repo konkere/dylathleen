@@ -182,12 +182,13 @@ class MultipleSelectComponent(InputViewComponent):
 class UpgradePreview(ViewComponent):
     """Read-only targets of the plan awaiting confirmation."""
 
-    def __init__(self, requirements, *, download=None, storage=None, removing=False):
+    def __init__(self, requirements, *, download=None, storage=None, removing=False, icon_cleanup=()):
         super().__init__('upgrade_preview')
         self.requirements = tuple(requirements)
         self.download = download
         self.storage = storage
         self.removing = removing
+        self.icon_cleanup = icon_cleanup
 
 
 class TextComponent(ViewComponent):

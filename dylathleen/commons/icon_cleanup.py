@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+from copy import copy
 from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
@@ -14,6 +15,13 @@ from dylathleen.commons.window_files import Overrides, folder, journal
 from dylathleen.commons.window_icons import desktop_entries
 
 _LOG = logging.getLogger(__name__)
+
+
+def removed_key(model):
+    # The controller clears installed before returning even on partial success.
+    snapshot = copy(model)
+    snapshot.installed = True
+    return icon_key(snapshot)
 
 
 def _window(fd, key):

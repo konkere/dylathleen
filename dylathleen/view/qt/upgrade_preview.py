@@ -86,6 +86,30 @@ def _target_fields(layout, req, tr, removing):
         measures.addStretch()
 
 
+def cleanup_widgets(plans, tr):
+    """Use the same opt-out and review list for single and batch removal."""
+    widgets = []
+    available = [item for _, item in plans if item.resources]
+    if available:
+        box = QCheckBox(tr['icons.cleanup'])
+        box.setObjectName('icon_cleanup')
+        box.setChecked(True)
+
+        def toggle(enabled):
+            for item in available:
+                item.enabled = enabled
+
+        box.toggled.connect(toggle)
+        widgets.extend((box, WrappedLabel(tr['icons.cleanup.keep'], 'warning')))
+    for name, item in plans:
+        widgets.append(WrappedLabel(name, 'name'))
+        if not item.resources:
+            widgets.append(WrappedLabel(tr['icons.cleanup.unavailable'], 'warning'))
+        for path in item.resources:
+            widgets.append(WrappedLabel(path, 'muted'))
+    return widgets
+
+
 class UpgradePreviewQt(QWidget):
     def __init__(self, preview, tr):
         super().__init__()
@@ -107,6 +131,8 @@ class UpgradePreviewQt(QWidget):
         self.consequences = QVBoxLayout()
         self.consequences.setSpacing(4)
         layout.addLayout(self.consequences)
+        for widget in cleanup_widgets(preview.icon_cleanup, tr):
+            self.consequences.addWidget(widget)
         if len(requirements) == 1:
             req, = requirements
             pkg = req.pkg

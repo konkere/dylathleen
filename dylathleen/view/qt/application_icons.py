@@ -13,7 +13,7 @@ from PyQt5.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt5.QtGui import QIcon, QImage, QPixmap
 
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
-from dylathleen.commons import window_icons
+from dylathleen.commons import icon_cleanup, window_icons
 from dylathleen.commons.desktop_icons import DesktopIcons
 from dylathleen.commons.menu_entries import MenuError
 from dylathleen.commons.icon_choices import IconChoice, IconChoices, icon_key
@@ -347,6 +347,7 @@ class ApplicationIcons(QObject):
         self._installed = {}
         self._window_status = {}
         self._checking = None
+        self._removing = False
         self._retry = QTimer(self, singleShot=True)
         self._retry.timeout.connect(self._periodic_check)
         self._window_checked.connect(self._window_result, Qt.QueuedConnection)
@@ -378,10 +379,26 @@ class ApplicationIcons(QObject):
         else:
             self.check_windows()
 
+    def removing(self, active, removed=None):
+        # A periodic check against the pre-removal inventory could withdraw
+        # files even when the user opted out of cleanup.
+        self._removing = active
+        if active:
+            self._retry.stop()
+            if self._checking:
+                self._checking.cancelled.set()
+        else:
+            # A failed inventory refresh must not re-enable a stale timer target.
+            for model in removed or ():
+                key = icon_cleanup.removed_key(model)
+                self._installed.pop(key, None)
+                self._window_status.pop(key, None)
+            self._retry.start(15000)
+
     def check_windows(self):
         if self._checking:
             self._checking.cancelled.set()
-        if self._installed:
+        if self._installed and not self._removing:
             self._checking = _WindowCheck(self.choices, self._installed, self._window_checked)
             self._writes.start(self._checking)
 

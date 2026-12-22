@@ -1190,7 +1190,7 @@ class ManageWindow(QWidget):
         self._handle_console_option(False)
         self._finish_refresh_packages({'installed': None, 'types': None}, as_installed=False)
 
-    def begin_uninstall(self, pkg: PackageView):
+    def begin_uninstall(self, pkg: PackageView, cleanup=None):
         pwd, proceed = self._ask_root_password(SoftwareAction.UNINSTALL, pkg)
 
         if not proceed:
@@ -1202,6 +1202,8 @@ class ManageWindow(QWidget):
         self.comp_manager.set_groups_visible(False, GROUP_UPPER_BAR, GROUP_LOWER_BTS)
         self._handle_console_option(True)
 
+        self.table_apps.icons.removing(True)
+        self.thread_uninstall.cleanup = cleanup
         self.thread_uninstall.pkg = pkg
         self.thread_uninstall.root_pwd = pwd
         if label_key := package_cancel_label(pkg.model, uninstall=True):
@@ -1209,6 +1211,7 @@ class ManageWindow(QWidget):
         self.thread_uninstall.start()
 
     def _finish_uninstall(self, res: dict):
+        self.table_apps.icons.removing(False, res.get('removed'))
         self._finish_action(action_id=ACTION_UNINSTALL, result=res)
         pkg = res['pkg']
         self._write_operation_logs('uninstall', pkg)
@@ -1218,6 +1221,7 @@ class ManageWindow(QWidget):
         self._finish_installation_change(pkg, res, installing=False)
 
     def begin_uninstall_selected(self, targets):
+        self.table_apps.icons.removing(True)
         worker = self.thread_uninstall_selected
         worker.targets = targets
         self._begin_action(self.i18n['batch.removing'], ACTION_UNINSTALL_SELECTED, worker=worker)
@@ -1227,6 +1231,7 @@ class ManageWindow(QWidget):
         worker.start()
 
     def _finish_uninstall_selected(self, result):
+        self.table_apps.icons.removing(False, result.get('removed'))
         self._finish_action(ACTION_UNINSTALL_SELECTED, result=result)
         if result['types']:
             self._write_operation_logs('uninstall')
