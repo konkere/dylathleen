@@ -26,6 +26,7 @@ from dylathleen.gems.debget.model import DebGetApplication
 from dylathleen.gems.snap.model import SnapApplication
 from dylathleen.gems.snap.snapd import SnapdClient
 from dylathleen.view.qt import icon_drop
+from dylathleen.view.qt.application_icons import theme_override
 from dylathleen.view.qt.components import CheckboxQt
 from dylathleen.view.qt.icon_picker import IconPickerPage
 from dylathleen.view.qt.icon_theme import CONTEXTS, ThemeIcon, theme_files
@@ -44,6 +45,23 @@ SYMBOL = (b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.o
 
 
 class IconDropTest(TestCase):
+    def test_compact_arc_flags_keep_the_rest_of_the_svg_path(self):
+        # A radius pair, zero rotation, two zero flags and x=6 written without spaces.
+        svg = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+               b'<path d="M2 4A2 2 0 006 4V14H2Z" fill="red"/></svg>')
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'compact.svg'
+            path.write_bytes(svg)
+            image = theme_override(path)
+            self.assertIsNotNone(image)
+            self.assertEqual(Qt.red, image.pixelColor(image.width() // 4, image.height() // 2))
+            self.assertEqual(image, import_image(svg, 'svg'))
+            self.assertEqual(image, decode(svg))
+            self.assertEqual(path.read_bytes(), svg)
+            path.write_bytes(svg.replace(b'006 4', b'0 0 6 4'))
+            self.assertIsNone(theme_override(path))
+        self.assertIsNone(decode(svg.replace(b'</svg>', b'<image href="file:///tmp/icon.png"/></svg>')))
+
     def test_symbol_viewbox_and_references_render_only_for_safe_bounded_svg(self):
         image = import_image(SYMBOL, 'svg')
         self.assertEqual(QSize(256, 128), image.size())

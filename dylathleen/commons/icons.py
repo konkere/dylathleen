@@ -49,7 +49,14 @@ def decode(content, *, limit=MAX_LOCAL_BYTES):
     return image
 
 
-def uses_svg_symbols(content):
+# Qt 5 truncates arcs with adjacent large-arc and sweep flags, e.g. A2 2 0 006 4.
+# Only select a renderer here. Leave the path and its number parsing to librsvg.
+_COMPACT_ARC = re.compile(rb'[Aa]\s*(?:[+\-.\deE]+[\s,]+){3}[01][01]')
+
+
+def needs_svg_fallback(content):
+    if b'path' in content and _COMPACT_ARC.search(content):
+        return True
     # Qt 5 parses <use> but cannot resolve its target when that target is a <symbol>.
     return (b'symbol' in content and b'use' in content
             and re.search(rb'<(?:[\w.-]+:)?symbol\b', content) is not None
@@ -66,7 +73,7 @@ def decode_with_format(content, *, limit=MAX_LOCAL_BYTES):
         return None, None
     if content.startswith(b'\x89PNG\r\n\x1a\n'):
         content = _png_for_qt(content)
-    elif uses_svg_symbols(content):
+    elif needs_svg_fallback(content):
         from dylathleen.commons.icon_import import import_image
         image = import_image(content, 'svg')
         return (image, 'svg') if image is not None else (None, None)

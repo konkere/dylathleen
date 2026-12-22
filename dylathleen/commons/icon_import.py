@@ -8,7 +8,7 @@ if __name__ == '__main__':
     # The DEB launcher also uses isolated Python with the package outside site-packages.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, PREVIEW_SIDE, decode_with_format, uses_svg_symbols
+from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, PREVIEW_SIDE, decode_with_format, needs_svg_fallback
 
 
 def import_image(content, fmt):
@@ -72,7 +72,7 @@ def _static_svg(content):
     return root and not reader.hasError()
 
 
-def _render_symbols(content, side=PREVIEW_SIDE):
+def _render_svg(content, side=PREVIEW_SIDE):
     """Render the checked SVG bytes with the GTK loader, without a base URI or a display."""
     import gi
     gi.require_version('GdkPixbuf', '2.0')
@@ -114,8 +114,8 @@ def _render(fmt):
     if len(content) > MAX_LOCAL_BYTES or not (_static_png(content) if fmt == 'png' else _static_svg(content)):
         return
     if fmt == 'svg':
-        if uses_svg_symbols(content):
-            png = _render_symbols(content)
+        if needs_svg_fallback(content):
+            png = _render_svg(content)
             if png:
                 sys.stdout.buffer.write(png)
             return
