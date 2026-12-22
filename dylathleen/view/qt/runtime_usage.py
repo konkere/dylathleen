@@ -99,7 +99,7 @@ class RuntimeUsage(QFrame):
         actions = QHBoxLayout()
         layout.addLayout(actions)
         if back:
-            button = QPushButton(tr['inspector.back'])
+            button = QPushButton(tr['back'].capitalize())
             button.setObjectName('runtime_usage_back')
             button.clicked.connect(back)
             actions.addWidget(button)

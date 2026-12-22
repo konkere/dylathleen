@@ -1048,6 +1048,8 @@ class InspectorTest(PackageWindowTest):
                         switch = self.inspector_control('inspector_actions' if state == panel.INFORMATIVE
                                                         else 'inspector_back')
                         self.assertIsNotNone(switch)
+                        if locale == 'ru':
+                            self.assertEqual('Управление' if state == panel.INFORMATIVE else 'Свернуть', switch.text())
                         self.assertIsNone(self.inspector_control('inspector_upgrade'))
         removal = next(op for op in inspector_actions(row, panel.i18n) if op.id == 'uninstall')
         with patch('dylathleen.view.qt.inspector.inspector_actions', return_value=[removal]):

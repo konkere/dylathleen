@@ -1036,7 +1036,9 @@ class PackageListTest(PackageWindowTest):
         self.assertGreater(usage.details.verticalScrollBar().maximum(), 0)
         usage.findChild(QPushButton, 'runtime_usage_copy').click()
         self.assertEqual(text, QApplication.clipboard().text())
-        usage.findChild(QPushButton, 'runtime_usage_back').click()
+        back = usage.findChild(QPushButton, 'runtime_usage_back')
+        self.assertEqual(self.window.i18n['back'].capitalize(), back.text())
+        back.click()
         self.assertIs(panel.active.model, runtime)
         self.assertTrue(panel.widget().findChild(QPushButton, 'inspector_runtime_apps').isVisible())
 
