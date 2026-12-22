@@ -63,9 +63,13 @@ class PackageView:
         return self.model.name
 
     @property
+    def application_name(self) -> str:
+        """Use the same title for presentation and sorting, without the empty-cell placeholder."""
+        return (getattr(self.model, 'application_title', None) or self.model.get_display_name() or '').strip()
+
+    @property
     def display_name(self) -> str:
-        """Only for the table and card. Keep filtering, sorting and operations on the original name."""
-        return getattr(self.model, 'application_title', None) or self.model.get_display_name().strip() or '...'
+        return self.application_name or '...'
 
     def __repr__(self):
         return '{} ({})'.format(self.model.name, self.get_type_label())

@@ -30,6 +30,26 @@ class TableSortTest(PackageWindowTest):
     def models(self):
         return [row.model for row in self.window.matched_packages]
 
+    def test_name_sort_uses_visible_titles_in_both_directions_and_for_ties(self):
+        spek = flatpak('Alexander Kojevnikov', '1')
+        spek.application_title = 'Spek'
+        editor = flatpak('The gedit team', '1')
+        editor.application_title = 'gedit'
+        self.refresh_installed([spek, flatpak('bin', '1'), editor])
+        table = self.window.table_apps.model()
+
+        def names():
+            return [table.index(i, Column.NAME).data() for i in range(table.rowCount())]
+
+        ascending = ['bin', 'gedit', 'Spek']
+        self.assertEqual(ascending, names())
+        self.click(Column.NAME)
+        self.assertEqual(ascending[::-1], names())
+        self.click(Column.NAME)
+        self.assertEqual(ascending, names())
+        self.click(Column.VERSION)
+        self.assertEqual(ascending, names())
+
     def test_sort_moves_active_scope_between_pages_and_preserves_marks_and_targets(self):
         w = self.window
         w.display_limit = 1
