@@ -24,7 +24,7 @@ from dylathleen.view.qt.package_actions import inspector_actions, select_upgrade
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
 from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.view_model import PackageView
-from dylathleen.view.util.translation import I18n, get_locale_keys
+from dylathleen.view.util.translation import I18n, get_available_keys, get_locale_keys
 from tests.view.package_window import PackageWindowTest
 
 
@@ -494,8 +494,9 @@ class InspectorTest(PackageWindowTest):
         buttons = [self.inspector_control('inspector_' + name) for name in names]
         self.assertTrue(all(button.isVisible() and not button.icon().isNull() for button in buttons))
         switch = self.inspector_control('inspector_back')
-        for primary in (buttons[0], buttons[-1]):
-            self.assertLess(primary.geometry().bottom(), switch.y())
+        self.assertLess(buttons[0].geometry().bottom(), switch.y())
+        self.assertEqual(buttons[-1].y(), switch.y())
+        self.assertGreater(buttons[-1].x(), switch.geometry().right())
         for extra in buttons[1:-1]:
             self.assertGreater(extra.mapTo(switch.parentWidget(), extra.rect().topLeft()).y(), switch.geometry().bottom())
         labels = []
@@ -954,9 +955,9 @@ class InspectorTest(PackageWindowTest):
         table = window.table_apps
         table.setFocus()
         table.selectRow(0)
-        primary = ['inspector_launch', 'inspector_upgrade', 'inspector_uninstall']
-        informative = primary + ['inspector_actions']
-        working = primary + ['inspector_back', 'inspector_info', 'inspector_history',
+        primary = ['inspector_launch', 'inspector_upgrade']
+        informative = primary + ['inspector_actions', 'inspector_uninstall']
+        working = primary + ['inspector_back', 'inspector_uninstall', 'inspector_info', 'inspector_history',
                              'inspector_downgrade', 'inspector_ignore_updates', 'inspector_configure_launch',
                              'inspector_change_icon']
 
@@ -1013,8 +1014,8 @@ class InspectorTest(PackageWindowTest):
         self.assertIs(self.inspector_control('inspector_actions'), self.qt.focusWidget())
         # The Tab key continues from the focused control: past the launch control of the row and back through the table.
         walk = self.tab_walk(self.qt.focusWidget())
-        self.assertIs(row_launch(), walk[0])
-        self.assertEqual([table, *self.card_controls(informative)[:-1]], walk[-1 - len(informative):])
+        self.assertEqual([self.inspector_control('inspector_uninstall'), row_launch()], walk[:2])
+        self.assertEqual([table, *self.card_controls(primary)], walk[-len(primary) - 2:])
         table.setFocus()
         assert_card_starts(informative)
         # Without a selection the Tab key passes the counters of the summary.
@@ -1025,6 +1026,35 @@ class InspectorTest(PackageWindowTest):
                     if button.isVisible() and button.isEnabled()]
         self.assertIn('flatpak_installed', counters)
         assert_card_starts(counters)
+
+    def test_removal_stays_on_the_right_in_every_locale_and_without_extra_actions(self):
+        panel = self.full_view()
+        app = FlatpakApplication(id='org.example.App', name='App', installed=True, version='1',
+                                 ref='app/org.example.App/x86_64/stable', branch='stable', arch='x86_64')
+        self.refresh_installed([app])
+        self.window.table_apps.selectRow(0)
+        row = panel.active
+        self.addCleanup(self.qt.setFont, self.qt.font())
+        self.qt.setFont(QFont('DejaVu Sans', 14))
+        for locale in sorted(get_available_keys()):
+            panel.i18n = I18n(*get_locale_keys(locale), *get_locale_keys('en'))
+            for theme in WORKSPACE_PALETTES:
+                apply_workspace_style(self.window, theme)
+                for state in (panel.INFORMATIVE, panel.WORKING):
+                    with self.subTest(locale=locale, theme=theme, state=state):
+                        panel.show_state(state)
+                        self.qt.processEvents()
+                        self.check_card_geometry(panel, row, None)
+                        switch = self.inspector_control('inspector_actions' if state == panel.INFORMATIVE
+                                                        else 'inspector_back')
+                        self.assertIsNotNone(switch)
+                        self.assertIsNone(self.inspector_control('inspector_upgrade'))
+        removal = next(op for op in inspector_actions(row, panel.i18n) if op.id == 'uninstall')
+        with patch('dylathleen.view.qt.inspector.inspector_actions', return_value=[removal]):
+            panel.render(force=True)
+            self.qt.processEvents()
+            self.assertIsNone(self.inspector_control('inspector_back'))
+            self.check_card_geometry(panel, row, None)
 
     def test_working_inspector_fits_ru_and_en_in_every_theme_without_scrolling_sideways(self):
         long_label = 'test.long_label'
@@ -1072,11 +1102,11 @@ class InspectorTest(PackageWindowTest):
                                     panel.show_state(state)
                                     QTest.qWait(20)
                                     self.wait_for_fitted_columns(table)
+                                    self.assertEqual(320, panel.width())
                                     self.check_card_geometry(panel, pkg, texts[locale])
 
     def check_card_geometry(self, panel, pkg, long_label):
         body = panel.widget()
-        self.assertEqual(320, panel.width())
         self.assertEqual(0, panel.horizontalScrollBar().maximum())
         self.assertLessEqual(body.width(), panel.viewport().width())
         launch = body.findChild(QToolButton, 'inspector_launch')
@@ -1090,11 +1120,31 @@ class InspectorTest(PackageWindowTest):
             self.assertGreaterEqual(button.height(), button.fontMetrics().lineSpacing() * len(button.text().splitlines()))
             rows.setdefault((button.parentWidget(), button.y()), []).append(button)
             self.assertTrue(button.accessibleName().endswith(' — ' + pkg.name))
+        trash = body.findChild(QPushButton, 'inspector_uninstall')
+        switch = body.findChild(QPushButton, 'inspector_back' if panel.state == panel.WORKING else 'inspector_actions')
+        if pkg.model.can_be_uninstalled():
+            self.assertIsNotNone(trash)
+            self.assertEqual('', trash.text())
+            self.assertEqual(panel.i18n['manage_window.bt_uninstall.tip'], trash.toolTip())
+            self.assertEqual(f"{panel.i18n['manage_window.apps_table.row.actions.uninstall']} — {pkg.name}",
+                             trash.accessibleName())
+            self.assertEqual(trash.width(), trash.height())
+            self.assertEqual(body.width() - panel.MARGINS[2], trash.x() + trash.width())
+            if launch:
+                self.assertGreater(trash.x(), launch.mapTo(body, launch.rect().topRight()).x())
+            if switch:
+                self.assertEqual(panel.MARGINS[0], switch.x())
+                self.assertEqual(switch.y(), trash.y())
+                self.assertEqual(switch.height(), trash.height())
+                self.assertEqual(8, trash.x() - switch.x() - switch.width())
+        else:
+            self.assertIsNone(trash)
         for cells in rows.values():
             self.assertLessEqual(len(cells), 2)
             if len(cells) == 2:
                 self.assertFalse(cells[0].geometry().intersects(cells[1].geometry()))
-                self.assertLessEqual(abs(cells[0].width() - cells[1].width()), 1)
+                if trash not in cells:
+                    self.assertLessEqual(abs(cells[0].width() - cells[1].width()), 1)
         if panel.state == panel.WORKING and isinstance(pkg.model, BinApplication):
             button = body.findChild(QPushButton, 'inspector_fixture')
             self.assertIn('\n', button.text())
@@ -1104,7 +1154,7 @@ class InspectorTest(PackageWindowTest):
 
     def test_working_grid_keeps_two_columns_after_a_scrolled_informative_card(self):
         """The scrollbar of the informative card must not be counted twice when the grid is arranged."""
-        window = self.localized_window('ru')  # «Информация» is narrower than half the row, but only just
+        window = self.localized_window('ru')
 
         def flatpak(name, description):
             return FlatpakApplication(id=f'org.example.{name}', name=name, installed=True, update=True, version='1',
@@ -1127,10 +1177,13 @@ class InspectorTest(PackageWindowTest):
             QTest.mouseClick(panel.findChild(QPushButton, 'inspector_actions'), Qt.LeftButton)
             QTest.qWait(20)
             self.assertEqual(panel.WORKING, panel.state)
-            info = panel.widget().findChild(QPushButton, 'inspector_uninstall')
+            trash = panel.widget().findChild(QPushButton, 'inspector_uninstall')
             upgrade = panel.widget().findChild(QPushButton, 'inspector_upgrade')
-            self.assertEqual(upgrade.y(), info.y())
-            self.assertLess(upgrade.x(), info.x())
+            back = panel.widget().findChild(QPushButton, 'inspector_back')
+            self.assertLess(upgrade.geometry().bottom(), back.y())
+            self.assertEqual(back.y(), trash.y())
+            self.assertLess(back.geometry().right(), trash.x())
+            self.assertEqual(upgrade.geometry().right(), trash.geometry().right())
             positions = [button.geometry() for button in panel.widget().findChildren(QPushButton)]
             QTest.mouseClick(panel.findChild(QPushButton, 'inspector_back'), Qt.LeftButton)
             return scrolled, positions

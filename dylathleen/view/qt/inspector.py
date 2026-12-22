@@ -655,26 +655,33 @@ class PackageInspector(QScrollArea):
     def _toggle(self):
         self.show_state(self.INFORMATIVE if self.state == self.WORKING else self.WORKING)
 
+    def _action_button(self, row, item):
+        removal = item.id == 'uninstall'
+        icon = self.glyph_icon(item.glyph, 'red' if removal else 'muted')
+        if item.icon_path:
+            icon = backend_icon(row.model, item.icon_path, icon, self.colors)
+        label = item.label
+        if item.id in ('install', 'uninstall'):
+            label = self.i18n['manage_window.apps_table.row.actions.' + item.id]
+        button = self._track(ActionButton('inspector_' + item.id, '' if removal else label, icon, item.tooltip))
+        button.setAccessibleName(f'{label} — {row.name}')
+        button.clicked.connect(lambda checked=False: item.run(self.table.window, row))
+        return button
+
+    def _action_width(self):
+        # Reserve one scrollbar irrespective of the previous card's scroll position.
+        return self.contentsRect().width() - self.MARGINS[0] - self.MARGINS[2] - self.verticalScrollBar().sizeHint().width()
+
     def _operations(self, layout, row, actions):
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(8)
         layout.addLayout(grid)
-        # Reserve one scrollbar irrespective of the previous card's scroll position.
-        room = self.contentsRect().width() - self.MARGINS[0] - self.MARGINS[2] - self.verticalScrollBar().sizeHint().width()
+        room = self._action_width()
         half = (room - grid.horizontalSpacing()) // 2
         line, column = 0, 0
         for item in actions:
-            removal = item.id == 'uninstall'
-            icon = self.glyph_icon(item.glyph, 'red' if removal else 'muted')
-            if item.icon_path:
-                icon = backend_icon(row.model, item.icon_path, icon, self.colors)
-            label = item.label
-            if item.id in ('install', 'uninstall'):
-                label = self.i18n['manage_window.apps_table.row.actions.' + item.id]
-            button = self._track(ActionButton('inspector_' + item.id, label, icon, item.tooltip))
-            button.setAccessibleName(f'{label} — {row.name}')
-            button.clicked.connect(lambda checked=False, operation=item: operation.run(self.table.window, row))
+            button = self._action_button(row, item)
             button.setParent(layout.parentWidget())
             button.ensurePolished()
             natural_width = button.sizeHint().width()
@@ -689,6 +696,34 @@ class PackageInspector(QScrollArea):
                 line, column = line + 1, 0
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
+
+    def _action_bar(self, layout, row, extra, removal):
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        layout.addLayout(bar)
+        if extra:
+            working = self.state == self.WORKING
+            label = self.i18n['inspector.back' if working else 'inspector.actions']
+            self._switch = self._track(ActionButton('inspector_back' if working else 'inspector_actions',
+                                                    label, self.glyph_icon('arrow-left' if working else 'list')))
+            self._switch.setAccessibleName(f'{label} — {row.name}')
+            self._switch.clicked.connect(self._toggle)
+            bar.addWidget(self._switch, 1)
+            self._switch.ensurePolished()
+        else:
+            # Keep removal away from the launch icon even without a state switch.
+            bar.addStretch(1)
+        if removal:
+            trash = self._action_button(row, removal)
+            bar.addWidget(trash)
+            trash.ensurePolished()
+            side = trash.sizeHint().height()
+            if self._switch:
+                room = self._action_width() - bar.spacing() - max(side, self._switch.sizeHint().height())
+                if self._switch.sizeHint().width() > room:
+                    self._switch.wrap_label(room)
+                side = self._switch.sizeHint().height()
+            trash.setFixedSize(side, side)
 
     def _card(self, layout, row):
         model = row.model
@@ -715,20 +750,15 @@ class PackageInspector(QScrollArea):
         header.addLayout(line)
         header.addStretch()
         actions = inspector_actions(row, tr)
-        primary = [op for op in actions if op.id in ('upgrade', 'install', 'uninstall')]
+        removal = next((op for op in actions if op.id == 'uninstall'), None)
+        primary = [op for op in actions if op.id in ('upgrade', 'install')]
         if not model.installed and actions and actions[0].id not in ('info', 'screenshots'):
             primary = actions[:1]  # Backend-specific alternative installation.
         if primary:
             self._operations(layout, row, primary)
-        extra = [op for op in actions if op not in primary]
-        if extra:
-            working = self.state == self.WORKING
-            self._switch = self._track(ActionButton('inspector_back' if working else 'inspector_actions',
-                                                    tr['inspector.back' if working else 'inspector.actions'],
-                                                    self.glyph_icon('arrow-left' if working else 'list')))
-            self._switch.setAccessibleName(f'{self._switch.text()} — {row.name}')
-            self._switch.clicked.connect(self._toggle)
-            layout.addWidget(self._switch)
+        extra = [op for op in actions if op is not removal and op not in primary]
+        if extra or removal:
+            self._action_bar(layout, row, extra, removal)
 
         # Only the information and expanded operations scroll on a short card.
         area = QScrollArea()
