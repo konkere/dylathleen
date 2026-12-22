@@ -170,8 +170,8 @@ class WindowSyncTest(TestCase):
 
     def test_mismatch_own_icon_and_shared_name(self):
         choice = self.save()
-        for change, expected in ((dict(pid=9), 'waiting'), (dict(fallback=False), 'native'),
-                                 (dict(instance='../Demo'), 'identity'), (dict(instance='other'), 'identity')):
+        for change, expected in ((dict(pid=9), 'identity'), (dict(fallback=False), 'native'),
+                                 (dict(instance='../Demo'), 'waiting'), (dict(instance='other'), 'waiting')):
             self.windows = [dict(self.window, **change)]
             self.assertEqual(expected, self.sync())
             self.assertFalse(theme().exists())
@@ -204,6 +204,15 @@ class WindowSyncTest(TestCase):
         self.probe.side_effect = lambda name='': dict(windows=self.windows, paths={'16': '/theme/Demo.svg'})
         self.assertEqual('theme', self.sync())
         self.assertFalse(self.path.exists())
+
+    def test_obsolete_inventory_cannot_publish(self):
+        from threading import Event
+
+        self.save()
+        cancelled = Event()
+        cancelled.set()
+        self.assertIsNone(self.sync(cancelled=cancelled))
+        self.assertFalse(theme().exists())
 
     def test_failed_gtk_verification_rolls_back_both_sizes(self):
         self.save()

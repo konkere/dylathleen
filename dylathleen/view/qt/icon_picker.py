@@ -102,6 +102,7 @@ class IconPickerPage(WorkspacePage):
         card.addWidget(self.current)
         info = QVBoxLayout()
         info.setAlignment(Qt.AlignVCenter)
+        info.setSpacing(2)
         model = self.row.model
         title = [model.get_display_name() or self.row.name or model.id or '—',
                  NAMES.get(model.get_type(), self.row.get_type_label())]
@@ -226,6 +227,7 @@ class IconPickerPage(WorkspacePage):
         card = widget.layout()
         info = QVBoxLayout()
         info.setAlignment(Qt.AlignVCenter)
+        info.setSpacing(2)
         info.addWidget(FormLabel(self.i18n['launcher.preview'], 'group'))
         self.status = FormLabel('')
         info.addWidget(self.status)
@@ -322,7 +324,10 @@ class IconPickerPage(WorkspacePage):
         status = self.icons.window_status(self.row)
         if status:
             source += ' · ' + self.i18n['icons.window.' + status]
+        # A status change can add or remove a line without a resize event.
         self.source.setText(f"{self.i18n['source'].capitalize()} · {source}")
+        if self.source.isVisible():
+            self.source.setMinimumHeight(self.source.heightForWidth(self.source.width()))
         self.path.setText(f"{self.i18n['inspector.path']} · {location or '—'}")
         self.reset.setEnabled(choice is not None)
         auto = self.icons.icon(self.automatic)

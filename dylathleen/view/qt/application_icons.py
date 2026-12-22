@@ -269,7 +269,8 @@ class _WindowCheck(QRunnable):
                 if self.cancelled.is_set():
                     break
                 others = {name for other, values in names.items() if other != key for name in values}
-                status = window_icons.sync(self.store, self.models[key], snapshot=snapshot, neighbours=others)
+                status = window_icons.sync(self.store, self.models[key], snapshot=snapshot,
+                                           neighbours=others, cancelled=self.cancelled)
                 self.result.emit(key, status)
         except Exception:
             logging.getLogger(__name__).debug('Could not check tasklist icons', exc_info=True)
@@ -388,7 +389,7 @@ class ApplicationIcons(QObject):
         return self._window_status.get(icon_key(row.model))
 
     def _window_result(self, key, status):
-        if status in ('waiting', 'ready', 'shared', 'native', 'theme') and key in self._installed:
+        if status in ('waiting', 'ready', 'shared', 'native', 'theme', 'identity') and key in self._installed:
             if not self._retry.isActive():
                 self._retry.start(15000)
         if self._window_status.get(key) != status:

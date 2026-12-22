@@ -756,6 +756,7 @@ class IconPickerTest(IconWindowTest):
         for language in ('ca', 'de', 'en', 'es', 'fr', 'it', 'pt', 'ru', 'tr', 'zh'):
             self.window.i18n = I18n(*get_locale_keys(language), *get_locale_keys('en'))
             page = self.open()
+            page.tabs.setCurrentIndex(1)
             for status in ('waiting', 'ready', 'session', 'shared', 'identity', 'native', 'conflict', 'theme'):
                 with self.subTest(language=language, status=status):
                     self.icons._window_result(page.key, status)

@@ -42,9 +42,14 @@ def aliases(model):
     return result
 
 
-def _instance(target, windows, previous):
-    matches = [w for w in windows if w['normal'] and target.owns(w['pid'])]
+def _instance(target, windows, previous, candidates):
+    # A name only narrows the search. Never inspect unrelated applications'
+    # process environments while waiting for an AppImage.
+    possible = [w for w in windows if w['normal'] and (w['instance'] or '').casefold() in candidates]
+    matches = [w for w in possible if target.owns(w['pid'])]
     if not matches:
+        if possible:
+            raise Limited('identity')
         if not previous:
             raise Limited('waiting')
         if any(w['instance'] == previous for w in windows):
@@ -129,7 +134,7 @@ def _current(store, fd, key, choice):
     return True
 
 
-def sync(store, model, *, snapshot=None, neighbours=()):
+def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
     """Do the expensive discovery outside the store lock. Never replay a stale request."""
     key = icon_key(model)
     if not key:
@@ -161,14 +166,15 @@ def sync(store, model, *, snapshot=None, neighbours=()):
             if previous and binding != old.data.get('binding'):
                 raise Limited('identity')
             old.verify()
-            name = _instance(target, windows, previous)
-            if name.casefold() not in aliases(model) | {target.startup.casefold()}:
+            candidates = (aliases(model) | {target.startup.casefold()}) - {''}
+            name = _instance(target, windows, previous, candidates)
+            if name.casefold() not in candidates:
                 raise Limited('identity')
             if name.casefold() in neighbours or aliases(model).intersection(neighbours):
                 raise Limited('shared')
             _consumers(name, target, choice)
             state = probe(name)
-            if (_instance(target, state['windows'], previous) != name or identify(model, choice) != target
+            if (_instance(target, state['windows'], previous, candidates) != name or identify(model, choice) != target
                     or target.binding != binding):
                 raise Limited('identity')
             _priority(name, state['paths'], old.files)
@@ -179,10 +185,10 @@ def sync(store, model, *, snapshot=None, neighbours=()):
             logging.getLogger(__name__).debug('Window identity unavailable', exc_info=True)
             reason = 'identity'
         with store._directory(write=True) as fd:
-            if not _current(store, fd, key, choice):
+            if fd is None or not _current(store, fd, key, choice):
                 return
             current = Overrides(fd, key)
-            if current.data != old.data:
+            if current.data != old.data or (cancelled and cancelled.is_set()):
                 return
             if reason:
                 if current.files:
@@ -195,9 +201,12 @@ def sync(store, model, *, snapshot=None, neighbours=()):
                 current.publish(name, binding, choice.digest, image)
                 after = probe(name)
                 _priority(name, after['paths'], current.files)
-                if _instance(target, after['windows'], name) != name:
+                if _instance(target, after['windows'], name, candidates) != name:
                     raise Limited('identity')
                 _consumers(name, target, choice)
+                if cancelled and cancelled.is_set():
+                    current.withdraw()
+                    return
                 current.verify()
                 return 'ready'
             except Exception:
