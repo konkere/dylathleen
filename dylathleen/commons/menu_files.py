@@ -162,7 +162,7 @@ def recover(index):
     del index['_menu_pending']
 
 
-def switch(fd, name, before, content, record, begin, check, *, extra=None):
+def switch(fd, name, before, content, record, begin, check, *, extra=None, folder=None):
     """Prepare a verified file, journal both outcomes, then switch the public name."""
     temporary = '.dylathleen-menu-' + uuid4().hex
     after = None
@@ -187,7 +187,7 @@ def switch(fd, name, before, content, record, begin, check, *, extra=None):
         check()
         if read_at(fd, name)[0] != before:
             raise MenuError()
-        begin(dict(name=name, temporary=temporary, before=before, after=after, folder=str(directories()[0])))
+        begin(dict(name=name, temporary=temporary, before=before, after=after, folder=str(folder or directories()[0])))
     except BaseException:
         if after and read_at(fd, temporary)[0] == after:
             os.unlink(temporary, dir_fd=fd)
