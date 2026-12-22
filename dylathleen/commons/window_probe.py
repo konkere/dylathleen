@@ -2,8 +2,28 @@
 import ctypes as c
 import json
 import os
+import re
 import sys
 from pathlib import Path
+
+
+class ProbeError(RuntimeError):
+    """Only a fixed reason code crosses the process boundary."""
+
+
+def local_display(value):
+    """Only the implicit screen of a local X display is equivalent to .0."""
+    if value and re.fullmatch(rb':[0-9]+(?:\.[0-9]+)?', value):
+        return value.removesuffix(b'.0')
+
+
+def check_profile(panel, current):
+    display = local_display(current.get(b'DISPLAY'))
+    if not display or local_display(panel.get(b'DISPLAY')) != display:
+        raise ProbeError('display')
+    if any(panel.get(k) != current.get(k) for k in
+           (b'HOME', b'XDG_DATA_HOME', b'XDG_DATA_DIRS', b'XDG_CONFIG_HOME')):
+        raise ProbeError('profile')
 
 
 class Client(c.Structure):
@@ -47,11 +67,9 @@ def tasklist():
     pid = server.GetConnectionUnixProcessID('org.xfce.Panel', dbus_interface='org.freedesktop.DBus')
     proc = Path('/proc') / str(pid)
     if not (proc / 'exe').samefile('/usr/bin/xfce4-panel'):
-        return False
+        raise ProbeError('panel')
     env = dict(item.split(b'=', 1) for item in (proc / 'environ').read_bytes().split(b'\0') if b'=' in item)
-    if any(env.get(k) != os.environb.get(k) for k in
-           (b'HOME', b'DISPLAY', b'XDG_DATA_HOME', b'XDG_DATA_DIRS', b'XDG_CONFIG_HOME')):
-        return False
+    check_profile(env, os.environb)
     xfconf = dbus.Interface(bus.get_object('org.xfce.Xfconf', '/org/xfce/Xfconf'), 'org.xfce.Xfconf')
 
     def get(path):
@@ -68,13 +86,22 @@ def inspect(name):
     gi.require_version('Wnck', '3.0')
     from gi.repository import GdkPixbuf, Gtk, Wnck
 
-    if not tasklist():
-        raise RuntimeError()
+    try:
+        if not tasklist():
+            raise ProbeError('tasklist')
+    except ProbeError:
+        raise
+    except Exception as error:
+        raise ProbeError('panel') from error
     screen = Wnck.Screen.get_default()
     screen.force_update()
     windows = screen.get_windows()
     result = []
-    for window, pid in zip(windows, client_pids(windows)):
+    try:
+        pids = list(client_pids(windows))
+    except (OSError, RuntimeError, AttributeError) as error:
+        raise ProbeError('xres') from error
+    for window, pid in zip(windows, pids):
         result.append(dict(pid=pid, xid=window.get_xid(), instance=window.get_class_instance_name(),
                            group=window.get_class_group_name(), fallback=window.get_icon_is_fallback(),
                            normal=window.get_window_type() == Wnck.WindowType.NORMAL and not window.is_skip_tasklist()))
@@ -94,9 +121,16 @@ def inspect(name):
                 original = GdkPixbuf.Pixbuf.new_from_file(path)
                 if (loaded.get_width() != size or loaded.get_height() != size
                         or loaded.get_pixels() != original.get_pixels()):
-                    raise ValueError()
+                    raise ProbeError('theme')
     return dict(windows=result, paths=paths)
 
 
 if __name__ == '__main__':
-    print(json.dumps(inspect(sys.argv[1])))
+    try:
+        print(json.dumps(inspect(sys.argv[1])))
+    except ProbeError as error:
+        print(json.dumps(dict(error=str(error))))
+        sys.exit(1)
+    except (ImportError, ValueError):
+        print(json.dumps(dict(error='libraries')))
+        sys.exit(1)

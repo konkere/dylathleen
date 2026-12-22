@@ -336,3 +336,38 @@ class WindowTargetTest(TestCase):
             with self.assertRaisesRegex(Limited, 'session'):
                 probe()
             called.assert_not_called()
+
+
+class WindowProbeTest(TestCase):
+    def test_only_local_implicit_screen_zero_is_equivalent(self):
+        from dylathleen.commons.window_probe import check_profile, ProbeError
+
+        for display in (b':0', b':12', b':101'):
+            check_profile({b'DISPLAY': display}, {b'DISPLAY': display + b'.0'})
+            check_profile({b'DISPLAY': display + b'.0'}, {b'DISPLAY': display})
+        check_profile({b'DISPLAY': b':1.2'}, {b'DISPLAY': b':1.2'})
+        for value in (b':1', b':0.1', b':0.00', b':0.0.0', b'host:0', b'unix:0', b'', None):
+            with self.subTest(value=value), self.assertRaisesRegex(ProbeError, 'display'):
+                check_profile({b'DISPLAY': value}, {b'DISPLAY': b':0'})
+        with self.assertRaises(ProbeError):
+            check_profile({}, {})
+
+    def test_all_other_profile_fields_still_match_exactly(self):
+        from dylathleen.commons.window_probe import check_profile, ProbeError
+
+        for key in (b'HOME', b'XDG_CONFIG_HOME', b'XDG_DATA_HOME', b'XDG_DATA_DIRS'):
+            with self.subTest(key=key), self.assertRaisesRegex(ProbeError, 'profile'):
+                check_profile({b'DISPLAY': b':0', key: b'/one'}, {b'DISPLAY': b':0.0', key: b'/two'})
+
+    def test_isolated_probe_failure_carries_a_known_reason_only(self):
+        import subprocess
+        from dylathleen.commons.window_icons import Limited, probe
+
+        with patch.dict(os.environ, XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='XFCE', DISPLAY=':0',
+                        DBUS_SESSION_BUS_ADDRESS='fake'):
+            for code in ('display', 'profile', 'panel', 'tasklist', 'xres', 'libraries', 'unknown'):
+                output = ('{"error":"' + code + '"}').encode()
+                error = subprocess.CalledProcessError(1, [], output=output)
+                expected = code if code != 'unknown' else 'session'
+                with patch('subprocess.check_output', side_effect=error), self.assertRaisesRegex(Limited, expected):
+                    probe()

@@ -15,6 +15,7 @@ from dylathleen.commons.icon_choices import icon_key, _read
 from dylathleen.commons.icons import MAX_LOCAL_BYTES
 from dylathleen.commons.menu_entries import directories, Entry, LIMIT, read_source
 from dylathleen.commons.window_files import folder, INSTANCE, Overrides, SIZES, theme
+from dylathleen.commons.window_probe import local_display
 from dylathleen.commons.window_target import identify
 
 
@@ -24,13 +25,23 @@ class Limited(ValueError):
 
 def probe(name=''):
     if (os.getenv('XDG_SESSION_TYPE') != 'x11' or 'XFCE' not in os.getenv('XDG_CURRENT_DESKTOP', '').split(':')
-            or not os.getenv('DISPLAY', '').startswith(':') or not os.getenv('DBUS_SESSION_BUS_ADDRESS')):
+            or not os.getenv('DBUS_SESSION_BUS_ADDRESS')):
         raise Limited('session')
+    if not local_display(os.environb.get(b'DISPLAY')):
+        raise Limited('display')
     try:
         result = subprocess.check_output(['/usr/bin/python3', '-I', str(Path(__file__).with_name('window_probe.py')),
                                           name], env=dict(os.environ, GDK_BACKEND='x11', NO_AT_BRIDGE='1'),
                                          stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
         return json.loads(result)
+    except subprocess.CalledProcessError as error:
+        try:
+            reason = json.loads(error.output)['error']
+        except (ValueError, KeyError, TypeError):
+            reason = None
+        if reason not in ('display', 'profile', 'panel', 'tasklist', 'libraries', 'xres', 'theme'):
+            reason = 'session'
+        raise Limited(reason) from error
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise Limited('session') from error
 
@@ -47,6 +58,8 @@ def _instance(target, windows, previous, candidates):
     # A name only narrows the search. Never inspect unrelated applications'
     # process environments while waiting for an AppImage.
     possible = [w for w in windows if w['normal'] and (w['instance'] or '').casefold() in candidates]
+    if any(w['pid'] <= 0 for w in possible):
+        raise Limited('xres')
     matches = [w for w in possible if target.owns(w['pid'])]
     if not matches:
         if possible:
