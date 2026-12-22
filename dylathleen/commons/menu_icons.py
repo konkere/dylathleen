@@ -41,12 +41,15 @@ def managed_overlays(choices):
     try:
         with choices._directory() as fd:
             for record in choices._index(fd).values():
-                item = record.get('menu')
-                if item and not item.get('managed'):
-                    with menu_files.applications() as folder:
-                        name = desktop_name(item['name'])
-                        menu_files.verify(folder, name, item)
-                        result.add(directories()[0] / name)
+                try:
+                    item = record.get('menu')
+                    if item and not item.get('managed'):
+                        with menu_files.applications() as folder:
+                            name = desktop_name(item['name'])
+                            menu_files.verify(folder, name, item)
+                            result.add(directories()[0] / name)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    continue
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     return result

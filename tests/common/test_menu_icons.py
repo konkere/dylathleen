@@ -156,6 +156,35 @@ class MenuTest(TestCase):
                 self.assertFalse(self.target.exists())
             self.assertFalse(list(self.user.glob('.dylathleen-menu-*')))
 
+    def test_interrupted_replacement_then_foreign_edit_isolated_from_other_choices(self):
+        other = self.store.save('other', image(), 'file', 'other')
+        first = self.save()
+        with patch.object(menu_files, 'recover', side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.save(first, Qt.green)
+        self.target.write_bytes(b'changed outside the application')
+        with self.assertLogs('dylathleen.commons.icon_choices', level='WARNING'):
+            self.assertEqual(other, IconChoices().load('other')[0])
+        self.assertEqual(first, self.store.load(self.key)[0])
+        self.assertEqual('conflict', menu_icons.status(first))
+        conflict, = self.store.directory.glob('.menu-conflict-*.json')
+        pending = json.loads(conflict.read_text())
+        self.assertEqual(self.key, pending['key'])
+        self.assertTrue((self.user / pending['temporary']).is_file())
+        self.store.reset('other')
+        self.assertEqual(b'changed outside the application', self.target.read_bytes())
+
+    def test_substituted_link_allows_explicit_personal_reset_without_touching_link(self):
+        choice = self.save()
+        self.target.unlink()
+        self.target.symlink_to(self.source)
+        with self.assertRaises(MenuError) as raised:
+            self.store.reset(self.key, model=self.model, expected=choice, allow_detach=True)
+        self.assertTrue(raised.exception.personal_saved)
+        self.assertEqual((None, None), self.store.load(self.key))
+        self.assertTrue(self.target.is_symlink())
+        self.assertEqual(self.original, self.source.read_bytes())
+
     def test_hardlink_and_missing_xattr_support(self):
         with patch.object(os, 'setxattr', side_effect=OSError(95, 'not supported')):
             choice = self.save()

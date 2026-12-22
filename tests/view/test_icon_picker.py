@@ -743,6 +743,8 @@ class IconPickerTest(IconWindowTest):
         self.finish_choices()
         self.assertTrue(page.error.isVisible())
         self.assertIn(page.i18n['icons.menu.saved'], page.error.text())
+        page._updated(self.first)
+        self.assertFalse(page.reset.isEnabled())
         self.assertFalse(page.save.isEnabled())
         self.assertFalse(page.menu.isChecked())
         self.assertEqual('user edit', target.read_text())

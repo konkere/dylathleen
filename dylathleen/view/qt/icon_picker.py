@@ -62,6 +62,7 @@ class IconPickerPage(WorkspacePage):
         self.icons = window.table_apps.icons
         self.automatic = row
         self.saving = False
+        self.finalized = False
         self.menu_result = _MenuResult()
         self.menu_result.ready.connect(self._checked, Qt.QueuedConnection)
         self.checked_choice = None
@@ -280,7 +281,7 @@ class IconPickerPage(WorkspacePage):
             QThreadPool.globalInstance().start(_CheckMenu(choice, self.menu_result))
 
     def _checked(self, choice, result):
-        if self.cancelled.is_set() or self.saving or choice != self.checked_choice or not result:
+        if self.cancelled.is_set() or self.saving or self.finalized or choice != self.checked_choice or not result:
             return
         conflict = result == 'conflict'
         self.approved = None if conflict else result
@@ -301,7 +302,7 @@ class IconPickerPage(WorkspacePage):
                 and (self.menu.isChecked() != bool(choice.menu) or self.approved))
 
     def _updated(self, row):
-        if self.saving or (row is not self.row and row is not self.automatic):
+        if self.saving or self.finalized or (row is not self.row and row is not self.automatic):
             return
         choice = self.icons.choice(self.row)
         if choice != self.checked_choice:
@@ -407,7 +408,7 @@ class IconPickerPage(WorkspacePage):
         self.save.setEnabled(True)
 
     def _save(self):
-        if self.saving or not (self.resetting or self.selection or self._menu_change()):
+        if self.saving or self.finalized or not (self.resetting or self.selection or self._menu_change()):
             return
         self.saving = True
         self.setEnabled(False)
@@ -435,6 +436,7 @@ class IconPickerPage(WorkspacePage):
             if isinstance(error, MenuError):
                 message = self.i18n['icons.menu.' + error.reason]
                 if getattr(error, 'personal_saved', False):
+                    self.finalized = True
                     self.menu.setChecked(False)
                     self.tabs.setEnabled(False)
                     self.menu.setEnabled(False)

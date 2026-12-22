@@ -755,11 +755,15 @@ class AppImageManager(SoftwareManager, SettingsController):
             link = Path(pkg.symlink) if pkg.symlink else None
             owned_link = link and link.is_symlink() and link.resolve().parent == live.resolve()
             if live.is_dir():
-                image = installation.installed_image(live, link if owned_link else None)
-                binding = menu.linked(pkg, desktop, image)
-                if not binding and desktop.exists():
-                    installation.desktop_contents(desktop.read_text(), desktop, live, live, image)
-                desktop.unlink(missing_ok=True)
+                if os.path.lexists(desktop):
+                    before = desktop.lstat()
+                    image = installation.installed_image(live, link if owned_link else None)
+                    if not menu.linked(pkg, desktop, image):
+                        installation.desktop_contents(desktop.read_text(), desktop, live, live, image)
+                    current = desktop.lstat()
+                    if not os.path.samestat(before, current) or before.st_ctime_ns != current.st_ctime_ns:
+                        raise ValueError(f'AppImage desktop entry changed: {desktop}')
+                    desktop.unlink()
                 shutil.rmtree(live)
                 self._set_update_ignored(pkg, False)
             if owned_link:

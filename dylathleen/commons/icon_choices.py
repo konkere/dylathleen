@@ -1,6 +1,7 @@
 """Private per-installation choices. Source labels are descriptive, never paths to read."""
 import fcntl
 import json
+import logging
 import os
 import re
 import stat
@@ -150,6 +151,14 @@ class IconChoices:
             if '_menu_pending' in choices:
                 try:
                     menu_files.recover(choices)
+                except menu_files.FileConflict:
+                    # Preserve the evidence and both PNGs. An unrelated application
+                    # must not lose access to its choice because of a foreign file.
+                    pending = choices.pop('_menu_pending')
+                    conflict = '.menu-conflict-' + uuid4().hex + '.json'
+                    _write(fd, conflict, json.dumps(pending).encode())
+                    os.fsync(fd)
+                    logging.getLogger(__name__).warning('Menu recovery conflict retained in %s', conflict)
                 except (KeyError, TypeError) as error:
                     raise MenuError() from error
                 self._publish(fd, choices)

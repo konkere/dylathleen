@@ -431,6 +431,26 @@ class ReplacementTest(TestCase):
         self.assertEqual(2, self.desktop.read_text().count(self.choice.filename))
         self.assertIn('Icon=action', self.desktop.read_text())
 
+    def test_uninstall_with_missing_image_and_no_desktop(self):
+        self.desktop.unlink()
+        self.image.unlink()
+        self.assertTrue(self.manager.uninstall(self.pkg, None, self.watcher).success)
+        self.assertFalse(self.live.exists())
+
+    def test_appimage_uninstall_rechecks_launcher_after_ownership_check(self):
+        self.link_menu()
+        linked = controller.menu.linked
+
+        def edit(*args):
+            binding = linked(*args)
+            self.desktop.write_text('external change')
+            return binding
+
+        with patch.object(controller.menu, 'linked', side_effect=edit):
+            self.assertFalse(self.manager.uninstall(self.pkg, None, self.watcher).success)
+        self.assertTrue(self.live.is_dir())
+        self.assertEqual('external change', self.desktop.read_text())
+
     def test_menu_toggle_and_linked_uninstall(self):
         self.link_menu()
         personal = self.store.set_menu(self.key, menu=False, model=self.pkg, expected=self.choice)

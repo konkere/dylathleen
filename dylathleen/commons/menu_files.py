@@ -15,6 +15,10 @@ from dylathleen.commons.icons import MAX_LOCAL_BYTES
 MARK = 'user.dylathleen.menu.v1'
 
 
+class FileConflict(MenuError):
+    """The object at a journalled path cannot be identified as ours."""
+
+
 @contextmanager
 def applications(create=False):
     # Hold the directory itself, not a path that can be redirected after validation.
@@ -55,11 +59,18 @@ def read_at(fd, name, limit=LIMIT):
         handle = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
     except FileNotFoundError:
         return None, None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise FileConflict() from error
+        raise
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        raise FileConflict()
     with os.fdopen(handle, 'rb') as stream:
         info = os.fstat(handle)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+        if (info.st_uid != os.geteuid() or info.st_nlink != 1
                 or info.st_mode & 0o7002 or not 0 < info.st_size <= limit):
-            raise MenuError()
+            raise FileConflict()
         data = stream.read(info.st_size + 1)
         if len(data) != info.st_size or stamp(info, data) != stamp(os.fstat(handle), data):
             raise MenuError()
@@ -122,7 +133,7 @@ def verify(fd, name, menu):
 
 def recover(index):
     """The desktop rename is the commit point. Never replay a write over an unknown file."""
-    pending = index.pop('_menu_pending')
+    pending = index['_menu_pending']
     name = desktop_name(pending['name'])
     temporary = pending['temporary']
     if (not re.fullmatch(r'\.dylathleen-menu-[a-f0-9]{32}', temporary)
@@ -140,10 +151,15 @@ def recover(index):
         elif actual == pending['before']:
             disposable = pending['after']
         else:
-            raise MenuError()
-        if disposable and read_at(fd, temporary)[0] == disposable:
-            os.unlink(temporary, dir_fd=fd)
+            raise FileConflict()
+        if disposable:
+            remaining = read_at(fd, temporary)[0]
+            if remaining and remaining != disposable:
+                raise FileConflict()
+            if remaining:
+                os.unlink(temporary, dir_fd=fd)
         os.fsync(fd)
+    del index['_menu_pending']
 
 
 def switch(fd, name, before, content, record, begin, check, *, extra=None):
