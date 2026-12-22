@@ -45,6 +45,26 @@ SYMBOL = (b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.o
 
 
 class IconDropTest(TestCase):
+    def test_theme_pattern_with_inline_png_is_isolated_from_file_import(self):
+        from base64 import b64encode
+        tile = b'data:image/png;base64,' + b64encode(png(Qt.red))
+        svg = (b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+               b'width="32" height="32"><defs><image id="tile" width="32" height="32" xlink:href="'
+               + tile + b'"/><pattern id="pattern0" patternUnits="userSpaceOnUse" width="32" height="32">'
+               b'<use xlink:href="#tile"/></pattern></defs>'
+               b'<rect width="32" height="32" style="fill:url(#pattern0)"/></svg>')
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'pattern.svg'
+            path.write_bytes(svg)
+            image = theme_override(path)
+            self.assertEqual(Qt.red, image.pixelColor(128, 128))
+            self.assertIsNone(import_image(svg, 'svg'))
+            self.assertIsNone(decode(svg))
+            for invalid in (b'file:///tmp/icon.png', b'https://example.invalid/icon.png',
+                            b'data:image/png;base64,!', b'data:image/png;base64,' + b64encode(SYMBOL)):
+                path.write_bytes(svg.replace(tile, invalid))
+                self.assertTrue(theme_override(path).isNull())
+
     def test_compact_arc_flags_keep_the_rest_of_the_svg_path(self):
         # A radius pair, zero rotation, two zero flags and x=6 written without spaces.
         svg = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'

@@ -58,6 +58,9 @@ _COMPACT_ARC = re.compile(
 
 
 def needs_svg_fallback(content):
+    # Qt 5 cannot resolve paint servers backed by a pattern.
+    if b'pattern' in content and re.search(rb'<(?:[\w.-]+:)?pattern\b', content):
+        return True
     if b'path' in content and _COMPACT_ARC.search(content):
         return True
     # Qt 5 parses <use> but cannot resolve its target when that target is a <symbol>.

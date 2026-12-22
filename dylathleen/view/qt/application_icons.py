@@ -18,6 +18,7 @@ from dylathleen.commons import icon_cleanup, window_icons
 from dylathleen.commons.desktop_icons import DesktopIcons
 from dylathleen.commons.menu_entries import MenuError
 from dylathleen.commons.icon_choices import IconChoice, IconChoices, icon_key
+from dylathleen.commons.icon_import import import_image
 from dylathleen.commons.icons import (MAX_LOCAL_BYTES, LocalIcons, RepositorySource, decode, read_response,
                                       needs_svg_fallback)
 from dylathleen.commons.regex import RE_URL
@@ -43,7 +44,9 @@ def theme_override(path):
         return QImage()
     if not content or len(content) > MAX_LOCAL_BYTES:
         return QImage()
-    if (content.startswith(b'\x89PNG') and b'iCCP' in content) or needs_svg_fallback(content):
+    if needs_svg_fallback(content) and not content.startswith(b'\x89PNG'):
+        return import_image(content, 'svg', theme=True) or QImage()
+    if content.startswith(b'\x89PNG') and b'iCCP' in content:
         # A rejected image must not be reopened through the unchecked Qt theme loader.
         return decode(content) or QImage()
 

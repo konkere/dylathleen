@@ -11,14 +11,15 @@ if __name__ == '__main__':
 from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, PREVIEW_SIDE, decode_with_format, needs_svg_fallback
 
 
-def import_image(content, fmt):
+def import_image(content, fmt, *, theme=False):
     """Only rasterized preview pixels cross back into the application."""
     from PyQt5.QtGui import QImage
 
     if fmt not in ('png', 'svg') or not content or len(content) > MAX_LOCAL_BYTES:
         return
     try:
-        result = subprocess.run([sys.executable, '-I', __file__, fmt], input=content, timeout=5,
+        mode = 'theme-svg' if theme and fmt == 'svg' else fmt
+        result = subprocess.run([sys.executable, '-I', __file__, mode], input=content, timeout=5,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return
@@ -44,7 +45,21 @@ def _static_png(content):
     return False
 
 
-def _static_svg(content):
+def _theme_png(uri):
+    """Some installed themes use a small inline PNG tile or mask. Never open a URI."""
+    import base64
+    prefix = 'data:image/png;base64,'
+    if not uri.startswith(prefix):
+        return False
+    try:
+        png = base64.b64decode(uri[len(prefix):], validate=True)
+    except ValueError:
+        return False
+    return (_static_png(png) and png[12:16] == b'IHDR'
+            and all(0 < int.from_bytes(png[i:i + 4], 'big') <= MAX_SIDE for i in (16, 20)))
+
+
+def _static_svg(content, *, theme=False):
     from PyQt5.QtCore import QXmlStreamReader
 
     # Disallow embedded files, external references and animation before invoking Qt SVG.
@@ -62,9 +77,15 @@ def _static_svg(content):
             if not root and name != 'svg':
                 return False
             root = True
-            if name in ('image', 'script', 'foreignobject', 'set') or name.startswith('animate'):
+            if name in ('script', 'foreignobject', 'set') or name.startswith('animate'):
+                return False
+            if name == 'image' and not theme:
                 return False
             for attribute in reader.attributes():
+                if name == 'image' and attribute.name().lower() == 'href':
+                    if not _theme_png(attribute.value()):
+                        return False
+                    continue
                 if attribute.name().lower() == 'href' and not attribute.value().startswith('#'):
                     return False
                 if unsafe.search(attribute.value()):
@@ -111,7 +132,13 @@ def _render(fmt):
     from PyQt5.QtCore import QBuffer, QIODevice
 
     content = sys.stdin.buffer.read(MAX_LOCAL_BYTES + 1)
-    if len(content) > MAX_LOCAL_BYTES or not (_static_png(content) if fmt == 'png' else _static_svg(content)):
+    if len(content) > MAX_LOCAL_BYTES:
+        return
+    if fmt == 'theme-svg':
+        if _static_svg(content, theme=True):
+            sys.stdout.buffer.write(_render_svg(content) or b'')
+        return
+    if not (_static_png(content) if fmt == 'png' else _static_svg(content)):
         return
     if fmt == 'svg':
         if needs_svg_fallback(content):
