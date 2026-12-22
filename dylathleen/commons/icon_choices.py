@@ -79,6 +79,10 @@ def _write(fd, name, data, *, replace=False):
         with os.fdopen(handle, 'wb') as stream:
             stream.write(data)
             stream.flush()
+            if name.endswith('.png'):
+                # Only a newly created copy can acquire a receipt. A matching
+                # pre-existing file is readable, but does not become disposable.
+                menu_files.mark(handle, menu_files.stamp(os.fstat(handle), data), 'personal')
             os.fsync(handle)
         if replace:
             os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)

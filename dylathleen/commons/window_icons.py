@@ -118,6 +118,19 @@ def _consumers(name, target, choice):
     claimed = {name.casefold(), target.startup.casefold()} - {''}
     icons = {name + suffix for suffix in ('', '.png', '.svg', '.xpm')}
     icons.update(str(folder(size) / (name + '.png')) for size in SIZES)
+    for root, path, data in desktop_entries(roots, config):
+        for field, raw in _FIELD.findall(data.decode()):
+            value = unescape(raw)
+            if field == 'StartupWMClass':
+                if value.casefold() in claimed and path not in allowed:
+                    if root != config / 'xfce4/panel' or not _same_export(path, data, target):
+                        raise Limited('shared')
+            elif value in icons:
+                raise Limited('shared')
+
+
+def desktop_entries(roots, config):
+    """Include nested desktop IDs, pinned copies and actions when checking for other users."""
     for root in (*roots, config / 'xfce4/panel', Path.home() / 'Desktop'):
         def failed(error):
             if not isinstance(error, FileNotFoundError):
@@ -130,15 +143,7 @@ def _consumers(name, target, choice):
                 if not entry.endswith('.desktop'):
                     continue
                 path = Path(parent) / entry
-                data = _scan_entry(path)
-                for field, raw in _FIELD.findall(data.decode()):
-                    value = unescape(raw)
-                    if field == 'StartupWMClass':
-                        if value.casefold() in claimed and path not in allowed:
-                            if root != config / 'xfce4/panel' or not _same_export(path, data, target):
-                                raise Limited('shared')
-                    elif value in icons:
-                        raise Limited('shared')
+                yield root, path, _scan_entry(path)
 
 
 def _priority(name, paths, files):
