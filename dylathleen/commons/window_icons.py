@@ -1,0 +1,210 @@
+"""Project a confirmed personal choice onto an unambiguous XFCE tasklist fallback."""
+import json
+import logging
+import os
+import re
+import subprocess
+from dataclasses import asdict
+from hashlib import sha256
+from pathlib import Path
+
+from dylathleen.commons import menu_icons
+from dylathleen.commons.desktop_entry import unescape
+from dylathleen.commons.icon_choices import icon_key, _read
+from dylathleen.commons.icons import MAX_LOCAL_BYTES
+from dylathleen.commons.menu_entries import directories, read_source
+from dylathleen.commons.window_files import folder, INSTANCE, Overrides, SIZES, theme
+from dylathleen.commons.window_target import identify
+
+
+class Limited(ValueError):
+    pass
+
+
+def probe(name=''):
+    if (os.getenv('XDG_SESSION_TYPE') != 'x11' or 'XFCE' not in os.getenv('XDG_CURRENT_DESKTOP', '').split(':')
+            or not os.getenv('DISPLAY', '').startswith(':') or not os.getenv('DBUS_SESSION_BUS_ADDRESS')):
+        raise Limited('session')
+    try:
+        result = subprocess.check_output(['/usr/bin/python3', '-I', str(Path(__file__).with_name('window_probe.py')),
+                                          name], env=dict(os.environ, GDK_BACKEND='x11', NO_AT_BRIDGE='1'),
+                                         stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+        return json.loads(result)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise Limited('session') from error
+
+
+def aliases(model):
+    names = (model.name, model.id, getattr(model, 'deb_name', None))
+    result = {name.casefold() for name in names if isinstance(name, str) and name}
+    if model.get_type() == 'flatpak' and model.id:
+        result.add(model.id.rsplit('.', 1)[-1].casefold())
+    return result
+
+
+def _instance(target, windows, previous):
+    matches = [w for w in windows if w['normal'] and target.owns(w['pid'])]
+    if not matches:
+        if not previous:
+            raise Limited('waiting')
+        if any(w['instance'] == previous for w in windows):
+            raise Limited('shared')
+        return previous
+    window = matches[0]
+    name = window['instance']
+    if (not INSTANCE.fullmatch(name or '') or '..' in name or not window['group']
+            or target.startup and target.startup not in (name, window['group'])):
+        raise Limited('identity')
+    if (len(matches) != 1 or previous and previous != name or
+            any(other != window and (other['instance'] == name or other['group'] == window['group'])
+                for other in windows)):
+        raise Limited('shared')
+    if not window['fallback']:
+        raise Limited('native')
+    return name
+
+
+_FIELD = re.compile(r'^\s*(Icon(?:\[[^]]+\])?|StartupWMClass)\s*=\s*(.*?)\s*$', re.M)
+
+
+def _consumers(name, target, choice):
+    roots = directories()
+    config = Path(os.getenv('XDG_CONFIG_HOME') or Path.home() / '.config')
+    allowed = {target.desktop}
+    if choice.menu:
+        if menu_icons.status(choice):
+            raise Limited('shared')
+        allowed.add(roots[0] / choice.menu['name'])
+    if not config.is_absolute():
+        raise Limited('shared')
+    claimed = {name.casefold(), target.startup.casefold()} - {''}
+    icons = {name + suffix for suffix in ('', '.png', '.svg', '.xpm')}
+    icons.update(str(folder(size) / (name + '.png')) for size in SIZES)
+    for root in (*roots, config / 'xfce4/panel', Path.home() / 'Desktop'):
+        def failed(error):
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
+        for parent, subdirs, files in os.walk(root, onerror=failed):
+            if any((Path(parent) / sub).is_symlink() for sub in subdirs):
+                raise Limited('shared')
+            for entry in files:
+                if not entry.endswith('.desktop'):
+                    continue
+                path = Path(parent) / entry
+                for field, raw in _FIELD.findall(read_source(path).decode()):
+                    value = unescape(raw)
+                    if field == 'StartupWMClass':
+                        if value.casefold() in claimed and path not in allowed:
+                            raise Limited('shared')
+                    elif value in icons:
+                        raise Limited('shared')
+
+
+def _priority(name, paths, files):
+    expected = {size: str(folder(size) / (name + '.png')) for size in files}
+    for size, path in paths.items():
+        if size in expected:
+            if path != expected[size]:
+                raise Limited('theme')
+        elif (not path or Path(path).is_symlink() or not Path(path).is_file()
+              or Path(path).parent not in (Path('/usr/share/pixmaps'), Path('/usr/local/share/pixmaps'))):
+            raise Limited('theme')
+    if not expected.keys() <= paths.keys():
+        raise Limited('theme')
+    for base in (Path.home() / '.icons', theme().parent):
+        for suffix in ('.png', '.svg', '.xpm'):
+            if os.path.lexists(base / (name + suffix)):
+                raise Limited('theme')
+        for path in (base / 'hicolor').glob(f'*/*/{name}.*'):
+            if str(path) not in expected.values():
+                raise Limited('theme')
+
+
+def _current(store, fd, key, choice):
+    if store._index(fd).get(key) != (asdict(choice) if choice else None):
+        return False
+    if choice and sha256(_read(fd, choice.filename, MAX_LOCAL_BYTES)).hexdigest() != choice.digest:
+        raise Limited('conflict')
+    return True
+
+
+def sync(store, model, *, snapshot=None, neighbours=()):
+    """Do the expensive discovery outside the store lock. Never replay a stale request."""
+    key = icon_key(model)
+    if not key:
+        return 'identity'
+    try:
+        choice, image = store.load(key)
+        with store._directory(write=True) as fd:
+            if fd is None or not _current(store, fd, key, choice):
+                return
+            old = Overrides(fd, key)
+            if not choice:
+                name = old.instance if old.files else None
+                old.withdraw()
+            else:
+                name = None
+                previous = old.instance if old.files else None
+        if not choice:
+            if name:
+                try:
+                    if any(str(theme()) + '/' in (p or '') for p in probe(name)['paths'].values()):
+                        return 'theme'
+                except Limited:
+                    pass
+            return
+        try:
+            windows = (snapshot or probe())['windows']
+            target = identify(model, choice)
+            binding = target.binding
+            if previous and binding != old.data.get('binding'):
+                raise Limited('identity')
+            old.verify()
+            name = _instance(target, windows, previous)
+            if name.casefold() not in aliases(model) | {target.startup.casefold()}:
+                raise Limited('identity')
+            if name.casefold() in neighbours or aliases(model).intersection(neighbours):
+                raise Limited('shared')
+            _consumers(name, target, choice)
+            state = probe(name)
+            if (_instance(target, state['windows'], previous) != name or identify(model, choice) != target
+                    or target.binding != binding):
+                raise Limited('identity')
+            _priority(name, state['paths'], old.files)
+            reason = None
+        except Limited as error:
+            reason = str(error)
+        except Exception:
+            logging.getLogger(__name__).debug('Window identity unavailable', exc_info=True)
+            reason = 'identity'
+        with store._directory(write=True) as fd:
+            if not _current(store, fd, key, choice):
+                return
+            current = Overrides(fd, key)
+            if current.data != old.data:
+                return
+            if reason:
+                if current.files:
+                    current.withdraw()
+                return reason
+            try:
+                if len(current.files) == len(SIZES) and current.data.get('digest') == choice.digest:
+                    current.verify()
+                    return 'ready'
+                current.publish(name, binding, choice.digest, image)
+                after = probe(name)
+                _priority(name, after['paths'], current.files)
+                if _instance(target, after['windows'], name) != name:
+                    raise Limited('identity')
+                _consumers(name, target, choice)
+                current.verify()
+                return 'ready'
+            except Exception:
+                current.withdraw()
+                raise
+    except Limited as error:
+        return str(error)
+    except Exception:
+        logging.getLogger(__name__).debug('Could not verify window icon files', exc_info=True)
+        return 'conflict'

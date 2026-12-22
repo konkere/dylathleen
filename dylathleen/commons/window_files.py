@@ -178,6 +178,7 @@ class Overrides:
         if self.files and self.instance != instance:
             raise MenuError()
         self.data.update(instance=instance, binding=binding)
+        self.data.pop('digest', None)
         self.verify()
         for size in SIZES:
             content = _png(image, size)

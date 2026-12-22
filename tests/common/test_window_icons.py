@@ -105,3 +105,190 @@ class WindowFilesTest(TestCase):
         with self.assertRaises(MenuError):
             Overrides(self.fd, 'key')
         self.assertEqual(b'foreign', self.path.read_bytes())
+
+
+class WindowSyncTest(TestCase):
+    def setUp(self):
+        from collections import defaultdict
+        import json
+        from dylathleen.commons import window_icons
+        from dylathleen.commons.icon_choices import icon_key
+        from dylathleen.gems.bin.model import BinApplication
+
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        env = patch.dict(os.environ, HOME=temp.name, XDG_DATA_HOME=str(self.root / 'data'),
+                         XDG_CONFIG_HOME=str(self.root / 'config'), XDG_DATA_DIRS=str(self.root / 'lower'),
+                         BIN_CONFIG=str(self.root / 'registry'))
+        env.start()
+        self.addCleanup(env.stop)
+        self.store = IconChoices()
+        exe = self.root / 'Demo'
+        exe.write_bytes(b'fixture')
+        exe.chmod(0o700)
+        entry = dict(path=str(exe), url='https://github.com/user/tool/releases/tag/1')
+        (self.root / 'registry').write_text(json.dumps({'bins': {str(exe): entry}}))
+        self.model = BinApplication(str(exe), entry, False, defaultdict(str))
+        self.key = icon_key(self.model)
+        self.window = dict(instance='Demo', group='DemoClass', pid=10, normal=True, fallback=True)
+        self.windows = [self.window]
+        self.path = folder('32') / 'Demo.png'
+        self.sync = lambda **kw: window_icons.sync(self.store, self.model, **kw)
+        pid = patch('dylathleen.commons.window_target.Target.owns', lambda target, pid: pid == 10)
+        pid.start()
+        self.addCleanup(pid.stop)
+        probe = patch.object(window_icons, 'probe', side_effect=self.inspect)
+        self.probe = probe.start()
+        self.addCleanup(probe.stop)
+
+    def inspect(self, name=''):
+        paths = {size: str(folder(size) / (name + '.png')) for size in ('16', '32')
+                 if (folder(size) / (name + '.png')).is_file()}
+        return dict(windows=self.windows, paths=paths)
+
+    def save(self, color=Qt.red):
+        return self.store.save(self.key, image(color), 'file', 'deleted.png')
+
+    def test_wait_then_apply_replace_while_closed_and_reset(self):
+        self.assertIsNone(self.sync())
+        self.probe.assert_not_called()
+        self.assertFalse(theme().exists())
+        self.save()
+        self.windows.clear()
+        self.assertEqual('waiting', self.sync())
+        self.assertFalse(theme().exists())
+        self.windows.append(self.window)
+        self.assertEqual('ready', self.sync())
+        self.windows.clear()
+        self.save(Qt.green)
+        self.assertEqual('ready', self.sync())
+        self.assertEqual(Qt.green, QImage(str(self.path)).pixelColor(0, 0))
+        self.store.reset(self.key)
+        self.assertIsNone(self.sync())
+        self.assertFalse(self.path.exists())
+
+    def test_mismatch_own_icon_and_shared_name(self):
+        choice = self.save()
+        for change, expected in ((dict(pid=9), 'waiting'), (dict(fallback=False), 'native'),
+                                 (dict(instance='../Demo'), 'identity'), (dict(instance='other'), 'identity')):
+            self.windows = [dict(self.window, **change)]
+            self.assertEqual(expected, self.sync())
+            self.assertFalse(theme().exists())
+        self.windows = [self.window]
+        self.assertEqual('shared', self.sync(neighbours={'demo'}))
+        self.assertEqual('ready', self.sync())
+        self.windows.append(dict(self.window, pid=9, group='Other'))
+        self.assertEqual('shared', self.sync())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(choice, self.store.load(self.key)[0])
+
+    def test_menu_actions_translations_and_pinned_launchers_block_name(self):
+        self.save()
+        for path in (self.root / 'lower/applications/a.desktop', self.root / 'config/xfce4/panel/launcher-1/a.desktop'):
+            path.parent.mkdir(parents=True)
+            for field in ('Icon=Demo', 'Icon[ru]=Demo', 'StartupWMClass=demo', '[Desktop Action A]\nIcon=Demo'):
+                path.write_text('[Desktop Entry]\n' + field + '\n')
+                self.assertEqual('shared', self.sync())
+            path.unlink()
+        self.assertFalse(theme().exists())
+
+    def test_broken_link_and_higher_priority_theme_are_preserved(self):
+        self.save()
+        link = theme().parent / 'Demo.png'
+        link.parent.mkdir()
+        link.symlink_to(self.root / 'missing')
+        self.assertEqual('theme', self.sync())
+        self.assertTrue(link.is_symlink())
+        link.unlink()
+        self.probe.side_effect = lambda name='': dict(windows=self.windows, paths={'16': '/theme/Demo.svg'})
+        self.assertEqual('theme', self.sync())
+        self.assertFalse(self.path.exists())
+
+    def test_failed_gtk_verification_rolls_back_both_sizes(self):
+        self.save()
+        self.probe.side_effect = lambda name='': dict(windows=self.windows, paths={})
+        self.assertEqual('theme', self.sync())
+        self.assertFalse(self.path.exists())
+        self.assertFalse((folder('16') / 'Demo.png').exists())
+
+    def test_old_job_cannot_publish_after_newer_choice_or_reset(self):
+        def replace(name=''):
+            if name:
+                self.save(Qt.blue)
+            return self.inspect(name)
+
+        self.save()
+        self.probe.side_effect = replace
+        self.assertIsNone(self.sync())
+        self.assertFalse(self.path.exists())
+        self.probe.side_effect = self.inspect
+        self.assertEqual('ready', self.sync())
+        self.assertEqual(Qt.blue, QImage(str(self.path)).pixelColor(0, 0))
+
+        def reset(name=''):
+            if name:
+                self.store.reset(self.key)
+            return self.inspect(name)
+
+        self.probe.side_effect = reset
+        self.assertIsNone(self.sync())
+        self.probe.side_effect = self.inspect
+        self.assertIsNone(self.sync())
+        self.assertFalse(self.path.exists())
+
+    def test_reset_after_foreign_edit_retains_changed_file_only(self):
+        self.save()
+        self.assertEqual('ready', self.sync())
+        self.path.write_bytes(b'changed')
+        self.store.reset(self.key)
+        self.assertEqual('conflict', self.sync())
+        self.assertEqual(b'changed', self.path.read_bytes())
+        self.assertFalse((folder('16') / 'Demo.png').exists())
+
+    def test_missing_session_and_damaged_private_copy(self):
+        from dylathleen.commons.window_icons import Limited
+
+        choice = self.save()
+        self.probe.side_effect = Limited('session')
+        self.assertEqual('session', self.sync())
+        (self.store.directory / choice.filename).write_bytes(b'damaged')
+        self.assertEqual('conflict', self.sync())
+        self.assertFalse(theme().exists())
+
+
+class WindowTargetTest(TestCase):
+    def test_xres_peer_must_run_the_registered_file(self):
+        from dylathleen.commons.window_target import Target
+
+        self.assertTrue(Target('bin', Path('/proc/self/exe').resolve()).owns(os.getpid()))
+        self.assertFalse(Target('bin', Path('/bin/true')).owns(os.getpid()))
+        self.assertFalse(Target('bin', Path('/bin/true')).owns(0))
+
+    def test_flatpak_scope_branch_origin_and_live_mount(self):
+        from dylathleen.commons.window_target import _flatpak
+        from dylathleen.gems.flatpak.model import FlatpakApplication
+
+        app = FlatpakApplication(id='org.demo.Player', installation='system', installed=True,
+                                 arch='x86_64', branch='stable', origin='flathub')
+        row = 'org.demo.Player\tx86_64\tstable\tflathub\tsystem\tabcdef\n'
+        with TemporaryDirectory() as temp, patch.dict(os.environ, FLATPAK_SYSTEM_DIR=temp):
+            branch = Path(temp) / 'app/org.demo.Player/x86_64/stable'
+            active = branch / 'abcdef123456'
+            active.mkdir(parents=True)
+            (branch / 'active').symlink_to(active)
+            with patch('subprocess.check_output', return_value=row) as refs:
+                self.assertEqual(active / 'files', _flatpak(app))
+                for other in (row + row.replace('system', 'user'), row + row.replace('stable', 'beta'),
+                              row.replace('flathub', 'other'), row.replace('abcdef', '123456')):
+                    refs.return_value = other
+                    with self.assertRaises(MenuError):
+                        _flatpak(app)
+
+    def test_wayland_does_not_start_probe(self):
+        from dylathleen.commons.window_icons import Limited, probe
+
+        with patch.dict(os.environ, XDG_SESSION_TYPE='wayland'), patch('subprocess.check_output') as called:
+            with self.assertRaisesRegex(Limited, 'session'):
+                probe()
+            called.assert_not_called()
