@@ -196,6 +196,64 @@ class WindowSyncTest(TestCase):
             self.assertEqual('multiple', self.sync(neighbours=desktop))
             self.assertFalse((folder('32') / 'plex.png').exists())
 
+    def test_deployment_binary_requires_xres_owner_matching_group_and_executable(self):
+        from dylathleen.commons.window_target import Target
+        from dylathleen.gems.flatpak.model import FlatpakApplication
+        from dylathleen.commons.icon_choices import icon_key
+
+        self.model = FlatpakApplication(id='tv.plex.PlexDesktop', name='Plex', installation='system',
+                                        arch='x86_64', branch='stable', origin='flathub', installed=True)
+        self.key = icon_key(self.model)
+        self.save()
+        binary = self.root / 'bin/plex-bin'
+        binary.parent.mkdir()
+        binary.write_bytes(b'fixture')
+        binary.chmod(0o755)
+        target = Target('flatpak', self.root, label='Plex')
+        flat = dict(self.window, instance='plex-bin', group='Plex')
+        snap = dict(self.window, instance='Plex', group='Plex', pid=9)
+        path = folder('32') / 'plex-bin.png'
+        with (patch('dylathleen.commons.window_icons.identify', return_value=target),
+              patch.object(Path, 'samefile', autospec=True,
+                           side_effect=lambda a, b: a == Path('/proc/10/exe') and b == binary) as same):
+            self.windows = [flat, snap]
+            self.assertEqual('shared', self.sync())
+            self.assertFalse(path.exists())
+            for other in (dict(flat, pid=9), dict(flat, group='Other'), dict(flat, instance='../plex-bin')):
+                self.windows = [other]
+                self.assertEqual('waiting', self.sync())
+            self.windows = [flat]
+            same.side_effect = lambda a, b: False
+            self.assertEqual('waiting', self.sync())
+            same.side_effect = lambda a, b: a == Path('/proc/10/exe') and b == binary
+            self.assertEqual('multiple', self.sync(neighbours={'plex-bin'}))
+            self.assertEqual('ready', self.sync(neighbours={'plex', 'plex-desktop'}))
+            self.assertTrue(path.exists())
+            self.windows.clear()
+            self.assertEqual('ready', self.sync())
+            binary.unlink()
+            self.assertEqual('identity', self.sync())
+            self.assertFalse(path.exists())
+
+    def test_snap_pinned_icon_reports_the_path_before_ambiguous_labels(self):
+        from dylathleen.commons.window_target import Target
+        from dylathleen.commons.icon_choices import icon_key
+        from dylathleen.gems.snap.model import SnapApplication
+        self.model = SnapApplication(id='store', name='plex-desktop', installed=True, app=True, rev='88')
+        self.key = icon_key(self.model)
+        self.save()
+        target = Target('snap', self.root, label='Plex')
+        self.windows = [dict(self.window, instance='Plex', group='Plex')]
+        pin = self.root / 'config/xfce4/panel/launcher-38/123.desktop'
+        pin.parent.mkdir(parents=True)
+        pin.write_text('[Desktop Entry]\nIcon=Plex\n')
+        with (patch('dylathleen.commons.window_icons.identify', return_value=target),
+              patch.object(Target, 'matches_binary', return_value=True)):
+            self.assertEqual(Issue('consumer', pin), self.sync(neighbours={'plex'}))
+            pin.unlink()
+            self.assertEqual('multiple', self.sync(neighbours={'plex'}))
+            self.assertFalse(theme().exists())
+
     def test_mismatch_own_icon_and_shared_name(self):
         choice = self.save()
         for change, expected in ((dict(pid=9), 'identity'), (dict(fallback=False), 'native'),

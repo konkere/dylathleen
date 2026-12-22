@@ -400,6 +400,39 @@ class IconPickerTest(IconWindowTest):
             self.assertEqual(1, page.found.count())
             self.assertIn('one.png', page.found.item(0).text())
 
+    def test_snap_panel_png_is_a_manual_choice_only_for_a_matching_gtk_lookup(self):
+        from dylathleen.commons.app_launch import LaunchState
+        from dylathleen.commons.window_target import Target
+
+        model = SnapApplication(name='player-desktop', id='store', app=True, installed=True, rev='42',
+                                icon_url='/v2/icons/player-desktop/icon')
+        model.launch_state = LaunchState(LaunchCommand((), False, 'snap', '/demo.desktop', selector=model.name))
+        target = Target('snap', self.directory, label='Player')
+        binary = target.path / 'bin/Player'
+        binary.parent.mkdir()
+        binary.write_bytes(b'fixture')
+        binary.chmod(0o755)
+        path = self.directory / 'data/icons/Player.png'
+        path.parent.mkdir(parents=True)
+        original = png(Qt.blue)
+        path.write_bytes(original)
+        paths = {'16': str(path), '32': str(path)}
+        with (patch.dict(os.environ, HOME=str(self.directory), XDG_DATA_HOME=str(self.directory / 'data')),
+              patch('dylathleen.api.abstract.model.CACHE_DIR', str(self.directory)),
+              patch('dylathleen.commons.window_icons.identify', return_value=target),
+              patch('dylathleen.commons.window_icons.probe', return_value=dict(paths=paths)),
+              patch.object(SnapdClient, 'icon', return_value=png(Qt.red))):
+            page = self.alternatives(model)
+            self.assertEqual(Qt.red, center(page.current.pixmap()))
+            self.assertEqual(1, page.found.count())
+            self.assertIn(str(path), page.found.item(0).text())
+            page.found.setCurrentRow(0)
+            self.assertEqual(Qt.blue, center(page.large.pixmap()))
+            page.cancel.click()
+            self.assertEqual(original, path.read_bytes())
+            paths.pop('16')
+            self.assertEqual(0, self.alternatives(model).found.count())
+
     def test_appimage_catalogue_alternative_never_overwrites_the_bundled_icon(self):
         url = 'https://appimage.github.io/database/Test/icons/demo.png'
         model = AppImage(name='Demo', installed=True, install_id='demo', icon_path=str(self.original),

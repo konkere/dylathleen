@@ -16,6 +16,25 @@ class Target:
     path: Path
     desktop: Path | None = None
     startup: str = ''
+    label: str = ''
+
+    def binary(self, name):
+        """Only direct executables in the verified deployment can supply an extra instance."""
+        if self.backend not in ('flatpak', 'snap') or self.startup or not self.label:
+            return
+        path = self.path / 'bin' / name
+        if (Path(name).name == name and path.is_file() and os.access(path, os.X_OK)
+                and path.resolve(strict=True) == path):
+            return path
+
+    def matches_binary(self, window):
+        if window['group'] != self.label or not window['instance'] or window['pid'] <= 0:
+            return False
+        try:
+            binary = self.binary(window['instance'])
+            return bool(binary and (Path('/proc') / str(window['pid']) / 'exe').samefile(binary))
+        except OSError:
+            return False
 
     @property
     def binding(self):
@@ -89,7 +108,7 @@ def identify(model, choice):
             raise MenuError()
         return Target(backend, path)
 
-    _, entry = source_for(model, choice.menu)
+    _, entry = source_for(model, choice.menu if choice else None)
     if backend == 'flatpak':
         path = _flatpak(model)
     elif backend == 'snap':
@@ -108,7 +127,7 @@ def identify(model, choice):
             raise MenuError()
     else:
         raise MenuError()
-    return Target(backend, path, entry.path, entry.fields.get('StartupWMClass', ''))
+    return Target(backend, path, entry.path, entry.fields.get('StartupWMClass', ''), entry.fields.get('Name', ''))
 
 
 def _default_command(target, app, args):

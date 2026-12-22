@@ -72,6 +72,12 @@ def _instance(target, windows, previous, candidates):
     if any(w['pid'] <= 0 for w in possible):
         raise Limited('xres')
     matches = [w for w in possible if target.owns(w['pid'])]
+    # An exported launcher can start a differently named binary. Check the
+    # actual XRes client's executable and deployment on every observation.
+    for w in windows:
+        if (w['normal'] and w not in possible and INSTANCE.fullmatch(w['instance'] or '')
+                and '..' not in w['instance'] and target.matches_binary(w) and target.owns(w['pid'])):
+            matches.append(w)
     if not matches:
         if possible:
             raise Limited('identity')
@@ -79,6 +85,8 @@ def _instance(target, windows, previous, candidates):
             raise Limited('waiting')
         if any(w['instance'] == previous for w in windows):
             raise Limited('shared')
+        if previous.casefold() not in candidates and not target.binary(previous):
+            raise Limited('identity')
         return previous
     window = matches[0]
     name = window['instance']
@@ -166,6 +174,35 @@ def desktop_entries(roots, config):
                 yield root, path, data
 
 
+def _user_png(path):
+    base = path.parent
+    if not base.is_relative_to(Path.home()) or base.resolve(strict=True) != base:
+        raise Limited('userfile', path)
+    fd = os.open(base, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        stamp, data = read_at(fd, path.name, MAX_LOCAL_BYTES)
+    finally:
+        os.close(fd)
+    image = decode(data) if data and data.startswith(b'\x89PNG\r\n\x1a\n') else None
+    if image is None:
+        raise Limited('userfile', path)
+    return stamp, image
+
+
+def snap_fallback(model, choice):
+    """Offer the actual unthemed GTK fallback for a verified Snap desktop and binary."""
+    target = identify(model, choice)
+    name = target.label
+    if (target.backend != 'snap' or not INSTANCE.fullmatch(name) or '..' in name
+            or not target.binary(name)):
+        return
+    paths = probe(name)['paths']
+    for base in (Path.home() / '.icons', theme().parent):
+        path = base / (name + '.png')
+        if all(paths.get(size) == str(path) for size in SIZES):
+            return path, _user_png(path)[1]
+
+
 def _user_icon(name, expected):
     """Fingerprint a single unthemed fallback. It never becomes a managed file."""
     original = None
@@ -179,17 +216,9 @@ def _user_icon(name, expected):
             except OSError as error:
                 raise Limited('userfile', path) from error
             try:
-                if (original or suffix != '.png' or not base.is_relative_to(Path.home())
-                        or base.resolve(strict=True) != base):
+                if original or suffix != '.png':
                     raise Limited('userfile', path)
-                fd = os.open(base, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
-                try:
-                    stamp, data = read_at(fd, path.name, MAX_LOCAL_BYTES)
-                finally:
-                    os.close(fd)
-                if not data or not data.startswith(b'\x89PNG\r\n\x1a\n') or decode(data) is None:
-                    raise Limited('userfile', path)
-                original = (path, stamp)
+                original = (path, _user_png(path)[0])
             except (OSError, MenuError, RuntimeError) as error:
                 raise Limited('userfile', path) from error
         for path in (base / 'hicolor').glob(f'*/*/{name}.*'):
@@ -259,14 +288,12 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
             old.verify()
             candidates = (aliases(model) | {target.startup.casefold()}) - {''}
             name = _instance(target, windows, previous, candidates)
-            if name.casefold() not in candidates:
-                raise Limited('identity')
+            state = probe(name)
+            _consumers(name, target, choice, panel_flatpak=state.get('panel_flatpak', False))
             # Flatpak labels can be shared by unrelated apps. Always check the
             # observed instance against every neighbour alias, including labels.
             if name.casefold() in neighbours or aliases(model, include_label=False).intersection(neighbours):
                 raise Limited('multiple')
-            state = probe(name)
-            _consumers(name, target, choice, panel_flatpak=state.get('panel_flatpak', False))
             if (_instance(target, state['windows'], previous, candidates) != name or identify(model, choice) != target
                     or target.binding != binding):
                 raise Limited('identity')

@@ -1,5 +1,6 @@
 """Read-only alternatives for the selected installation. Never change automatic resolution."""
 import os
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -13,6 +14,7 @@ from PyQt5.QtGui import QIcon
 from dylathleen.commons.desktop_icons import DesktopIcons
 from dylathleen.commons.icon_import import import_image
 from dylathleen.commons.icons import MAX_LOCAL_BYTES, decode, read_response
+from dylathleen.commons.window_icons import snap_fallback
 from dylathleen.gems.snap.icons import SnapIcons
 from dylathleen.view.qt.application_icons import MAX_DOWNLOAD_BYTES, IconSource, named_override, read_file
 
@@ -71,6 +73,8 @@ class FindCandidates(QRunnable):
     def __init__(self, model, icons, results, cancelled: Event, automatic):
         super().__init__()
         self.source = IconSource.from_model(model)
+        self.snap = copy(model) if isinstance(self.source.local, SnapIcons) and self.source.choice_key else None
+        self.choices = icons.choices
         self.commands = tuple(command for _, command in getattr(model, 'launch_choices', ()))
         self.theme = QIcon.themeName()
         self.snap_url = model.icon_url
@@ -109,6 +113,14 @@ class FindCandidates(QRunnable):
             except (OSError, ValueError):
                 continue
 
+    def _panel(self):
+        if self.snap is None or not self.source.local.desktop:
+            return
+        choice, _ = self.choices.load(self.source.choice_key)
+        fallback = snap_fallback(self.snap, choice)
+        if fallback and not self.cancelled.is_set() and str(fallback[0]) != self.automatic:
+            self.results.found.emit('local', str(fallback[0]), fallback[1])
+
     def _remote(self):
         source = self.source
         remote = source.repository or source.url
@@ -141,7 +153,7 @@ class FindCandidates(QRunnable):
             self.cache.add(key, entries)
 
     def run(self):
-        for discover in (self._local, self._remote):
+        for discover in (self._local, self._panel, self._remote):
             if self.cancelled.is_set():
                 return
             try:
