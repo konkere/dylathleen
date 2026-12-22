@@ -34,7 +34,7 @@ from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.upgrade_preview import UpgradePreviewQt
 from dylathleen.view.qt.view_model import PackageView
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
-from dylathleen.view.util.translation import I18n, get_locale_keys
+from dylathleen.view.util.translation import I18n, get_available_keys, get_locale_keys
 from tests.view.test_application_icons import IconWindowTest, center, png, sized_png
 
 SYMBOL = (b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
@@ -755,7 +755,7 @@ class IconPickerTest(IconWindowTest):
         from dylathleen.commons.window_icons import Issue
 
         self.window.resize(820, 550)
-        for language in ('ca', 'de', 'en', 'es', 'fr', 'it', 'pt', 'ru', 'tr', 'zh'):
+        for language in sorted(get_available_keys()):
             self.window.i18n = I18n(*get_locale_keys(language), *get_locale_keys('en'))
             page = self.open()
             page.tabs.setCurrentIndex(1)
@@ -774,11 +774,11 @@ class IconPickerTest(IconWindowTest):
             self.assertFalse(page.source.toolTip())
             page.cancel.click()
 
-    def test_layout_in_both_languages_and_every_theme(self):
+    def test_layout_in_every_language_and_theme(self):
         self.addCleanup(self.qt.setPalette, self.qt.palette())
         self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
         self.window.resize(820, 550)
-        for language in ('ru', 'en'):
+        for language in sorted(get_available_keys()):
             self.window.i18n = I18n(*get_locale_keys(language), *get_locale_keys('en'))
             page = self.open()
             self.icons._window_result(page.key, 'ready')
