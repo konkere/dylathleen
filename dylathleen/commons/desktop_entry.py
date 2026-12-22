@@ -187,9 +187,15 @@ def application_dirs():
 class DesktopCatalogue:
     def __init__(self, roots=None):
         self.roots = application_dirs() if roots is None else roots
+        from dylathleen.commons.icon_choices import IconChoices
+        from dylathleen.commons.menu_icons import managed_overlays
+
+        overlays = managed_overlays(IconChoices()) if roots is None else set()
         self.entries = {}
         for root in self.roots:
             for path in sorted(root.rglob('*.desktop')):
+                if path in overlays:
+                    continue
                 desktop_id = '-'.join(path.relative_to(root).parts)
                 if desktop_id not in self.entries:
                     # An invalid/hidden high-priority file still shadows the ID.

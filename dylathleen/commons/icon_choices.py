@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 from uuid import uuid4
 
+from dylathleen.commons import menu_files, menu_icons
+from dylathleen.commons.menu_entries import MenuError
 from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, decode
 from dylathleen.view.core.profile import get_profile
 
@@ -28,9 +30,11 @@ class IconChoice:
     source: str
     location: str
     digest: str
+    menu: dict | None = None
 
     def __post_init__(self):
-        if (not all(isinstance(s, str) and s and len(s) <= 4096 and '\0' not in s
+        if ((self.menu is not None and not isinstance(self.menu, dict))
+                or not all(isinstance(s, str) and s and len(s) <= 4096 and '\0' not in s
                     for s in (self.source, self.location)) or not isinstance(self.digest, str)
                 or not re.fullmatch('[a-f0-9]{64}', self.digest)):
             raise ValueError('Invalid icon choice')
@@ -122,7 +126,7 @@ class IconChoices:
             yield fd
 
     @staticmethod
-    def _index(fd):
+    def _read_index(fd):
         if fd is None:
             return {}
         try:
@@ -135,6 +139,20 @@ class IconChoices:
             raise ValueError('Invalid icon index') from error
         if not isinstance(choices, dict):
             raise ValueError('Invalid icon index')
+        return choices
+
+    def _index(self, fd):
+        choices = self._read_index(fd)
+        if '_menu_pending' in choices:
+            # Upgrade a reader's lock and re-read in case another worker recovered first.
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            choices = self._read_index(fd)
+            if '_menu_pending' in choices:
+                try:
+                    menu_files.recover(choices)
+                except (KeyError, TypeError) as error:
+                    raise MenuError() from error
+                self._publish(fd, choices)
         return choices
 
     @staticmethod
@@ -162,30 +180,51 @@ class IconChoices:
             raise ValueError('Invalid icon copy')
         return choice, image
 
-    def save(self, key, image, source, location):
-        if not key:
-            raise ValueError('Missing installation identity')
+    def save(self, key, image, source, location, **options):
         data = _encode(image)
         choice = IconChoice(source, location, sha256(data).hexdigest())
-        with self._directory(write=True, create=True) as fd:
+        return self._change(key, choice, data, **options)
+
+    def set_menu(self, key, **options):
+        return self._change(key, None, None, keep=True, **options)
+
+    def reset(self, key, **options):
+        self._change(key, None, None, **options)
+
+    def _change(self, key, choice, data, *, model=None, menu=None, expected=None, approved=None, keep=False):
+        if not key or key == "_menu_pending":
+            raise ValueError('Missing installation identity')
+        linked = bool(menu or (expected and expected.menu))
+        if linked and model is None:
+            raise MenuError()
+        with (menu_icons.installation_lock(model, linked) as managed,
+              self._directory(write=True, create=data is not None) as fd):
             choices = self._index(fd)
-            try:
-                _write(fd, choice.filename, data)
-            except FileExistsError:
-                if _read(fd, choice.filename, MAX_LOCAL_BYTES) != data:
-                    raise ValueError('Conflicting icon copy')
-            choices[key] = asdict(choice)
+            old = IconChoice(**choices[key]) if key in choices else None
+            if model is not None and icon_key(model) != key:
+                raise MenuError()
+            if (linked or (old and old.menu)) and (old != expected or model is None):
+                raise MenuError()
+            if keep:
+                if not old:
+                    raise MenuError()
+                choice = old
+            if data is not None:
+                try:
+                    _write(fd, choice.filename, data)
+                except FileExistsError:
+                    if _read(fd, choice.filename, MAX_LOCAL_BYTES) != data:
+                        raise ValueError('Conflicting icon copy')
+            if linked:
+                return menu_icons.change(self, fd, choices, key, model, old, choice, menu, approved, managed)
+            if choice:
+                choices[key] = asdict(choice)
+            elif old:
+                del choices[key]
+            else:
+                return
             self._publish(fd, choices)
         return choice
-
-    def reset(self, key):
-        if not key:
-            raise ValueError('Missing installation identity')
-        with self._directory(write=True) as fd:
-            choices = self._index(fd)
-            if key in choices:
-                del choices[key]
-                self._publish(fd, choices)
 
     @contextmanager
     def relocate(self, moves):
