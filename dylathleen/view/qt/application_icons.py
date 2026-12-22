@@ -1,4 +1,5 @@
 """Resolve one application icon per visible package, independently of the memory cache."""
+import logging
 import os
 import stat
 from copy import copy
@@ -8,10 +9,11 @@ from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 import requests
-from PyQt5.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
+from PyQt5.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt5.QtGui import QIcon, QImage, QPixmap
 
 from dylathleen.api.abstract.model import PackageStatus, SoftwarePackage
+from dylathleen.commons import window_icons
 from dylathleen.commons.desktop_icons import DesktopIcons
 from dylathleen.commons.menu_entries import MenuError
 from dylathleen.commons.icon_choices import IconChoice, IconChoices, icon_key
@@ -240,12 +242,48 @@ class _Save(QRunnable):
             self.logger.exception('Could not cache application icon')
 
 
+class _WindowCheck(QRunnable):
+    """Run after a confirmed write or recheck previously saved choices in the inventory."""
+
+    def __init__(self, store, models, result, key=None):
+        super().__init__()
+        self.store = store
+        self.models = models
+        self.result = result
+        self.key = key
+        self.cancelled = Event()
+
+    def run(self):
+        try:
+            keys = {self.key} if self.key else window_icons.pending(self.store, self.models)
+            if not keys:
+                return
+            names = {key: window_icons.aliases(model) for key, model in self.models.items()}
+            snapshot = None
+            if len(keys) > 1:
+                try:
+                    snapshot = window_icons.probe()
+                except window_icons.Limited:
+                    pass
+            for key in keys:
+                if self.cancelled.is_set():
+                    break
+                others = {name for other, values in names.items() if other != key for name in values}
+                status = window_icons.sync(self.store, self.models[key], snapshot=snapshot, neighbours=others)
+                self.result.emit(key, status)
+        except Exception:
+            logging.getLogger(__name__).debug('Could not check tasklist icons', exc_info=True)
+            if self.key:
+                self.result.emit(self.key, 'conflict')
+
+
 class _ChangeChoice(QRunnable):
-    def __init__(self, choices, key, selection, finished, **options):
+    def __init__(self, choices, key, selection, finished, check, **options):
         super().__init__()
         self.choices = choices
         self.key = key
         self.selection = selection
+        self.check = check
         self.options = options
         self.finished = finished
 
@@ -272,14 +310,18 @@ class _ChangeChoice(QRunnable):
                     except Exception as failure:
                         error = failure
             self.finished.emit(self.key, error)
+            if not getattr(error, 'personal_saved', False):
+                return
         else:
             self.finished.emit(self.key, None)
+        self.check.run()
 
 
 class ApplicationIcons(QObject):
     changed = pyqtSignal(object)
     choice_finished = pyqtSignal(str, object)
     _written = pyqtSignal(str, object)
+    _window_checked = pyqtSignal(str, object)
     _finished = pyqtSignal(object, object, object)
 
     def __init__(self, parent, cache, placeholder, manager, logger, downloads, internet_checker):
@@ -301,6 +343,12 @@ class ApplicationIcons(QObject):
         # Confirmed writes must survive page cancellation and preserve submission order.
         self._writes = QThreadPool(self)
         self._writes.setMaxThreadCount(1)
+        self._installed = {}
+        self._window_status = {}
+        self._checking = None
+        self._retry = QTimer(self, singleShot=True)
+        self._retry.timeout.connect(self._periodic_check)
+        self._window_checked.connect(self._window_result, Qt.QueuedConnection)
         self._written.connect(self._choice_written, Qt.QueuedConnection)
         self._finished.connect(self._complete, Qt.QueuedConnection)
 
@@ -314,7 +362,40 @@ class ApplicationIcons(QObject):
             if wait:
                 pool.waitForDone()
         if wait:
+            self._retry.stop()
+            if self._checking:
+                self._checking.cancelled.set()
             self._writes.waitForDone()
+
+    def inventory(self, rows):
+        self._installed = {key: copy(row.model) for row in rows if (key := icon_key(row.model))}
+        self.check_windows()
+
+    def _periodic_check(self):
+        if self._writes.activeThreadCount():
+            self._retry.start(15000)
+        else:
+            self.check_windows()
+
+    def check_windows(self):
+        if self._checking:
+            self._checking.cancelled.set()
+        if self._installed:
+            self._checking = _WindowCheck(self.choices, self._installed, self._window_checked)
+            self._writes.start(self._checking)
+
+    def window_status(self, row):
+        return self._window_status.get(icon_key(row.model))
+
+    def _window_result(self, key, status):
+        if status in ('waiting', 'ready', 'shared', 'native', 'theme') and key in self._installed:
+            if not self._retry.isActive():
+                self._retry.start(15000)
+        if self._window_status.get(key) != status:
+            self._window_status[key] = status
+            for request in list(self._rows.values()):
+                if not request.preview and request.source.choice_key == key:
+                    self.changed.emit(request.row)
 
     def reset(self):
         self.cancel()
@@ -364,11 +445,15 @@ class ApplicationIcons(QObject):
             raise ValueError('Missing or stale installation')
         if menu is None:
             menu = bool(request.choice and request.choice.menu)
-        self._writes.start(_ChangeChoice(self.choices, key, selection, self._written, model=copy(row.model),
-                                         menu=menu, approved=approved, expected=request.choice, allow_detach=True))
+        model = copy(row.model)
+        self._installed = {**self._installed, key: model}
+        check = _WindowCheck(self.choices, self._installed, self._window_checked, key)
+        self._writes.start(_ChangeChoice(self.choices, key, selection, self._written, check, model=model,
+                                         menu=menu, approved=approved, expected=request.choice, allow_detach=True), 1)
 
     def _choice_written(self, key, error):
         if error is None or getattr(error, 'personal_saved', False):
+            self._window_status.pop(key, None)
             # Do not let a previous load (even of this same path) satisfy the new selection.
             for location, (job, targets) in list(self._pending.items()):
                 for target, request in list(targets.items()):

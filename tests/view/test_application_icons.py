@@ -181,6 +181,42 @@ class IconWindowTest(PackageWindowTest):
 
 
 class ApplicationIconsTest(IconWindowTest):
+    def test_only_confirmed_personal_changes_trigger_window_checks(self):
+        row = self.row()
+        self.table.set_download_icons(False)
+        with patch.object(application_icons.window_icons, 'sync', side_effect=['waiting', 'ready', None]) as sync:
+            self.table.update_packages([row])
+            self.icons.inventory([row])
+            self.finish_choices()
+            preview = self.icons.automatic_preview(row)
+            self.settle()
+            self.icons.release_preview(preview)
+            self.icons.save_choice(row, QImage(), 'theme', 'bad')
+            self.finish_choices()
+            sync.assert_not_called()
+            self.icons.save_choice(row, QImage.fromData(png(Qt.green)), 'theme', 'mine')
+            self.finish_choices()
+            self.assertEqual('waiting', self.icons.window_status(row))
+            self.assertTrue(self.icons._retry.isActive())
+            self.icons._retry.timeout.emit()
+            self.finish_choices()
+            self.assertEqual('ready', self.icons.window_status(row))
+            self.icons.reset_choice(row)
+            self.finish_choices()
+            self.assertIsNone(self.icons.window_status(row))
+            self.assertEqual(3, sync.call_count)
+
+    def test_inventory_recovers_previous_selection_off_page_and_checks_neighbours(self):
+        row, other = self.row(), self.row(scope='user')
+        self.icons.choices.save(icon_key(row.model), QImage.fromData(png(Qt.blue)), 'file', 'gone')
+        with patch.object(application_icons.window_icons, 'sync', return_value='shared') as sync:
+            self.icons.inventory([row, other])
+            self.finish_choices()
+            sync.assert_called_once()
+            self.assertIn('plex', sync.call_args.kwargs['neighbours'])
+            self.assertEqual('shared', self.icons.window_status(row))
+            self.assertIsNone(self.icons.window_status(other))
+
     def test_automatic_preview_is_read_only_and_never_starts_an_extra_download(self):
         row = self.row()
         path = self.directory / 'system'

@@ -1247,6 +1247,8 @@ class ManageWindow(QWidget):
 
     def _finish_launch_package(self, success: bool):
         self._finish_action(action_id=ACTION_LAUNCH, result=dict(success=success))
+        if success:
+            QTimer.singleShot(1500, self.table_apps.icons.check_windows)
         if not success:
             self._show_console_errors()
 
@@ -1452,6 +1454,7 @@ class ManageWindow(QWidget):
         self.pkgs_available = list(packages)
         if as_installed:
             self.pkgs_installed = self.pkgs_available
+            self.table_apps.icons.inventory(self.pkgs_installed)
             self.inspector.summary.recount(self.pkgs_installed)
 
         if not keep_filters:
@@ -1894,6 +1897,7 @@ class ManageWindow(QWidget):
             self.pkgs_available = self.pkgs_installed
 
         self.inspector.summary.recount(self.pkgs_installed)
+        self.table_apps.icons.inventory(self.pkgs_installed)
         if not installing or not success:
             notify_tray()
 

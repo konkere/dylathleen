@@ -319,6 +319,9 @@ class IconPickerPage(WorkspacePage):
             source = self._source_label(choice.source)
             if choice.source == 'drop':
                 location = self.icons.choices.directory / choice.filename
+        status = self.icons.window_status(self.row)
+        if status:
+            source += ' · ' + self.i18n['icons.window.' + status]
         self.source.setText(f"{self.i18n['source'].capitalize()} · {source}")
         self.path.setText(f"{self.i18n['inspector.path']} · {location or '—'}")
         self.reset.setEnabled(choice is not None)

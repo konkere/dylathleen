@@ -744,6 +744,9 @@ class PackageInspector(QScrollArea):
         details.setSpacing(7)
         if extra and self.state == self.WORKING:
             self._operations(details, row, extra)
+        window_status = self.table.icons.window_status(row)
+        if window_status:
+            details.addWidget(WrappedLabel(tr['icons.window.' + window_status], 'caption'))
         self._details(details, row)
         details.addStretch(1)
         area.setWidget(body)

@@ -751,6 +751,21 @@ class IconPickerTest(IconWindowTest):
         page.cancel.click()
         self.check_row(Qt.red)
 
+    def test_window_icon_status_fits_the_picker_and_follows_the_installation(self):
+        self.window.resize(820, 550)
+        for language in ('ca', 'de', 'en', 'es', 'fr', 'it', 'pt', 'ru', 'tr', 'zh'):
+            self.window.i18n = I18n(*get_locale_keys(language), *get_locale_keys('en'))
+            page = self.open()
+            for status in ('waiting', 'ready', 'session', 'shared', 'identity', 'native', 'conflict', 'theme'):
+                with self.subTest(language=language, status=status):
+                    self.icons._window_result(page.key, status)
+                    self.qt.processEvents()
+                    self.assertIn(page.i18n.current['icons.window.' + status], page.source.text())
+                    self.assertIsNone(self.icons.window_status(self.other))
+                    self.assertEqual(0, page.form.horizontalScrollBar().maximum())
+                    self.assertEqual(0, page.form.verticalScrollBar().maximum())
+            page.cancel.click()
+
     def test_layout_in_both_languages_and_every_theme(self):
         self.addCleanup(self.qt.setPalette, self.qt.palette())
         self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
@@ -758,6 +773,7 @@ class IconPickerTest(IconWindowTest):
         for language in ('ru', 'en'):
             self.window.i18n = I18n(*get_locale_keys(language), *get_locale_keys('en'))
             page = self.open()
+            self.icons._window_result(page.key, 'ready')
             for theme in WORKSPACE_PALETTES:
                 set_theme(theme, self.qt, self.window.logger)
                 apply_workspace_style(self.window, theme)

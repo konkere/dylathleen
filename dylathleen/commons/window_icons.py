@@ -208,3 +208,15 @@ def sync(store, model, *, snapshot=None, neighbours=()):
     except Exception:
         logging.getLogger(__name__).debug('Could not verify window icon files', exc_info=True)
         return 'conflict'
+
+
+def pending(store, models):
+    """Include interrupted resets even though they no longer have a personal choice."""
+    from dylathleen.commons.window_files import journal
+
+    with store._directory() as fd:
+        if fd is None:
+            return set()
+        index = store._index(fd)
+        journals = {path for path in os.listdir(fd) if path.startswith('.window-')}
+        return {key for key in models if key in index or journals and journal(key) in journals}
