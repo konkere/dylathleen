@@ -892,7 +892,7 @@ class PackagesTable(PackageTableLayout):
         bold = QFontMetrics(font)
         for row in self._measurement_rows:
             model = row.model
-            name = model.get_display_name().strip() or '...'
+            name = row.display_name
             preferred[PackageColumn.NAME] = max(preferred[PackageColumn.NAME], bold.horizontalAdvance(name) + 20)
             publisher = (model.get_publisher() or '').strip() or self.i18n['unknown']
             verified = 20 if model.is_trustable() else 0

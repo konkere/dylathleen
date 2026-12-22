@@ -732,8 +732,7 @@ class PackageInspector(QScrollArea):
         # Launching is inapplicable to what is not an installed application. An installed application
         # that cannot be run at the moment shows the blocked control and the reason.
         launch = row if model.installed and model.is_application() else None
-        header = self._header(layout, self._pixmap(self.table.application_icon(row)),
-                              model.get_display_name() or model.name,
+        header = self._header(layout, self._pixmap(self.table.application_icon(row)), row.display_name,
                               tr['installed' if model.installed else 'not_installed'].capitalize(), launch)
         line = QHBoxLayout()
         glyph = QLabel()

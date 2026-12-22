@@ -62,6 +62,11 @@ class PackageView:
     def name(self) -> str:
         return self.model.name
 
+    @property
+    def display_name(self) -> str:
+        """Only for the table and card. Keep filtering, sorting and operations on the original name."""
+        return getattr(self.model, 'application_title', None) or self.model.get_display_name().strip() or '...'
+
     def __repr__(self):
         return '{} ({})'.format(self.model.name, self.get_type_label())
 

@@ -1027,6 +1027,41 @@ class InspectorTest(PackageWindowTest):
         self.assertIn('flatpak_installed', counters)
         assert_card_starts(counters)
 
+    def test_visual_title_follows_the_selected_installation_in_table_and_card_only(self):
+        panel = self.full_view()
+        table = self.window.table_apps
+        player = FlatpakApplication(id='com.plexamp.Plexamp', name='Plex', installed=True, version='4.13.2',
+                                    ref='app/com.plexamp.Plexamp/x86_64/stable', arch='x86_64', branch='stable')
+        player.application_title = 'Plexamp'
+        desktop = SnapApplication(name='plex-desktop', id='desktop', installed=True, app=True, version='1.115.0')
+        desktop.application_title = 'Plex Desktop'
+        editor = FlatpakApplication(id='org.gnome.gedit', name='The gedit team', installed=True, version='51.1')
+        editor.application_title = 'gedit'
+        self.refresh_installed([player, desktop, editor])
+        self.show_all_packages()
+        self.wait_for_fitted_columns()
+        for theme in WORKSPACE_PALETTES:
+            apply_workspace_style(self.window, theme)
+            for idx, row in enumerate(self.window.pkgs):
+                with self.subTest(theme=theme, package=row.name):
+                    table.selectRow(idx)
+                    self.qt.processEvents()
+                    model = row.model
+                    cell = table.model().index(idx, PackageColumn.NAME)
+                    self.assertEqual(model.application_title, cell.data())
+                    self.assertIn(model.application_title, cell.data(Qt.ToolTipRole))
+                    self.assertNotIn('The gedit team', cell.data(Qt.ToolTipRole))
+                    self.assertEqual(model.name, row.name)
+                    for state in (panel.INFORMATIVE, panel.WORKING):
+                        panel.show_state(state)
+                        self.qt.processEvents()
+                        self.assertIs(panel.active.model, model)
+                        titles = [label.text() for label in panel.widget().findChildren(WrappedLabel)
+                                  if label.property('detail') == 'title']
+                        self.assertEqual([cell.data()], titles)
+                        self.assertEqual(0, panel.horizontalScrollBar().maximum())
+        self.assertEqual(('Plex', 'plex-desktop', 'The gedit team'), (player.name, desktop.name, editor.name))
+
     def test_removal_stays_on_the_right_in_every_locale_and_without_extra_actions(self):
         panel = self.full_view()
         app = FlatpakApplication(id='org.example.App', name='App', installed=True, version='1',
