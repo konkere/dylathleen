@@ -151,22 +151,24 @@ class TableSortTest(PackageWindowTest):
         self.assertGreaterEqual(header.sectionSize(Column.PUBLISHER), header.sectionSizeHint(Column.PUBLISHER))
 
     def test_long_localized_headings_yield_before_row_controls_at_small_width(self):
-        window = self.window
-        table = window.table_apps
+        table = self.window.table_apps
         headers = list(table.model()._headers)
         headers[Column.INSTALLATION] = 'Installation der Anwendung'
         headers[Column.ACTIONS] = 'Verfügbare Aktionen'
         headers[Column.UPDATES] = 'Aktualisierungen vormerken'
         table.model()._headers = tuple(headers)
-        window.resize(720, 550)
+        # A window manager can maximize the window on a small logical screen.
+        # Constrain the table itself so the translated headings cannot all fit.
+        table.setMaximumWidth(500)
         self.refresh_installed([flatpak('Editor', '1')])
         self.wait_for_fitted_columns()
         header = table.horizontalHeader()
+        self.assertLessEqual(table.viewport().width(), table.maximumWidth())
         self.assertLess(header.sectionSize(Column.INSTALLATION), header.sectionSizeHint(Column.INSTALLATION))
         for column in table.CONTROL_COLUMNS:
             control = table.indexWidget(table.model().index(0, column))
-            if control is not None:
-                self.assertGreaterEqual(header.sectionSize(column), control.minimumSizeHint().width())
+            self.assertIsNotNone(control, column)
+            self.assertGreaterEqual(header.sectionSize(column), control.minimumSizeHint().width())
 
     def test_partial_refresh_does_not_group_backend_or_change_sort(self):
         self.window.display_limit = 1
