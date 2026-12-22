@@ -51,7 +51,10 @@ def decode(content, *, limit=MAX_LOCAL_BYTES):
 
 # Qt 5 truncates arcs with adjacent large-arc and sweep flags, e.g. A2 2 0 006 4.
 # Only select a renderer here. Leave the path and its number parsing to librsvg.
-_COMPACT_ARC = re.compile(rb'[Aa]\s*(?:[+\-.\deE]+[\s,]+){3}[01][01]')
+_COMPACT_ARC = re.compile(
+    rb'[Aa]\s*(?:[+\-.\deE]+[\s,]+[+\-.\deE]+|\d*\.\d*\.\d+)'  # radii, including .5.5
+    rb'[\s,]+[+\-.\deE]+[\s,]+[01][01]'  # rotation and adjacent flags
+)
 
 
 def needs_svg_fallback(content):

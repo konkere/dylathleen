@@ -58,6 +58,11 @@ class IconDropTest(TestCase):
             self.assertEqual(image, import_image(svg, 'svg'))
             self.assertEqual(image, decode(svg))
             self.assertEqual(path.read_bytes(), svg)
+            # Adwaita also omits the separator between fractional radii.
+            path.write_bytes(svg.replace(b'A2 2 0 006 4', b'a.5.5 0 104 0'))
+            compact = theme_override(path)
+            self.assertIsNotNone(compact)
+            self.assertEqual(Qt.red, compact.pixelColor(compact.width() // 4, compact.height() // 2))
             path.write_bytes(svg.replace(b'006 4', b'0 0 6 4'))
             self.assertIsNone(theme_override(path))
         self.assertIsNone(decode(svg.replace(b'</svg>', b'<image href="file:///tmp/icon.png"/></svg>')))
