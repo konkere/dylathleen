@@ -48,17 +48,22 @@ class Overrides:
             self.live(row)
             marker = self.x.marker(xid)
             current = self.x.icon(xid)
+            restored = 'restored' if row.original is not None else 'deferred'
             if marker != row.generation.encode():
-                if marker is None and current == row.original:
+                if marker is None and (current == row.original or row.restoring):
                     self.forget(xid)
+                    return restored if current == row.original else 'dynamic'
                 return 'blocked'
-            ours = not row.yielded and fingerprint(current) in (row.expected, row.previous)
+            ours = not row.yielded and (fingerprint(current) in (row.expected, row.previous)
+                                        or (row.restoring and current == row.original))
+            if not row.restoring:
+                self.journal.save(replace(row, restoring=True))
             self.live(row)
             self.x.exchange(xid, row.pid, marker, current, None, row.original if ours else current)
             self.forget(xid)
             if not ours:
                 return 'dynamic'
-            return 'restored' if row.original is not None else 'deferred'
+            return restored
         except FAILURES:
             return 'blocked'
 
@@ -87,6 +92,12 @@ class Overrides:
         owner = token(key)
         row = self.journal.rows.get(xid)
         pid, ticks = proof['pid'], proof['start']
+        # A new choice can arrive after the previous owner removed the tag
+        # but before it unlinked the record. Finish that reset first.
+        if row and row.restoring:
+            if self.restore(row) == 'blocked' or xid in self.journal.rows:
+                raise Unavailable()
+            row = None
         marker = self.x.marker(xid)
         current = self.x.icon(xid)
         validate(current)

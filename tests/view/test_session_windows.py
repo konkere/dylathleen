@@ -54,6 +54,19 @@ class WindowTest(TestCase):
         identify.assert_called_with(42, [], self.owner.choices)
 
     @patch('dylathleen.session.windows.identify', return_value=('eligible', PROOF))
+    def test_buffered_client_list_change_or_destroy_vetoes_prepared_write(self, identify):
+        self.owner.flush()
+        self.display.read.side_effect = lambda: self.event(1, CLIENTS)
+        self.assertFalse(self.owner.before_write(3, PROOF))
+        self.assertIn(3, self.owner.pending)
+        self.display.read.side_effect = None
+        self.owner.flush()
+        self.assertTrue(self.owner.before_write(3, PROOF))
+        self.display.read.side_effect = lambda: self.display.handle(struct.pack('=B3xII20x', DESTROY, 3, 3))
+        self.assertFalse(self.owner.before_write(3, PROOF))
+        self.assertNotIn(3, self.owner.clients)
+
+    @patch('dylathleen.session.windows.identify', return_value=('eligible', PROOF))
     def test_declared_pid_does_not_authorize_lost_or_changed_xres_client(self, identify):
         self.props[3, '_NET_WM_PID'] = (9999,)
         self.x.pid.side_effect = [42, 43, Unavailable()]

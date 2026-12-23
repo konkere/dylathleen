@@ -188,6 +188,26 @@ class RecoveryTest(TestCase):
         self.assertEqual('blocked', self.owner.status[8])
         self.assertEqual(0, self.x.writes)
 
+    def test_choice_after_interrupted_reset_gets_a_new_generation(self):
+        for step in ('prepared', 'restored', 'untagged'):
+            with self.subTest(step=step):
+                self.choose(7, 0xffff0000)
+                marker = self.x.marker(7)
+                row = self.owner.journal.rows[7]
+                self.owner.journal.save(replace(row, restoring=True))
+                if step != 'prepared':
+                    self.x.icons[7] = BLUE
+                if step == 'untagged':
+                    self.x.markers.pop(7)
+                self.restart()
+                green = self.choose(7, 0xff00ff00)
+                self.assertEqual('direct', self.owner.status[7])
+                self.assertNotEqual(marker, self.x.marker(7))
+                self.assertEqual(green, self.x.icon(7))
+                self.owner.retain({})
+                self.assertEqual(BLUE, self.x.icon(7))
+                self.assertFalse(self.owner.journal.rows)
+
     def test_crash_either_side_of_marker_icon_commit_and_cleanup(self):
         class Crash(BaseException):
             pass

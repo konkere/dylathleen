@@ -16,7 +16,7 @@ from dylathleen.commons.icon_choices import IconChoices
 from dylathleen.commons.update_schedule import DROP_IN, TIMER
 from dylathleen.session import recovery
 from dylathleen.session.display import Display, DisplayClosed
-from dylathleen.session.ipc import Scope, launch
+from dylathleen.session.ipc import Scope, launch, private
 from dylathleen.session.watch import Watch
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import _xdg_dir
@@ -237,7 +237,13 @@ class Session:
     def observe(self, choices, force=False):
         # An interrupted last reset may leave no choices at the next start.
         journal = self.scope.directory / (self.scope.key + '.windows')
-        if choices or (not self.windows and journal.is_dir() and any(journal.iterdir())):
+        if not choices and not self.windows:
+            try:
+                if not any(private(journal).iterdir()):
+                    return
+            except (OSError, ValueError):
+                return
+        if choices or not self.windows:
             from dylathleen.session.windows import Windows
             from dylathleen.session.x11 import Unavailable
             try:

@@ -34,6 +34,7 @@ class Record:
     expected: str
     previous: str = ''
     yielded: bool = False
+    restoring: bool = False
 
     def encode(self, session):
         header = asdict(self)
@@ -52,7 +53,8 @@ class Record:
         row = cls(**fields)
         if (row.xid != xid or any(type(n) is not int or n <= 0 for n in
                                   (row.xid, row.pid, row.start, row.device, row.inode))
-                or type(row.yielded) is not bool or not re.fullmatch('[0-9a-f]{32}', row.generation)
+                or type(row.yielded) is not bool or type(row.restoring) is not bool
+                or not re.fullmatch('[0-9a-f]{32}', row.generation)
                 or not all(HASH.fullmatch(s) for s in (row.key, row.choice, row.expected))
                 or (row.previous not in ('', 'absent') and not HASH.fullmatch(row.previous))):
             raise ValueError()

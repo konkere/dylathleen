@@ -159,6 +159,8 @@ class Windows:
         if not self.worker:
             # Yield between batches even when the initial client list is large.
             for _ in range(min(24, len(self.pending))):
+                if self.rescan or not self.pending:
+                    break
                 xid = self.pending.pop()
                 reason, proof = inspect(self.x, xid, self.entries, self.choices)
                 self.results[xid] = reason, proof
@@ -256,8 +258,14 @@ class Windows:
         return inspect(self.x, xid, self.entries, self.choices) == ('eligible', proof)
 
     def before_write(self, xid, proof):
-        return (all(stamp(path) == value for path, value in self.stamps.items())
-                and self.confirm(xid, proof))
+        if not all(stamp(path) == value for path, value in self.stamps.items()) or not self.confirm(xid, proof):
+            return False
+        # Synchronous X replies can queue a destroy or a change to the client
+        # list while the original is being journalled. Revisit after snapshot.
+        self.display.read()
+        if self.rescan and xid in self.clients:
+            self.pending.add(xid)
+        return xid in self.clients and xid not in self.pending and not self.rescan
 
     def report(self):
         # Fixed-size diagnostic reply for a local, authenticated peer only.
