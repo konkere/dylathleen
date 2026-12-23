@@ -4,9 +4,11 @@ import struct
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from secrets import token_hex
 
 from PyQt5.QtCore import QProcess, QTimer
 
+from dylathleen.session.feedback import choice_token, token
 from dylathleen.session.identity import Installation, identify, stamp
 from dylathleen.session.x11 import MARK, Unavailable, X11
 from dylathleen.session.overrides import Overrides
@@ -46,6 +48,7 @@ def inspect(x, xid, installations, choices):
 class Windows:
     def __init__(self, display, watch, scope=None, store=None):
         self.display = display
+        self.owner = token_hex(16)
         self.watch = watch
         self.x = X11(display)
         self.overrides = Overrides(self.x, scope, store) if scope and self.x.xres else None
@@ -126,12 +129,15 @@ class Windows:
     def snapshot(self):
         x = self.x
         self.rescan = False
+        self.complete = False
         try:
             wm, = x.prop(x.root, WM, 'WINDOW', 1) or (None,)
             if not wm or wm == x.root or x.prop(wm, WM, 'WINDOW', 1) != (wm,):
                 raise Unavailable()
-            clients = set(x.prop(x.root, CLIENTS, 'WINDOW', 4096) or ())
+            listed = x.prop(x.root, CLIENTS, 'WINDOW', 4096)
+            clients = set(listed or ())
             clients.difference_update((0, wm, x.root))
+            self.complete = listed is not None and len(clients) == len(listed)
         except (Unavailable, ValueError):
             wm, clients = None, set()
         if self.wm != wm:
@@ -150,6 +156,7 @@ class Windows:
             if self.subscribe(xid, True):
                 self.pending.add(xid)
             else:
+                self.complete = False
                 clients.remove(xid)
         self.clients = clients
         self.pending.intersection_update(clients)
@@ -268,6 +275,26 @@ class Windows:
             self.pending.add(xid)
         return xid in self.clients and xid not in self.pending and not self.rescan
 
+    def closed_choices(self, rows, remaining):
+        # A missing row is not a negative result. Exclude unresolved clients,
+        # incomplete inventories and windows still owned across a WM restart.
+        if (not self.complete or not self.overrides or self.overrides.journal.invalid
+                or rows.keys() != self.clients or any(row['reason'] not in
+                    ('eligible', 'unmatched', 'unselected', 'dock', 'non-task') for row in rows.values())
+                or any(stamp(path) != value for path, value in self.stamps.items())):
+            return []
+        observed = {row.get('key') for row in rows.values()}
+        held = {record.key for record in self.overrides.journal.rows.values()}
+        known = {entry.key for entry in self.entries}
+        closed = []
+        for key, digest in self.choices.items():
+            if key in known and key not in observed and token(key) not in held:
+                remaining -= 68
+                if remaining < 0:
+                    return []
+                closed.append(choice_token(key, digest))
+        return closed
+
     def report(self):
         # Fixed-size diagnostic reply for a local, authenticated peer only.
         rows = {}
@@ -296,8 +323,11 @@ class Windows:
                     if size <= remaining:
                         row['icon_error'] = detail
                         remaining -= size
-        return dict(xres=self.x.xres, wm=self.wm, windows=rows, truncated=len(rows) < len(self.results),
-                    pending=bool(self.worker or self.pending or self.rescan or self.retry.isActive()), errors=self.errors)
+        report = dict(xres=self.x.xres, wm=self.wm, windows=rows, truncated=len(rows) < len(self.results),
+                      pending=bool(self.worker or self.pending or self.rescan or self.retry.isActive()), errors=self.errors)
+        if not (report['pending'] or report['truncated'] or self.errors) and self.wm and self.x.xres:
+            report.update(owner=self.owner, closed=self.closed_choices(rows, remaining))
+        return report
 
     def close(self):
         self.batch.stop()

@@ -75,7 +75,7 @@ def aliases(model, *, include_label=True):
     return result
 
 
-def _instance(target, windows, previous, candidates):
+def _instance(target, windows, previous, candidates, *, closed_only=False):
     # A name only narrows the search. Never inspect unrelated applications'
     # process environments while waiting for an AppImage.
     possible = [w for w in windows if w['normal'] and (w['instance'] or '').casefold() in candidates]
@@ -111,6 +111,9 @@ def _instance(target, windows, previous, candidates):
         raise Limited('shared')
     if not window['fallback']:
         raise Limited('native')
+    if closed_only:
+        # A window appeared since the session snapshot. Let its owner decide.
+        raise Limited('blocked')
     return name
 
 
@@ -264,13 +267,15 @@ def _current(store, fd, key, choice):
     return True
 
 
-def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
+def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None, reset_only=False, closed=None):
     """Do the expensive discovery outside the store lock. Never replay a stale request."""
     key = icon_key(model)
     if not key:
         return 'identity'
     try:
         choice, image = store.load(key)
+        if choice and (reset_only or (closed is not None and closed.digest != choice.digest)):
+            return 'blocked'
         with store._directory(write=True) as fd:
             if fd is None or not _current(store, fd, key, choice):
                 return
@@ -297,14 +302,16 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
                 raise Limited('identity')
             old.verify()
             candidates = (aliases(model) | {target.startup.casefold()}) - {''}
-            name = _instance(target, windows, previous, candidates)
+            closed_only = closed is not None
+            name = _instance(target, windows, previous, candidates, closed_only=closed_only)
             state = probe(name)
             _consumers(name, target, choice, panel_flatpak=state.get('panel_flatpak', False))
             # Flatpak labels can be shared by unrelated apps. Always check the
             # observed instance against every neighbour alias, including labels.
             if name.casefold() in neighbours or aliases(model, include_label=False).intersection(neighbours):
                 raise Limited('multiple')
-            if (_instance(target, state['windows'], previous, candidates) != name or identify(model, choice) != target
+            if (_instance(target, state['windows'], previous, candidates, closed_only=closed_only) != name
+                    or identify(model, choice) != target
                     or target.binding != binding):
                 raise Limited('identity')
             original = _priority(name, state['paths'], old)
@@ -328,6 +335,8 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
                 if current.files:
                     current.withdraw()
                 return reason
+            if closed is not None and not closed.confirm(key):
+                return 'blocked'
             try:
                 if len(current.files) == len(SIZES) and current.data.get('digest') == choice.digest:
                     current.verify()
@@ -337,9 +346,11 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
                 fallback = _priority(name, after['paths'], current)
                 if original != fallback:
                     raise Limited('changed', (original or fallback)[0])
-                if _instance(target, after['windows'], name, candidates) != name:
+                if _instance(target, after['windows'], name, candidates, closed_only=closed_only) != name:
                     raise Limited('identity')
                 _consumers(name, target, choice, panel_flatpak=after.get('panel_flatpak', False))
+                if closed is not None and not closed.confirm(key):
+                    raise Limited('blocked')
                 if cancelled and cancelled.is_set():
                     current.withdraw()
                     return

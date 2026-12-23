@@ -267,16 +267,29 @@ class _WindowCheck(QRunnable):
                 return
             if direct is None:
                 direct = feedback.statuses(self.store, self.key, self.since, self.cancelled)
+            selected = None
             for key in list(keys):
+                if self.cancelled.is_set():
+                    return
                 status = direct.get(key)
-                if not self.resetting and (isinstance(status, feedback.Blocked) or status in feedback.ACTIVE):
+                if self.resetting or isinstance(status, feedback.Closed):
+                    continue
+                if isinstance(status, feedback.Blocked) or status in feedback.ACTIVE:
                     self.result.emit(key, status)
+                    keys.remove(key)
+                    continue
+                # Silence is not proof of a closed window. An interrupted
+                # reset still needs cleanup even after the owner has exited.
+                if selected is None:
+                    selected, _ = self.store.session_choices()
+                if key in selected:
+                    self.result.emit(key, feedback.storage_issue(self.store) or 'blocked')
                     keys.remove(key)
             if not keys:
                 return
             names = {key: window_icons.aliases(model) for key, model in self.models.items()}
             snapshot = None
-            if len(keys) > 1:
+            if sum(isinstance(direct.get(key), feedback.Closed) for key in keys) > 1:
                 try:
                     snapshot = window_icons.probe()
                 except window_icons.Limited:
@@ -285,9 +298,12 @@ class _WindowCheck(QRunnable):
                 if self.cancelled.is_set():
                     break
                 others = {name for other, values in names.items() if other != key for name in values}
+                answer = direct.get(key)
+                closed = isinstance(answer, feedback.Closed) and not self.resetting
                 status = window_icons.sync(self.store, self.models[key], snapshot=snapshot,
-                                           neighbours=others, cancelled=self.cancelled)
-                self.result.emit(key, status or direct.get(key))
+                                           neighbours=others, cancelled=self.cancelled, reset_only=not closed,
+                                           closed=answer if closed else None)
+                self.result.emit(key, status or (answer if answer in feedback.RESET else None))
         except Exception:
             logging.getLogger(__name__).debug('Could not check tasklist icons', exc_info=True)
             if self.key:
@@ -345,7 +361,7 @@ class _ChangeChoice(QRunnable):
                 status = direct.get(self.key)
                 if isinstance(status, feedback.Blocked) or status == 'dynamic':
                     warning = status
-                elif status is None:
+                elif status is None or isinstance(status, feedback.Closed):
                     warning = feedback.storage_issue(self.choices)
             except Exception:
                 logging.getLogger(__name__).debug('Could not diagnose saved icon', exc_info=True)

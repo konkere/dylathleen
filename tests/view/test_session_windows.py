@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from dylathleen.session.feedback import Blocked
+from dylathleen.session.feedback import Blocked, choice_token, token
 from dylathleen.session.windows import CLIENTS, DESTROY, MAP, PROPERTY, STATE, TYPE, WM, Windows, inspect
 from dylathleen.session.x11 import ATOMS, Unavailable
 
@@ -35,6 +35,38 @@ class WindowTest(TestCase):
 
     def inspect(self):
         return inspect(self.x, 3, [], self.owner.choices)
+
+    def test_closed_requires_complete_observation_and_no_outstanding_record(self):
+        self.owner.entries = [SimpleNamespace(key=KEY)]
+        journal = SimpleNamespace(invalid=set(), rows={})
+        self.owner.overrides = Mock(journal=journal)
+        expected = [choice_token(KEY, PROOF['digest'])]
+        self.props[1, CLIENTS] = ()
+        self.owner.snapshot()
+        self.assertEqual(expected, self.owner.report()['closed'])
+        journal.rows[7] = SimpleNamespace(key=token(KEY))
+        self.assertEqual([], self.owner.report()['closed'])
+        journal.rows.clear()
+        journal.invalid.add(7)
+        self.assertEqual([], self.owner.report()['closed'])
+        journal.invalid.clear()
+        del self.props[1, CLIENTS]
+        self.owner.snapshot()
+        self.assertEqual([], self.owner.report()['closed'])
+        self.props[1, CLIENTS] = (3,)
+        self.x.subscribe.side_effect = Unavailable()
+        self.owner.snapshot()
+        self.assertEqual([], self.owner.report()['closed'])
+        self.x.subscribe.side_effect = None
+        self.owner.snapshot()
+        self.assertTrue(self.owner.report()['pending'])
+        del self.props[3, 'WM_CLASS']
+        self.owner.flush()
+        self.assertEqual([], self.owner.report()['closed'])
+        self.owner.results[3] = 'dock', None
+        self.assertEqual(expected, self.owner.report()['closed'])
+        self.owner.entries.clear()
+        self.assertEqual([], self.owner.report()['closed'])
 
     @patch('dylathleen.session.windows.identify', return_value=('eligible', PROOF))
     def test_optional_details_do_not_displace_or_reclassify_window_decisions(self, identify):

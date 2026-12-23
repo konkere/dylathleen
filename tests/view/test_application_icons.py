@@ -207,7 +207,10 @@ class ApplicationIconsTest(IconWindowTest):
     def test_only_confirmed_personal_changes_trigger_window_checks(self):
         row = self.row()
         self.table.set_download_icons(False)
-        with patch.object(application_icons.window_icons, 'sync', side_effect=['waiting', 'ready', None]) as sync:
+        closed = application_icons.feedback.Closed('a' * 64, 'owner')
+        with patch.object(application_icons.feedback, 'statuses', side_effect=[{icon_key(row.model): closed},
+                                                                             {icon_key(row.model): closed}, {}]), \
+                patch.object(application_icons.window_icons, 'sync', side_effect=['waiting', 'ready', None]) as sync:
             self.table.update_packages([row])
             self.icons.inventory([row])
             self.finish_choices()
@@ -231,11 +234,15 @@ class ApplicationIconsTest(IconWindowTest):
 
     def test_inventory_recovers_previous_selection_off_page_and_checks_neighbours(self):
         row, other = self.row(), self.row(scope='user')
-        self.icons.choices.save(icon_key(row.model), QImage.fromData(png(Qt.blue)), 'file', 'gone')
-        with patch.object(application_icons.window_icons, 'sync', return_value='shared') as sync:
+        key = icon_key(row.model)
+        choice = self.icons.choices.save(key, QImage.fromData(png(Qt.blue)), 'file', 'gone')
+        closed = application_icons.feedback.Closed(choice.digest, 'owner')
+        with patch.object(application_icons.feedback, 'statuses', return_value={key: closed}), \
+                patch.object(application_icons.window_icons, 'sync', return_value='shared') as sync:
             self.icons.inventory([row, other])
             self.finish_choices()
             sync.assert_called_once()
+            self.assertEqual(closed, sync.call_args.kwargs['closed'])
             self.assertIn('plex', sync.call_args.kwargs['neighbours'])
             self.assertEqual('shared', self.icons.window_status(row))
             self.assertIsNone(self.icons.window_status(other))

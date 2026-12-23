@@ -52,9 +52,10 @@ class Watch:
             if mask & OVERFLOW:
                 groups.add('all')
             for target, group in self.names.get(wd, ()):
-                if (mask & (MOVE_SELF | DELETE_SELF | IGNORED) or name == target or target is None
-                        or (target == 'choices-v1.json' and name.startswith('.window-') and name.endswith('.json'))):
+                if mask & (MOVE_SELF | DELETE_SELF | IGNORED) or name == target or target is None:
                     groups.add(group)
+                elif target == 'choices-v1.json' and name.startswith('.window-') and name.endswith('.json'):
+                    groups.add('journal')
         if groups:
             self.changed(groups)
 

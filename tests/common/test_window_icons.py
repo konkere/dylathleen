@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QImage
@@ -153,6 +153,121 @@ class WindowSyncTest(TestCase):
     def save(self, color=Qt.red):
         return self.store.save(self.key, image(color), 'file', 'deleted.png')
 
+    def check_worker(self, *answers, reset=False, periodic=False, neighbour=False):
+        from dylathleen.session import feedback
+        from dylathleen.view.qt.application_icons import _WindowCheck
+
+        result = Mock()
+        models = {self.key: self.model}
+        if neighbour:
+            models['other'] = self.model
+        check = _WindowCheck(self.store, models, result, None if periodic else self.key)
+        check.resetting = reset
+        replies = iter(answers)
+
+        def receive(size):
+            answer = next(replies, answers[-1])
+            if isinstance(answer, Exception):
+                raise answer
+            return json.dumps(answer() if callable(answer) else answer).encode()
+
+        with patch.object(feedback, 'Scope') as scope, patch.object(check.cancelled, 'wait', return_value=False):
+            scope.return_value.connect.return_value.__enter__.return_value.recv.side_effect = receive
+            check.run()
+        result.emit.assert_called_once()
+        return result.emit.call_args.args[1]
+
+    def closed_report(self):
+        from dylathleen.session.feedback import choice_token
+        digest = self.store.load(self.key)[0].digest
+        return dict(owner='first', closed=[choice_token(self.key, digest)], windows={}, pending=False,
+                    truncated=False, errors=[], wm=2, xres=True)
+
+    def test_missing_or_unresolved_owner_never_starts_gtk(self):
+        choice = self.save()
+        report = self.closed_report()
+        row = dict(reason='eligible', key=self.key, digest=choice.digest, icon='direct')
+        for answer in (TimeoutError(), ConnectionResetError(), {}, dict(report, pending=True),
+                       dict(report, truncated=True), dict(report, errors=['bin']), dict(report, wm=None),
+                       dict(report, xres=False), dict(report, windows={'7': dict(row, digest='old')}),
+                       dict(report, closed=[]), dict(report, owner=None), dict(report, closed=['stale'])):
+            with self.subTest(answer=answer):
+                self.assertEqual('blocked', self.check_worker(answer))
+        direct = dict(report, windows={'7': row}, closed=[])
+        self.assertEqual('direct', self.check_worker(TimeoutError(), ConnectionResetError(), direct))
+        self.assertEqual('direct', self.check_worker(dict(report, pending=True), direct))
+        self.probe.assert_not_called()
+        self.assertFalse((self.store.directory / journal(self.key)).exists())
+        self.assertFalse(any((folder(s) / 'Demo.png').exists() for s in ('16', '32')))
+
+    def test_closed_owner_refreshes_known_name_only_and_reset_needs_no_owner(self):
+        self.save()
+        self.assertEqual('blocked', self.check_worker(self.closed_report()))
+        self.assertFalse(self.path.exists())
+        self.assertEqual('ready', self.sync())
+        self.windows.clear()
+        self.save(Qt.green)
+        report = self.closed_report()
+        for late in (TimeoutError(), dict(report, owner='restarted'), dict(report, pending=True)):
+            self.assertEqual('blocked', self.check_worker(report, late))
+            self.assertEqual(Qt.red, QImage(str(self.path)).pixelColor(0, 0))
+        self.assertEqual('ready', self.check_worker(dict(report, owner='restarted'), periodic=True))
+        self.assertEqual(Qt.green, QImage(str(self.path)).pixelColor(0, 0))
+        self.store.reset(self.key)
+        self.assertIsNone(self.check_worker({}, periodic=True))
+        self.assertFalse(self.path.exists() or (self.store.directory / journal(self.key)).exists())
+
+    def test_owner_lost_after_publication_withdraws_both_sizes(self):
+        self.save()
+        self.assertEqual('ready', self.sync())
+        self.windows.clear()
+        self.save(Qt.green)
+        report = self.closed_report()
+        self.assertEqual('blocked', self.check_worker(report, report, ConnectionResetError()))
+        self.assertFalse(any((folder(s) / 'Demo.png').exists() for s in ('16', '32')))
+        self.assertFalse((self.store.directory / journal(self.key)).exists())
+
+    def test_closed_answer_does_not_override_name_or_launcher_conflicts(self):
+        self.save()
+        self.assertEqual('ready', self.sync())
+        self.windows.clear()
+        self.assertEqual('multiple', self.check_worker(self.closed_report(), neighbour=True))
+        self.assertFalse(self.path.exists())
+        for path in (self.root / 'lower/applications/a.desktop', self.root / 'config/xfce4/panel/launcher-1/a.desktop'):
+            self.windows.append(self.window)
+            self.assertEqual('ready', self.sync())
+            self.windows.clear()
+            path.parent.mkdir(parents=True)
+            data = '[Desktop Entry]\nIcon=Demo\n'
+            path.write_text(data)
+            self.assertEqual(Issue('consumer', path), self.check_worker(self.closed_report()))
+            self.assertEqual(data, path.read_text())
+            self.assertFalse(self.path.exists())
+            path.unlink()
+
+    def test_late_answer_cannot_replay_selection_after_change_or_reset(self):
+        self.save()
+        self.assertEqual('ready', self.sync())
+        self.windows.clear()
+        report = self.closed_report()
+
+        def change():
+            self.save(Qt.green)
+            return report
+
+        def reset():
+            self.store.reset(self.key)
+            return current
+
+        self.assertEqual('blocked', self.check_worker(change))
+        self.assertEqual(Qt.red, QImage(str(self.path)).pixelColor(0, 0))
+        current = self.closed_report()
+        self.assertIsNone(self.check_worker(reset))
+        self.assertFalse(self.path.exists() or (self.store.directory / journal(self.key)).exists())
+        self.save(Qt.blue)
+        self.assertEqual('blocked', self.check_worker({}, reset=True))
+        self.assertFalse(self.path.exists())
+
     def shared_parent(self):
         # A private TMPDIR would hide the group-write bit from the directory walk.
         temp = TemporaryDirectory(dir='/tmp')
@@ -248,6 +363,9 @@ class WindowSyncTest(TestCase):
         self.shared_parent()
         directory = self.copies[1].parent
         directory.mkdir(parents=True, mode=0o500)
+        # Isolate the leaf denial even when the login umask is 0002.
+        for parent in (self.alternate.parent, self.alternate, directory.parent):
+            parent.chmod(0o755)
         self.addCleanup(directory.chmod, 0o700)
         result = self.sync()
         self.assertEqual(('directory', directory), (result.code, result.path))

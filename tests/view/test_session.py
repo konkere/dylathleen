@@ -110,6 +110,19 @@ class SessionTest(TestCase):
         with left, right, patch.dict(os.environ, DISPLAY=':987654'):
             self.assertFalse(Scope().matches(left))
 
+    def test_gtk_journal_only_affects_demand_without_active_choices(self):
+        core = Session.__new__(Session)
+        core.dirty, core.reload = set(), Mock()
+        core.windows = Mock(choices={'key': 'digest'})
+        core.changed({'journal'})
+        self.assertFalse(core.dirty)
+        core.changed({'journal', 'icons'})
+        self.assertEqual({'icons'}, core.dirty)
+        core.dirty.clear()
+        core.windows = None
+        core.changed({'journal'})
+        self.assertEqual({'icons'}, core.dirty)
+
     def test_demand_does_not_create_files_recover_or_wait_for_writer(self):
         store = IconChoices()
         store.directory = self.root / 'app/icons'

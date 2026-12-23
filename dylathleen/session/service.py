@@ -114,6 +114,15 @@ class Session:
             self.idle()
 
     def changed(self, groups):
+        if 'journal' in groups:
+            # GTK receipts affect demand only when no selection remains.
+            # Reloading the index while GTK holds its lock would invalidate
+            # the owner's own closed-window check after every publication.
+            groups = groups - {'journal'}
+            if not self.windows or not self.windows.choices:
+                groups.add('icons')
+            if not groups:
+                return
         self.dirty.update(groups)
         if not self.reload.isActive():
             self.reload.start(75)
