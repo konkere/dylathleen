@@ -316,7 +316,6 @@ version.updated=aggiornata
 version.updates_ignored=Aggiornamenti ignorati
 view.components.file_chooser.placeholder=Fai clic qui per selezionare
 warning=Avviso
-warning.update_available=È disponibile una nuova versione di {} ({}). Consulta le novità su {}.
 welcome=benvenuto
 window_manage.search_bar.button_tooltip=Fai clic qui per cercare applicazioni
 window_manage.search_bar.placeholder=Cerca

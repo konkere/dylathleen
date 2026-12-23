@@ -322,7 +322,6 @@ version.updated=Обновленная
 version.updates_ignored=Обновления игнорируются
 view.components.file_chooser.placeholder=Нажмите здесь, чтобы выбрать
 warning=Предупреждение
-warning.update_available=Вышла новая {} версия ({}). Ознакомьтесь с новостями на {}.
 welcome=Добро пожаловать!
 window_manage.search_bar.button_tooltip=Нажмите здесь для поиска приложений
 window_manage.search_bar.placeholder=Поиск

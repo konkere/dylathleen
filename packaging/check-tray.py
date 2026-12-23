@@ -9,14 +9,14 @@ from PyQt5.QtTest import QTest
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.tray import new_tray_icon
 from dylathleen.view.core.config import CoreConfigManager
-from dylathleen.view.qt.systray import AppUpdateCheck, UpdateCheck
+from dylathleen.view.qt.systray import UpdateCheck
 
 if os.getenv('DYLATHLEEN_TEST_CONTAINER') != '1' or os.geteuid() == 0:
     raise SystemExit('Run as an ordinary user in a disposable container.')
 
 config = CoreConfigManager().get_config()
 config['system']['notifications'] = True
-with patch.object(UpdateCheck, 'start'), patch.object(AppUpdateCheck, 'start'):
+with patch.object(UpdateCheck, 'start'):
     app, tray = new_tray_icon(config, logging.getLogger('tray'))
 tray.show()
 QTest.qWait(500)

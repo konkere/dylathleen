@@ -323,7 +323,6 @@ version=version
 view.components.file_chooser.placeholder=Click here to select
 warning=warning
 welcome=welcome
-warning.update_available=There is a new {} version available ({}). Check out the news at {}.
 window_manage.search_bar.button_tooltip=Click here to search for applications
 window_manage.search_bar.placeholder=Search
 manage_window.catalogue_search=Search catalogues

@@ -318,7 +318,6 @@ version=Version
 view.components.file_chooser.placeholder=Klicken Sie hier zur Auswahl
 warning=Warnung
 welcome=Willkommen
-warning.update_available=Eine neue Version von {} ist verfügbar ({}). Die Neuerungen finden Sie unter {}.
 window_manage.search_bar.button_tooltip=Klicken Sie hier, um nach Anwendungen zu suchen
 window_manage.search_bar.placeholder=Suche
 window_manage.search_bar.tooltip=Geben Sie einen Suchbegriff ein und drücken Sie die Eingabetaste, um nach Anwendungen zu suchen.

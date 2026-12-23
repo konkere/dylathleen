@@ -318,7 +318,6 @@ version=版本
 view.components.file_chooser.placeholder=点击选择
 warning=警告
 welcome=欢迎
-warning.update_available={} 有新版本（{}）。请前往 {} 查看更新内容。
 window_manage.search_bar.button_tooltip=点击搜索应用
 window_manage.search_bar.placeholder=搜索
 window_manage.search_bar.tooltip=输入关键词后按 ENTER 键搜索应用

@@ -5,7 +5,6 @@ tray.action.refreshing=Aggiornamento in corso
 tray.settings=impostazioni
 notification.update={} aggiornamento disponibile
 notification.updates={} aggiornamenti disponibili
-tray.warning.update_available=È disponibile una nuova versione di {} ({})
 tray.warning.incomplete=Verifica degli aggiornamenti incompleta.
 tray.warning.appimage_review=Occorre verificare una fonte o una variante di build AppImage. Apri Dylath-Leen per scegliere.
 tray.warning.failed=Impossibile ottenere i risultati della verifica degli aggiornamenti.

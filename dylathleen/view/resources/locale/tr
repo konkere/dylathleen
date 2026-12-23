@@ -317,7 +317,6 @@ version=sürüm
 view.components.file_chooser.placeholder=Seçmek için buraya tıklayın
 warning=uyarı
 welcome=hoş geldiniz
-warning.update_available={} uygulamasının yeni bir sürümü var ({}). Yeniliklere {} adresinden bakabilirsiniz.
 window_manage.search_bar.button_tooltip=Uygulamaları aramak için tıklayın
 window_manage.search_bar.placeholder=Ara
 window_manage.search_bar.tooltip=Uygulama aramak için yazın ve ENTER tuşuna basın

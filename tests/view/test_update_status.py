@@ -157,12 +157,20 @@ class UpdateStatusTest(TestCase):
         self.assertEqual({'AppImage:demo:2'}, tray.last_updates)
         tray.show_manage_window.assert_not_called()
 
-    def test_tray_announces_final_release_after_rc_but_not_older_stable(self):
-        from dylathleen.view.core import update
-        client = Mock()
-        with TemporaryDirectory() as cache, patch.object(update, 'CACHE_DIR', cache), \
-                patch.object(update, '__version__', '0.8.0rc1'):
-            for tag, expected in [('v0.7.4', None), ('v0.8.0', 'v0.8.0'), ('v0.8.0', None)]:
-                client.get_json.return_value = [dict(draft=False, tag_name=tag)]
-                self.assertEqual(expected, update.check_for_update(
-                    Mock(), client, {'tray.warning.update_available': '{1}'}, tray=True))
+    def test_gui_warnings_do_not_request_releases(self):
+        from dylathleen.view.core.controller import GenericSoftwareManager
+
+        manager = Mock(managers=[])
+        manager.context.is_internet_available.return_value = True
+        self.assertEqual([], GenericSoftwareManager.list_warnings(manager))
+        manager.http_client.get_json.assert_not_called()
+        manager.context.http_client.get_json.assert_not_called()
+
+    def test_registered_debget_update_for_dylathleen_is_an_ordinary_package(self):
+        update = PackageUpdate('dylathleen', '1.1.1', 'debget', 'Dylath-Leen')
+        tray = Mock(lock_notify=Lock(), last_updates=set(), check_incomplete=False,
+                    check_review_required=False, update_notification=True, i18n={'notification.update': '{} update'})
+        with patch('dylathleen.view.qt.systray.util.notify_user') as notify:
+            TrayIcon.notify_updates(tray, [update])
+            notify.assert_called_once_with(msg='1 update')
+        self.assertEqual({'debget:dylathleen:1.1.1'}, tray.last_updates)

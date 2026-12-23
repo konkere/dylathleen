@@ -17,15 +17,12 @@ from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 
 from dylathleen import __app_name__, DISPLAY_NAME
 from dylathleen.api.abstract.model import PackageUpdate
-from dylathleen.api.http import HttpClient
 from dylathleen.commons.update_schedule import current_minutes
 from dylathleen.context import apply_font, generate_i18n, set_theme
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.tray_client import TRAY_CHECK_FILE
-from dylathleen.view.core.update import check_for_update
 from dylathleen.view.qt.about import AboutDialog
 from dylathleen.view.util import util, resource
-from dylathleen.view.util.translation import I18n
 
 CLI_NAME = f'{__app_name__}-cli'
 
@@ -94,25 +91,6 @@ class UpdateCheck(QThread):
             self.sleep(5)
 
 
-class AppUpdateCheck(QThread):
-
-    def __init__(self, http_client: HttpClient, logger: logging.Logger, i18n: I18n, interval: int = 300):
-        super(AppUpdateCheck, self).__init__()
-        self.interval = interval
-        self.http_client = http_client
-        self.logger = logger
-        self.i18n = i18n
-
-    def run(self):
-        while True:
-            update_msg = check_for_update(http_client=self.http_client, logger=self.logger, i18n=self.i18n, tray=True)
-
-            if update_msg:
-                util.notify_user(msg=update_msg)
-
-            self.sleep(self.interval)
-
-
 class TrayIcon(QSystemTrayIcon):
 
     def __init__(self, config: dict, screen_size: QSize, logger: logging.Logger, manage_process: Popen = None, settings_process: Popen = None):
@@ -126,7 +104,6 @@ class TrayIcon(QSystemTrayIcon):
         self.child_timer.timeout.connect(self._reap_windows)
         self.child_timer.start(500)
         self.logger = logger
-        self.http_client = HttpClient(logger=logger)
 
         self._load_icons(config['ui']['tray'])
         self.setIcon(self.icon_default)
@@ -162,9 +139,6 @@ class TrayIcon(QSystemTrayIcon):
         self.check_thread.signal.connect(self.notify_updates)
         self.check_thread.failed.connect(self.notify_failure)
         self.check_thread.start()
-
-        self.update_thread = AppUpdateCheck(http_client=self.http_client, logger=self.logger, i18n=self.i18n)
-        self.update_thread.start()
 
         self.activated.connect(self.handle_click)
         self.set_default_tooltip()
@@ -208,7 +182,6 @@ class TrayIcon(QSystemTrayIcon):
             for action, key in ((self.action_manage, 'tray.action.manage'), (self.action_settings, 'tray.settings'),
                                 (self.action_about, 'tray.action.about'), (self.action_exit, 'tray.action.exit')):
                 action.setText(self.i18n[key].capitalize() if key == 'tray.settings' else self.i18n[key])
-            self.update_thread.i18n = self.i18n
             self.set_default_tooltip()
         self.app_config = config
 

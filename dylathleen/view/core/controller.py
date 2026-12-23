@@ -21,7 +21,6 @@ from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled, upgr
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.core.settings import GenericSettingsManager
-from dylathleen.view.core.update import check_for_update
 from dylathleen.view.util import resource
 from dylathleen.view.util.resource import get_path
 from dylathleen.view.util.util import clean_app_files, restart_app
@@ -55,7 +54,6 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         self.working_managers = []
         self.config = config
         self.settings_manager: Optional[GenericSettingsManager] = None
-        self.http_client = context.http_client
         self.configman = CoreConfigManager()
         self._action_reset: Optional[CustomSoftwareAction] = None
 
@@ -477,12 +475,6 @@ class GenericSoftwareManager(SoftwareManager, SettingsController):
         warnings = []
 
         int_available = self.context.is_internet_available()
-
-        if int_available and not get_profile().preview:
-            updates_msg = check_for_update(self.logger, self.http_client, self.i18n)
-
-            if updates_msg:
-                warnings.append(updates_msg)
 
         if self.managers:
             for man in self.managers:

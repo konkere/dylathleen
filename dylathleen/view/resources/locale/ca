@@ -315,7 +315,6 @@ version.updated=actualitzada
 version.updates_ignored=Actualitzacions ignorades
 view.components.file_chooser.placeholder=Fes clic aquí per seleccionar
 warning=avís
-warning.update_available=Hi ha una nova versió de {} disponible ({}). Consulta les novetats a {}.
 welcome=et donem la benvinguda
 window_manage.search_bar.button_tooltip=Fes clic aquí per cercar aplicacions
 window_manage.search_bar.placeholder=Cerca

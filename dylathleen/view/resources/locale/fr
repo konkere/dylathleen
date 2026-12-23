@@ -313,7 +313,6 @@ version=version
 view.components.file_chooser.placeholder=Cliquez ici pour choisir
 warning=avertissement
 welcome=bienvenue
-warning.update_available=Une nouvelle version de {} est disponible ({}). Consultez les nouveautés sur {}.
 yes=oui
 action.update.partial_download={size} pour {known} sur {total}
 action.update.related_downloads=Composants associés

@@ -100,8 +100,7 @@ class OperationCompletionTest(TestCase):
         config = CoreConfigManager().get_default_config()
         with subprocess.Popen([sys.executable, '-c', 'pass']) as manage, \
                 subprocess.Popen([sys.executable, '-c', 'pass']) as settings, \
-                patch('dylathleen.view.qt.systray.UpdateCheck.start'), \
-                patch('dylathleen.view.qt.systray.AppUpdateCheck.start'):
+                patch('dylathleen.view.qt.systray.UpdateCheck.start'):
             tray = TrayIcon(config, QSize(800, 600), Mock(), manage, settings)
             deadline = time.monotonic() + 3
             while (tray.manage_process or tray.settings_process) and time.monotonic() < deadline:
@@ -127,7 +126,6 @@ relaunch()
 """
         with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True) as child, patch('dylathleen.view.qt.systray.UpdateCheck.start'), \
-                patch('dylathleen.view.qt.systray.AppUpdateCheck.start'), \
                 patch('dylathleen.view.qt.systray.Popen') as launch:
             tray = TrayIcon(config, QSize(800, 600), Mock(), child)
             try:
