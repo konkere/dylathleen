@@ -86,7 +86,7 @@ class LeaveSettingsDialog(QDialog):
 class SettingsPage(WorkspacePage):
     STARTUP_FIELDS = {'locale': (), 'hdpi': ('ui',), 'auto_scale': ('ui',), 'scale_factor': ('ui',)}
     SECTIONS = {
-        'general': ('locale', 'boot.load_apps', 'sys_notify', 'session_tray', 'session_icons'),
+        'general': ('locale', 'boot.load_apps', 'sys_notify', 'session_tray', 'session_icons', 'harbor'),
         'appearance': ('hdpi', 'auto_scale', 'scalef', 'table_max', 'down_icons', 'def_icon', 'up_icon'),
         'updates': ('updates_interval', 'session_updates'),
         'download': ('down_mthread', 'mthread_client', 'download.check_ssl'),
@@ -178,7 +178,7 @@ class SettingsPage(WorkspacePage):
         add_dialog_buttons(buttons, cancel=cancel, confirm=save)
 
     def new_form(self, key, title):
-        form = FormPage(title, self.i18n)
+        form = FormPage(title, self.i18n, compact=key == 'general')
         form.setAccessibleName(title)
         self.forms[key] = form
         self.stack.addWidget(form)
@@ -385,7 +385,7 @@ class SettingsPage(WorkspacePage):
         self.accepted = True
         self.original = self.appearance.copy()
         config = self.manager.configman.get_config()
-        if any(self.saved_config.get(key) != config.get(key) for key in ('background', 'updates')):
+        if any(self.saved_config.get(key) != config.get(key) for key in ('background', 'updates', 'harbor')):
             from dylathleen.session.ipc import wake
             wake('--reload')
         restart = self.restart_fields(self.saved_config, config)
@@ -405,7 +405,8 @@ class SettingsPage(WorkspacePage):
             return
         host = self.host
         host.config.update(config)
-        host.table_apps.set_download_icons(bool(config['download']['icons']))
+        host.table_apps.set_download_icons(bool(config['download']['icons']),
+                                           refresh=self.saved_config.get('harbor') != config.get('harbor'))
         host.icon_cache.set_expiration(int(config['memory_cache']['icon_expiration']))
         if restart and ConfirmationDialog(self.i18n['settings'], self._restart_message(restart), self.i18n).ask():
             self.saving = False

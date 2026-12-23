@@ -47,7 +47,17 @@ def main(tray: bool = False):
 
     from dylathleen.view.core.migration import migrate_preview
     migrate_preview(reset=args.reset)
-    app_config = CoreConfigManager().get_config()
+    manager = CoreConfigManager()
+    migrated = False
+    warning = None
+    if not (profile.preview or args.reset or tray or args.tray):
+        from dylathleen.commons.harbor_move import prepare
+        try:
+            migrated = prepare(manager)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            logger.warning('Could not migrate personal icons', exc_info=True)
+            warning = 'core.config.harbor.legacy'
+    app_config = manager.get_config()
 
     if bool(app_config['ui']['auto_scale']):
         os.environ['QT_AUTO_SCREEN_SCALE_FACTOR'] = '1'
@@ -71,6 +81,13 @@ def main(tray: bool = False):
     else:
         from dylathleen.manage import new_manage_panel
         app, widget = new_manage_panel(args, app_config, logger)
+        if migrated and app_config['background']['icons']:
+            from dylathleen.session.ipc import wake
+            wake('--icons')
+        if warning:
+            from PyQt5.QtCore import QTimer
+            from PyQt5.QtWidgets import QMessageBox
+            QTimer.singleShot(0, lambda: QMessageBox.warning(widget, widget.windowTitle(), widget.i18n[warning]))
 
     try:
         tty_agent.start()

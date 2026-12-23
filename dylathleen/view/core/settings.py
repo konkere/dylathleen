@@ -12,6 +12,7 @@ from dylathleen.api.abstract.controller import SoftwareManager, SettingsControll
 from dylathleen.api.abstract.view import TabComponent, InputOption, TextComponent, MultipleSelectComponent, \
     PanelComponent, FormComponent, TabGroupComponent, SingleSelectComponent, SelectViewType, TextInputComponent, \
     FileChooserComponent, RangeInputComponent, ViewComponentAlignment
+from dylathleen.commons import harbor, harbor_move
 from dylathleen.commons.update_schedule import system_minutes, valid_minutes
 from dylathleen.daemon.client import configure_timer
 from dylathleen.commons.view_utils import new_select
@@ -315,6 +316,10 @@ class GenericSettingsManager(SettingsController):
                                       only_int=True, id_='updates_interval',
                                       value=value)
         inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, interval]
+        if not self.preview:
+            self._shown_harbor = harbor.root(core_config)
+            inputs.append(TextInputComponent(label=self.i18n['core.config.harbor'], value=str(self._shown_harbor),
+                                             tooltip=self.i18n['core.config.harbor.tip'], id_='harbor', directory=True))
         panel = PanelComponent([FormComponent(inputs, spaces=False)], id_='general')
         return TabComponent(self.i18n['core.config.tab.general'].capitalize(), panel, None, 'core.gen')
 
@@ -436,7 +441,15 @@ class GenericSettingsManager(SettingsController):
                 core_config['gems'] = sorted(checked_gems)
 
         try:
-            self.configman.save_config(core_config)
+            if self.preview:
+                self.configman.save_config(core_config)
+            else:
+                value = gen_form.get_component('harbor', TextInputComponent).get_value()
+                try:
+                    harbor_move.save(self.configman, core_config, self._shown_harbor, value)
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+                    self.logger.warning('Failed to save Harbor', exc_info=True)
+                    return False, [self.i18n['core.config.harbor.error'], escape(str(error))]
             if system_interval is not None and interval != system_interval:
                 configure_timer(interval)
             if gems_panel is not None:
@@ -488,9 +501,10 @@ class GenericSettingsManager(SettingsController):
         ti = time.time()
         save_threads, warnings, success_list = [], [], []
 
-        save_core = Thread(target=self._save_core_settings, args=(component, success_list, warnings), daemon=True)
-        save_core.start()
-        save_threads.append(save_core)
+        # A backend may relocate a launcher that still refers to the previous Harbor.
+        self._save_core_settings(component, success_list, warnings)
+        if not all(success_list):
+            return False, warnings
 
         if self._settings_views:
 
