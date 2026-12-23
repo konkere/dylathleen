@@ -180,7 +180,8 @@ def plan(model):
             if window:
                 if window['key'] != key or 'pending' in window:
                     raise MenuError()
-                resources.extend(str(folder(size) / (window['instance'] + '.png')) for size in window['files'])
+                resources.extend(str(folder(size, Path(window['root'])) / (window['instance'] + '.png'))
+                                 for size in window['files'])
             if resources:
                 return Cleanup(key, store, choice, window, tuple(resources))
     except Exception:

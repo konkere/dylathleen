@@ -122,9 +122,9 @@ def inspect(name):
                 continue
             path = info.get_filename()
             paths[str(size)] = path
-            expected = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
-            expected /= f'icons/hicolor/{size}x{size}/apps/{name}.png'
-            if path == str(expected):
+            data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
+            relative = f'hicolor/{size}x{size}/apps/{name}.png'
+            if path in (str(data / 'icons' / relative), str(Path.home() / '.icons' / relative)):
                 loaded = info.load_icon()
                 original = GdkPixbuf.Pixbuf.new_from_file(path)
                 if (loaded.get_width() != size or loaded.get_height() != size

@@ -1,5 +1,8 @@
 import errno
+import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -11,7 +14,7 @@ from PyQt5.QtGui import QImage
 from dylathleen.commons import menu_files
 from dylathleen.commons.icon_choices import IconChoices
 from dylathleen.commons.menu_entries import MenuError
-from dylathleen.commons.window_files import Overrides, folder, theme
+from dylathleen.commons.window_files import DirectoryError, Overrides, folder, journal, theme, themes
 from dylathleen.commons.window_icons import Issue
 from tests.common.test_icon_choices import image
 
@@ -111,7 +114,6 @@ class WindowFilesTest(TestCase):
 class WindowSyncTest(TestCase):
     def setUp(self):
         from collections import defaultdict
-        import json
         from dylathleen.commons import window_icons
         from dylathleen.commons.icon_choices import icon_key
         from dylathleen.gems.bin.model import BinApplication
@@ -150,6 +152,223 @@ class WindowSyncTest(TestCase):
 
     def save(self, color=Qt.red):
         return self.store.save(self.key, image(color), 'file', 'deleted.png')
+
+    def shared_parent(self):
+        # A private TMPDIR would hide the group-write bit from the directory walk.
+        temp = TemporaryDirectory(dir='/tmp')
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        self.local = home / '.local'
+        self.data = self.local / 'share'
+        self.data.mkdir(parents=True, mode=0o700)
+        self.local.chmod(0o775)
+        home.chmod(0o750)
+        os.environ.update(HOME=str(home), XDG_DATA_HOME=str(self.data))
+        self.store = IconChoices()
+        self.receipt = self.store.directory / journal(self.key)
+        self.primary, self.alternate = themes()
+        self.copies = [folder(size, self.alternate) / 'Demo.png' for size in ('16', '32')]
+        self.save()
+
+        def lookup(name=''):
+            paths = {}
+            for size in ('16', '32'):
+                for root in themes():
+                    path = folder(size, root) / (name + '.png')
+                    if path.is_file():
+                        paths[size] = str(path)
+            return dict(windows=self.windows, paths=paths)
+
+        self.probe.side_effect = lookup
+
+    def test_shared_parent_uses_one_root_through_restart_replacement_and_reset(self):
+        self.shared_parent()
+        result = self.sync()
+        self.assertEqual(('alternate', self.alternate), (result.code, result.path))
+        self.assertIn(str(self.local), result.details)
+        self.assertIn('0775', result.details)
+        self.assertEqual(str(self.alternate), json.loads(self.receipt.read_text())['root'])
+        self.assertEqual(0o775, self.local.stat().st_mode & 0o777)
+        self.assertEqual([16, 32], [QImage(str(p)).width() for p in self.copies])
+        self.assertEqual(result, self.sync())
+        self.local.chmod(0o755)
+        self.windows.clear()
+        self.save(Qt.green)
+        self.assertEqual('alternate', self.sync().code)
+        for path in self.copies:
+            self.assertEqual(Qt.green, QImage(str(path)).pixelColor(0, 0))
+        self.assertFalse(self.primary.exists())
+        self.store.reset(self.key)
+        self.assertIsNone(self.sync())
+        self.assertFalse(any(p.exists() for p in (*self.copies, self.receipt)))
+
+    def test_existing_primary_journal_never_moves_to_a_second_root(self):
+        self.shared_parent()
+        self.local.chmod(0o755)
+        self.assertEqual('ready', self.sync())
+        before = self.receipt.read_bytes()
+        self.local.chmod(0o775)
+        result = self.sync()
+        self.assertEqual(('writable', self.local), (result.code, result.path))
+        self.assertFalse(self.alternate.exists())
+        self.assertEqual(before, self.receipt.read_bytes())
+        self.local.chmod(0o755)
+        self.assertEqual('ready', self.sync())
+        self.store.reset(self.key)
+        self.assertIsNone(self.sync())
+
+    def test_shared_parent_requires_private_store_and_safe_alternate(self):
+        self.shared_parent()
+        self.data.chmod(0o755)
+        self.assertEqual('writable', self.sync().code)
+        self.data.chmod(0o700)
+        self.local.chmod(0o777)
+        self.assertEqual('writable', self.sync().code)
+        self.local.chmod(0o775)
+        self.alternate.parent.mkdir(mode=0o700)
+        self.alternate.parent.chmod(0o775)
+        result = self.sync()
+        self.assertEqual(('writable', self.alternate.parent), (result.code, result.path))
+        self.alternate.parent.rmdir()
+        self.alternate.parent.symlink_to(self.data)
+        result = self.sync()
+        self.assertEqual(('directory', self.alternate.parent), (result.code, result.path))
+        self.assertFalse(self.receipt.exists() or self.primary.exists() or self.alternate.exists())
+
+    def test_sticky_parent_and_private_home_still_allow_primary(self):
+        self.shared_parent()
+        self.local.chmod(0o1775)
+        self.assertEqual('ready', self.sync())
+        self.local.parent.chmod(0o700)
+        self.local.chmod(0o775)
+        self.assertEqual('ready', self.sync())
+        self.assertFalse(self.alternate.exists())
+
+    def test_unwritable_second_directory_reports_path_and_rolls_back_first(self):
+        self.shared_parent()
+        directory = self.copies[1].parent
+        directory.mkdir(parents=True, mode=0o500)
+        self.addCleanup(directory.chmod, 0o700)
+        result = self.sync()
+        self.assertEqual(('directory', directory), (result.code, result.path))
+        self.assertIn('0500', result.details)
+        self.assertFalse(any(p.exists() for p in (*self.copies, self.receipt)))
+
+    def test_alternate_rollback_if_gtk_does_not_confirm_both_sizes(self):
+        self.shared_parent()
+        lookup = self.probe.side_effect
+
+        def incomplete(name=''):
+            state = lookup(name)
+            state['paths'].pop('32', None)
+            return state
+
+        self.probe.side_effect = incomplete
+        self.assertEqual('theme', self.sync())
+        self.assertFalse(any(p.exists() for p in (*self.copies, self.receipt)))
+        self.assertFalse(self.primary.exists())
+
+    def test_alternate_cleanup_lists_only_the_journalled_root(self):
+        from dylathleen.commons.icon_cleanup import plan
+
+        self.shared_parent()
+        self.assertEqual('alternate', self.sync().code)
+        cleanup = plan(self.model)
+        self.assertTrue(cleanup.enabled)
+        self.assertEqual(set(map(str, self.copies)), set(cleanup.resources[1:]))
+        self.assertTrue(cleanup.apply())
+        self.assertFalse(any(p.exists() for p in (*self.copies, self.receipt)))
+
+    def test_failed_mark_on_second_size_rolls_back_first_size(self):
+        self.shared_parent()
+        mark = menu_files.mark
+
+        def fail_second(*args):
+            if self.copies[0].exists():
+                raise OSError(errno.ENOTSUP, 'unsupported')
+            return mark(*args)
+
+        with patch.object(menu_files, 'mark', side_effect=fail_second):
+            self.assertEqual('conflict', self.sync())
+        self.assertFalse(any(p.exists() for p in (*self.copies, self.receipt)))
+        self.assertIsNotNone(self.store.load(self.key)[0])
+
+    def test_foreign_owner_in_alternate_path_is_reported(self):
+        self.shared_parent()
+        self.alternate.parent.mkdir()
+        inode = self.alternate.parent.stat().st_ino
+        fstat = os.fstat
+
+        def foreign(fd):
+            info = fstat(fd)
+            if info.st_ino == inode:
+                return os.stat_result((*info[:4], os.geteuid() + 1, *info[5:]))
+            return info
+
+        with patch('os.fstat', side_effect=foreign):
+            result = self.sync()
+        self.assertEqual(('owner', self.alternate.parent), (result.code, result.path))
+        self.assertFalse(self.receipt.exists() or self.alternate.exists())
+
+    def test_acl_write_mask_does_not_relax_path_checks(self):
+        self.shared_parent()
+        if not shutil.which('setfacl'):
+            self.skipTest('setfacl unavailable')
+        self.local.chmod(0o755)
+        for value in ('m::rwx', f'g:{os.getegid()}:rwx'):
+            result = subprocess.run(['setfacl', '-m', value, str(self.local)], capture_output=True)
+            if result.returncode:
+                self.skipTest('test filesystem does not support POSIX ACLs')
+            self.assertEqual('alternate', self.sync().code)
+            self.assertFalse(self.primary.exists())
+            self.store.reset(self.key)
+            self.assertIsNone(self.sync())
+            self.save()
+
+    def test_alternate_preserves_other_consumers_and_foreign_files(self):
+        self.shared_parent()
+        pin = self.root / 'config/xfce4/panel/launcher-1/pin.desktop'
+        pin.parent.mkdir(parents=True)
+        pin.write_text(f'[Desktop Entry]\nIcon={self.copies[1]}\n')
+        self.assertEqual(Issue('consumer', pin), self.sync())
+        pin.unlink()
+        self.assertEqual('alternate', self.sync().code)
+        self.copies[0].write_bytes(b'changed')
+        self.store.reset(self.key)
+        self.assertEqual('conflict', self.sync())
+        self.assertEqual(b'changed', self.copies[0].read_bytes())
+        self.assertFalse(self.copies[1].exists())
+
+    def test_alternate_journal_cannot_redirect_recovery(self):
+        self.shared_parent()
+        with self.store._directory(write=True) as fd:
+            item = Overrides(fd, self.key)
+            with patch.object(item, '_recover', side_effect=OSError()), self.assertRaises(OSError):
+                item.publish('Demo', 'binding', 'red', image())
+            original = self.receipt.read_bytes()
+            for record in ('root', 'pending'):
+                data = json.loads(original)
+                if record == 'root':
+                    data['root'] = str(self.root / 'unrelated')
+                else:
+                    data['pending']['folder'] = str(folder('16'))
+                self.receipt.write_text(json.dumps(data))
+                with self.assertRaises(MenuError):
+                    Overrides(fd, self.key)
+            self.receipt.write_bytes(original)
+            Overrides(fd, self.key).withdraw()
+        self.assertFalse(any(p.exists() for p in (*self.copies, self.receipt)))
+
+    def test_replaced_store_is_not_a_valid_journal_destination(self):
+        self.shared_parent()
+        with self.store._directory(write=True) as fd:
+            item = Overrides(fd, self.key)
+            self.data.rename(self.local / 'original')
+            self.data.mkdir(mode=0o700)
+            self.store.directory.mkdir(mode=0o700, parents=True)
+            with self.assertRaises(DirectoryError):
+                item.publish('Demo', 'binding', 'red', image())
+        self.assertFalse(any(p.exists() for p in (*self.copies, self.receipt)))
 
     def test_wait_then_apply_replace_while_closed_and_reset(self):
         self.assertIsNone(self.sync())
@@ -447,7 +666,6 @@ class WindowProbeTest(TestCase):
                 check_profile({b'DISPLAY': b':0', key: b'/one'}, {b'DISPLAY': b':0.0', key: b'/two'})
 
     def test_isolated_probe_failure_carries_a_known_reason_only(self):
-        import subprocess
         from dylathleen.commons.window_icons import Limited, probe
 
         with patch.dict(os.environ, XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='XFCE', DISPLAY=':0',

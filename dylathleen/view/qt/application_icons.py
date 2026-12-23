@@ -410,13 +410,20 @@ class ApplicationIcons(QObject):
         status = self._window_status.get(icon_key(row.model))
         return status.code if isinstance(status, window_icons.Issue) else status
 
-    def window_tooltip(self, row):
+    def window_tooltip(self, row, i18n):
         status = self._window_status.get(icon_key(row.model))
-        return f'<qt>{escape(str(status.path))}</qt>' if isinstance(status, window_icons.Issue) else ''
+        if not isinstance(status, window_icons.Issue):
+            return ''
+        lines = [str(status.path)]
+        if status.details:
+            if status.code == 'alternate':
+                lines.append(i18n['icons.window.writable'])
+            lines.append(status.details)
+        return '<qt>' + '<br>'.join(map(escape, lines)) + '</qt>'
 
     def _window_result(self, key, status):
         code = status.code if isinstance(status, window_icons.Issue) else status
-        if key in self._installed and code in ('waiting', 'ready', 'shared', 'native', 'theme', 'identity',
+        if key in self._installed and code in ('waiting', 'ready', 'alternate', 'shared', 'native', 'theme', 'identity',
                                                 'launcher', 'consumer', 'scan', 'multiple', 'userfile', 'changed'):
             if not self._retry.isActive():
                 self._retry.start(15000)

@@ -15,7 +15,7 @@ from dylathleen.commons.icon_choices import icon_key, _read
 from dylathleen.commons.icons import decode, MAX_LOCAL_BYTES
 from dylathleen.commons.menu_entries import directories, LIMIT, MenuError
 from dylathleen.commons.menu_files import read_at
-from dylathleen.commons.window_files import folder, INSTANCE, Overrides, SIZES, theme
+from dylathleen.commons.window_files import DirectoryError, folder, INSTANCE, Overrides, SIZES, theme, themes
 from dylathleen.commons.window_probe import local_display
 from dylathleen.commons.window_target import identify, same_launcher
 
@@ -24,6 +24,16 @@ from dylathleen.commons.window_target import identify, same_launcher
 class Issue:
     code: str
     path: Path
+    details: str = ''
+
+
+def _ready(current):
+    if current.root == theme():
+        return 'ready'
+    blocked = current.shared
+    if blocked:
+        return Issue('alternate', current.root, f'{blocked.path} ({blocked.details})')
+    return Issue('alternate', current.root)
 
 
 class Limited(ValueError):
@@ -133,7 +143,7 @@ def _consumers(name, target, choice, *, panel_flatpak=False):
         raise Limited('scan', config)
     claimed = {name.casefold(), target.startup.casefold()} - {''}
     icons = {name + suffix for suffix in ('', '.png', '.svg', '.xpm')}
-    icons.update(str(folder(size) / (name + '.png')) for size in SIZES)
+    icons.update(str(folder(size, root) / (name + '.png')) for root in themes() for size in SIZES)
     for root, path, data in desktop_entries(roots, config):
         fields = _FIELD.findall(data.decode())
         for field, raw in fields:
@@ -227,8 +237,8 @@ def _user_icon(name, expected):
     return original
 
 
-def _priority(name, paths, files):
-    expected = {size: str(folder(size) / (name + '.png')) for size in files}
+def _priority(name, paths, current):
+    expected = {size: str(folder(size, current.root) / (name + '.png')) for size in current.files}
     original = _user_icon(name, expected)
     if original:
         # Before publication GTK must actually use this fallback at each unowned size.
@@ -274,7 +284,7 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
         if not choice:
             if name:
                 try:
-                    if any(str(theme()) + '/' in (p or '') for p in probe(name)['paths'].values()):
+                    if any(str(old.root) + '/' in (p or '') for p in probe(name)['paths'].values()):
                         return 'theme'
                 except Limited:
                     pass
@@ -297,8 +307,10 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
             if (_instance(target, state['windows'], previous, candidates) != name or identify(model, choice) != target
                     or target.binding != binding):
                 raise Limited('identity')
-            original = _priority(name, state['paths'], old.files)
+            original = _priority(name, state['paths'], old)
             reason = None
+        except DirectoryError:
+            raise
         except Limited as error:
             reason = error.status
         except MenuError as error:
@@ -319,10 +331,10 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
             try:
                 if len(current.files) == len(SIZES) and current.data.get('digest') == choice.digest:
                     current.verify()
-                    return 'ready'
+                    return _ready(current)
                 current.publish(name, binding, choice.digest, image)
                 after = probe(name)
-                fallback = _priority(name, after['paths'], current.files)
+                fallback = _priority(name, after['paths'], current)
                 if original != fallback:
                     raise Limited('changed', (original or fallback)[0])
                 if _instance(target, after['windows'], name, candidates) != name:
@@ -332,12 +344,14 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
                     current.withdraw()
                     return
                 current.verify()
-                return 'ready'
+                return _ready(current)
             except Exception:
                 current.withdraw()
                 raise
     except Limited as error:
         return error.status
+    except DirectoryError as error:
+        return Issue(error.reason, error.path, error.details)
     except Exception:
         logging.getLogger(__name__).debug('Could not verify window icon files', exc_info=True)
         return 'conflict'

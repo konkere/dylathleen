@@ -846,6 +846,12 @@ class IconPickerTest(IconWindowTest):
             self.icons._window_result(page.key, Issue('launcher', Path('/tmp/a<b.desktop')))
             self.assertIn(page.i18n.current['icons.window.launcher'], page.source.text())
             self.assertIn('a&lt;b.desktop', page.source.toolTip())
+            self.icons._window_result(page.key, Issue('alternate', Path('/tmp/.icons/hicolor'),
+                                                      '/tmp/a<b (UID 1000, GID 1000, 0775)'))
+            self.assertIn(page.i18n.current['icons.window.alternate'], page.source.text())
+            self.assertIn(page.i18n.current['icons.window.writable'], page.source.toolTip())
+            self.assertIn('/tmp/.icons/hicolor', page.source.toolTip())
+            self.assertIn('a&lt;b (UID 1000, GID 1000, 0775)', page.source.toolTip())
             self.icons._window_result(page.key, 'ready')
             self.assertFalse(page.source.toolTip())
             page.cancel.click()

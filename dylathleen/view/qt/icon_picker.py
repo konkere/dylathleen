@@ -322,7 +322,7 @@ class IconPickerPage(WorkspacePage):
             if choice.source == 'drop':
                 location = self.icons.choices.directory / choice.filename
         status = self.icons.window_status(self.row)
-        self.source.setToolTip(self.icons.window_tooltip(self.row))
+        self.source.setToolTip(self.icons.window_tooltip(self.row, self.i18n))
         if status:
             source += ' · ' + self.i18n['icons.window.' + status]
         # A status change can add or remove a line without a resize event.
