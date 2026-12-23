@@ -415,7 +415,7 @@ class ReplacementTest(TestCase):
         from tests.common.test_icon_choices import image
 
         home = self.live.parent.parent / 'profile'
-        self.stack.enter_context(patch.dict(os.environ, XDG_DATA_HOME=str(home)))
+        self.stack.enter_context(patch.dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home)))
         self.stack.enter_context(patch.object(controller, 'AppImageConfigManager', return_value=self.manager.configman))
         self.desktop = home / 'applications' / self.desktop.name
         self.desktop.parent.mkdir(parents=True)

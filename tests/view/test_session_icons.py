@@ -208,20 +208,16 @@ class RecoveryTest(TestCase):
                         image = self.choose(7, color)
                         _, saved = self.store.load('7')
                         self.assertEqual(image, render(saved))
+                        self.assertEqual('direct', self.owner.status[7])
+                        self.assertFalse(self.owner.failures)
+                        self.assertEqual(image, self.x.icon(7))
                         if failure:
-                            self.assertEqual('blocked', self.owner.status[7])
-                            error = self.owner.failures[7]
+                            from dylathleen.commons.window_files import _walk, DirectoryError
+                            with self.assertRaises(DirectoryError) as caught, _walk(data, data, store=True):
+                                pass
+                            error = Blocked.directory(caught.exception)
                             self.assertEqual((failure, str(data)), (error.code, error.path))
                             self.assertIn(f'{share:04o}', error.details)
-                            if failure == 'private':
-                                self.assertIn(str(data.parent), error.details)
-                                self.assertIn('0775', error.details)
-                            self.assertEqual(0, self.x.writes)
-                            self.assertFalse(self.owner.journal.rows or self.x.markers)
-                        else:
-                            self.assertEqual('direct', self.owner.status[7])
-                            self.assertFalse(self.owner.failures)
-                            self.assertEqual(image, self.x.icon(7))
                         self.assertEqual((0o750, parent, share),
                                          tuple(p.stat().st_mode & 0o777 for p in (home, data.parent, data)))
                     self.owner.retain({})
@@ -233,16 +229,16 @@ class RecoveryTest(TestCase):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, XDG_DATA_HOME=tmp + '/.local/share'):
             target = Path(tmp) / 'elsewhere'
             target.mkdir(mode=0o700)
-            link = Path(tmp) / '.local'
-            link.symlink_to(target)
             store = IconChoices()
             self.store = store
             self.restart()
-            self.choose(7, 0xffff0000)
-            error = self.owner.failures[7]
+            link = store.directory.parent
+            link.symlink_to(target)
+            error = storage_issue(store)
             self.assertEqual(('directory', str(link)), (error.code, error.path))
             self.assertIn(f'{link.lstat().st_mode & 0o777:04o}', error.details)
-            self.assertEqual(error, storage_issue(store))
+            with self.assertRaises(OSError):
+                self.choose(7, 0xffff0000)
             self.assertEqual(0, self.x.writes)
 
     def test_direct_failure_classification_and_recovery(self):

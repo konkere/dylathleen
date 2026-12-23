@@ -66,7 +66,7 @@ class WindowFilesTest(TestCase):
         self.assertEqual(b'changed', self.large.read_bytes())
 
     def test_symlink_and_hardlink_cannot_redirect_changes(self):
-        theme().parent.mkdir()
+        theme().parent.mkdir(parents=True)
         theme().symlink_to(self.root)
         with self.assertRaises(OSError):
             self.publish()
@@ -481,8 +481,7 @@ class WindowSyncTest(TestCase):
         self.shared_parent()
         with self.store._directory(write=True) as fd:
             item = Overrides(fd, self.key)
-            self.data.rename(self.local / 'original')
-            self.data.mkdir(mode=0o700)
+            self.store.directory.rename(self.local / 'original')
             self.store.directory.mkdir(mode=0o700, parents=True)
             with self.assertRaises(DirectoryError):
                 item.publish('Demo', 'binding', 'red', image())
@@ -542,6 +541,7 @@ class WindowSyncTest(TestCase):
                                         arch='x86_64', branch='stable', origin='flathub', installed=True)
         self.key = icon_key(self.model)
         self.save()
+        (self.root / 'data').mkdir()  # Keep the mock deployment mtime stable during GTK publication.
         binary = self.root / 'bin/plex-bin'
         binary.parent.mkdir()
         binary.write_bytes(b'fixture')
@@ -655,7 +655,7 @@ class WindowSyncTest(TestCase):
     def test_broken_link_and_higher_priority_theme_are_preserved(self):
         self.save()
         link = theme().parent / 'Demo.png'
-        link.parent.mkdir()
+        link.parent.mkdir(parents=True)
         link.symlink_to(self.root / 'missing')
         self.assertEqual(Issue('userfile', link), self.sync())
         self.assertTrue(link.is_symlink())
@@ -970,7 +970,7 @@ class FlatpakWindowTest(TestCase):
         path = self.root / '.icons/demo.png'
         self.fallback(path)
         extra = theme().parent / path.name
-        extra.parent.mkdir()
+        extra.parent.mkdir(parents=True)
         extra.write_bytes(path.read_bytes())
         self.assertEqual(Issue('userfile', extra), self.sync())
         extra.rename(self.root / 'other')

@@ -847,7 +847,9 @@ class IconPickerTest(IconWindowTest):
             self.icons.choices = IconChoices()
             page = self.open()
             self.drop(page.target, self.original)
-            with patch('dylathleen.session.feedback.statuses', return_value={}):
+            from dylathleen.session.feedback import Blocked
+            with patch('dylathleen.session.feedback.statuses', return_value={}), patch(
+                    'dylathleen.session.feedback.storage_issue', return_value=Blocked('writable', str(root), '0775')):
                 page.save.click()
                 self.finish_choices()
             self.assertTrue(page.finalized)

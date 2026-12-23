@@ -5,12 +5,12 @@ import logging
 import os
 import re
 import stat
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from uuid import uuid4
 
-from dylathleen.commons import menu_files, menu_icons
+from dylathleen.commons import harbor, menu_files, menu_icons
 from dylathleen.commons.menu_entries import ExternalEdit, MenuError
 from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, decode
 from dylathleen.view.core.profile import get_profile
@@ -99,34 +99,50 @@ class IconChoices:
     """Blocking store for workers. Publish complete, immutable copies before the index."""
 
     def __init__(self):
-        self.directory = get_profile().data_dir / 'icons'
+        profile = get_profile()
+        self._fixed = profile.data_dir / 'icons' if profile.preview else None
+
+    @property
+    def directory(self):
+        return self._fixed or harbor.current() / 'icons'
+
+    @directory.setter
+    def directory(self, path):
+        self._fixed = path
 
     @contextmanager
     def _directory(self, *, write=False, create=False, blocking=True):
-        root = self.directory.parent.parent
-        if create:
-            root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+        with (nullcontext() if self._fixed else harbor.guard(create=create, blocking=blocking)):
+            path = self.directory
+            with self.open_at(path, create=create, write=write, blocking=blocking,
+                              legacy=bool(self._fixed)) as fd:
+                if path != self.directory:
+                    raise BlockingIOError('Harbor changed')
+                yield fd
+
+    @staticmethod
+    @contextmanager
+    def open_at(path, *, create=False, write=False, blocking=True, legacy=False, moving=False):
+        from dylathleen.commons.window_files import _walk, DirectoryError
+
         with ExitStack() as stack:
             try:
-                fd = os.open(root, flags)
-                stack.callback(os.close, fd)
-                for name in (self.directory.parent.name, self.directory.name):
+                if legacy:
+                    # Preview has an independent XDG tree.
                     if create:
-                        try:
-                            os.mkdir(name, 0o700, dir_fd=fd)
-                        except FileExistsError:
-                            pass
-                    fd = os.open(name, flags, dir_fd=fd)
-                    stack.callback(os.close, fd)
-                    info = os.fstat(fd)
-                    if info.st_uid != os.geteuid() or info.st_mode & 0o002:
-                        raise ValueError('Unsafe application data directory')
-            except FileNotFoundError:
-                if create:
-                    raise
-                yield None
-                return
+                        path.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    fd, _, _ = stack.enter_context(_walk(path, path.parent.parent, store=True, create=create))
+                else:
+                    # Never recreate a configured root on a missing volume.
+                    make_root = moving or path.parent == harbor.root({})
+                    fd, _, _ = stack.enter_context(_walk(path, path.parent, create=create,
+                                                         harbor=True, make_root=make_root))
+            except DirectoryError as error:
+                if not create and isinstance(error.__cause__, FileNotFoundError):
+                    if legacy or path.parent == harbor.root({}) or error.path == path:
+                        yield None
+                        return
+                raise
             mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
             fcntl.flock(fd, mode if blocking else mode | fcntl.LOCK_NB)
             yield fd

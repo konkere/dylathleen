@@ -53,12 +53,12 @@ class DirectoryError(OSError):
 
 
 @contextmanager
-def _walk(path, boundary, *, create=False, store=False):
+def _walk(path, boundary, *, create=False, store=False, harbor=False, make_root=False):
     """Open from / without following links. Only the journal may cross a shared parent."""
     uid = os.geteuid()
     home = Path.home()
     if (not uid or not home.is_absolute() or home == Path('/') or '..' in path.parts
-            or not boundary.is_relative_to(home) or not path.is_relative_to(boundary)):
+            or (not harbor and not boundary.is_relative_to(home)) or not path.is_relative_to(boundary)):
         raise DirectoryError('directory', boundary)
     flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
     with ExitStack() as stack:
@@ -72,7 +72,9 @@ def _walk(path, boundary, *, create=False, store=False):
         for part in path.parts[1:]:
             current /= part
             try:
-                if create and current != boundary and current.is_relative_to(boundary):
+                if create and ((current != boundary or make_root) and current.is_relative_to(boundary)
+                               or not harbor and current != home and current.is_relative_to(home)
+                               and boundary.is_relative_to(current)):
                     try:
                         os.mkdir(part, 0o700, dir_fd=fd)
                         os.fsync(fd)
@@ -90,6 +92,8 @@ def _walk(path, boundary, *, create=False, store=False):
             info = os.fstat(fd)
             if info.st_uid not in (owner, uid) or (current.is_relative_to(boundary) and info.st_uid != uid):
                 raise DirectoryError('owner', current, info)
+            if harbor and current.is_relative_to(boundary) and info.st_mode & 0o022:
+                raise DirectoryError('writable', current, info)
             if info.st_uid == uid and not info.st_mode & 0o077:
                 private = True
             if not private and info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
@@ -110,8 +114,11 @@ def _walk(path, boundary, *, create=False, store=False):
 
 
 def _check_store(fd):
-    directory = IconChoices().directory
-    with _walk(directory, directory.parent.parent, store=True) as (current, _, shared):
+    store = IconChoices()
+    directory = store.directory
+    legacy = bool(store._fixed)
+    with _walk(directory, directory.parent.parent if legacy else directory.parent,
+               store=legacy, harbor=not legacy) as (current, _, shared):
         if not os.path.sameopenfile(current, fd):
             raise DirectoryError('directory', directory)
         return shared
@@ -152,7 +159,17 @@ class Overrides:
         self.fd = fd
         self.key = key
         self.path = journal(key)
-        self.shared = _check_store(fd)
+        _check_store(fd)
+        # Publication still depends on the GTK data root, independently
+        # of the location of our private index and original PNGs.
+        data = theme().parent.parent
+        try:
+            with _walk(data, data, store=True) as (_, _, self.shared):
+                pass
+        except DirectoryError as error:
+            if not isinstance(error.__cause__, FileNotFoundError):
+                raise
+            self.shared = None
         try:
             self.data = json.loads(_read(fd, self.path, 65536))
             self.recorded = True

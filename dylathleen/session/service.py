@@ -234,7 +234,10 @@ class Session:
     def watch_files(self):
         paths = {Path(self.manager.file_path): 'config', override(): 'config'}
         if self.allowed and self.prefs.get('icons') is True:
-            paths[self.store.directory / 'choices-v1.json'] = 'icons'
+            try:
+                paths[self.store.directory / 'choices-v1.json'] = 'icons'
+            except (OSError, ValueError):
+                LOG.warning('Cannot watch icon store')
         if self.checks:
             paths.update({Path(TRAY_CHECK_FILE): 'marker', self.scope.directory / 'report.json': 'result',
                           DROP_IN: 'config', Path('/etc/systemd/system/timers.target.wants') / TIMER: 'config'})

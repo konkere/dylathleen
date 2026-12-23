@@ -1,4 +1,5 @@
 import logging
+import os
 from argparse import Namespace
 from time import monotonic
 from pathlib import Path
@@ -28,9 +29,13 @@ class PackageWindowTest(TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        home = patch.dict(os.environ, HOME=folder.name)
+        home.start()
+        self.addCleanup(home.stop)
         for module in ("view.qt.qt_utils", "view.qt.inventory_snapshot", "commons.icon_choices"):
             profile = patch(f"dylathleen.{module}.get_profile")
             paths = profile.start().return_value
+            paths.preview = False
             paths.config_dir = paths.cache_dir = paths.data_dir = Path(folder.name)
             self.addCleanup(profile.stop)
         settings = patch('dylathleen.view.qt.inspector.QSettings')
