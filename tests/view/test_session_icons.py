@@ -85,3 +85,136 @@ class IconTest(TestCase):
         x._replace.assert_not_called()
         x.lib.xcb_ungrab_server.assert_called_once()
         x.lib.xcb_flush.assert_called_once()
+
+
+class FakeWindows:
+    def __init__(self):
+        self.icons = {7: BLUE, 8: None}
+        self.markers = {}
+        self.pid = lambda xid: 42
+        self.server = lambda: [11, 12, 13]
+        self.icon = self.icons.get
+        self.marker = self.markers.get
+        self.fits = lambda data: True
+        self.writes = 0
+
+    def exchange(self, xid, pid, marker, current, generation, replacement):
+        if self.marker(xid) != marker or self.icon(xid) != current or self.pid(xid) != pid:
+            raise Unavailable()
+        self.markers[xid] = generation
+        self.icons[xid] = replacement
+        self.writes += 1
+
+
+class RecoveryTest(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.scope = SimpleNamespace(directory=Path(tmp.name), key='session')
+        env = patch.dict(os.environ, HOME=tmp.name, XDG_DATA_HOME=tmp.name + '/data')
+        env.start()
+        self.addCleanup(env.stop)
+        self.store = IconChoices()
+        self.x = FakeWindows()
+        check = patch('dylathleen.session.overrides.process', return_value=(1, 2))
+        self.process = check.start()
+        self.addCleanup(check.stop)
+        self.restart()
+
+    def restart(self):
+        from dylathleen.session.overrides import Overrides
+        self.owner = Overrides(self.x, self.scope, self.store)
+
+    def choose(self, xid, color, confirm=lambda *_: True):
+        image = QImage(32, 32, QImage.Format_ARGB32)
+        image.fill(color)
+        key = str(xid)
+        choice = self.store.save(key, image, 'test', 'color')
+        self.owner.update(xid, dict(pid=42, start=63, key=key, digest=choice.digest), confirm)
+        return render(image)
+
+    def test_independent_icons_exact_rollback_and_absence(self):
+        self.choose(7, 0xffff0000)
+        green = self.choose(8, 0xff00ff00)
+        red = self.choose(7, 0xffff9900)
+        self.assertEqual({7: red, 8: green}, self.x.icons)
+        self.restart()
+        self.owner.retain({'8': 'keep'})
+        self.assertEqual({7: BLUE, 8: green}, self.x.icons)
+        self.owner.retain({})
+        self.assertEqual({7: BLUE, 8: None}, self.x.icons)
+        self.assertEqual({'restored', 'deferred'}, set(self.owner.restored.values()))
+        self.assertFalse(any(self.owner.journal.path.iterdir()))
+
+    def test_client_wins_across_events_restart_and_reset(self):
+        self.choose(7, 0xffff0000)
+        self.x.icons[7] = GREEN
+        for _ in range(3):
+            self.choose(7, 0xffff0000)
+            self.assertEqual('dynamic', self.owner.status[7])
+            self.restart()
+        self.assertEqual(1, self.x.writes)
+        self.owner.retain({})
+        self.assertEqual(GREEN, self.x.icon(7))
+        self.choose(7, 0xffff0000)
+        self.x.icons[7] = BLUE
+        self.choose(7, 0xff123456)
+        self.owner.retain({})
+        self.assertEqual(BLUE, self.x.icon(7))
+
+    def test_no_replay_on_other_executable_pid_or_generation(self):
+        self.choose(7, 0xffff0000)
+        self.restart()
+        self.process.return_value = (1, 3)
+        self.owner.retain({})
+        self.process.return_value = (1, 2)
+        self.x.pid = lambda xid: 43
+        self.owner.retain({})
+        self.x.pid = lambda xid: 42
+        self.x.markers[7] = b'other'
+        self.owner.retain({})
+        self.assertEqual(1, self.x.writes)
+        self.assertEqual({'blocked'}, set(self.owner.restored.values()))
+
+    def test_unavailable_or_stale_proof_never_authorizes_a_write(self):
+        self.choose(7, 0xffff0000, lambda *_: False)
+        self.assertEqual('blocked', self.owner.status[7])
+        self.assertEqual(0, self.x.writes)
+        self.x.icons[8] = b'bad'
+        self.choose(8, 0xff00ff00)
+        self.assertEqual('blocked', self.owner.status[8])
+        self.assertEqual(0, self.x.writes)
+
+    def test_crash_either_side_of_marker_icon_commit_and_cleanup(self):
+        class Crash(BaseException):
+            pass
+
+        for step in ('prepare', 'marker', 'icon', 'commit', 'restore'):
+            with self.subTest(step=step):
+                self.x = FakeWindows()
+                self.restart()
+                self.choose(7, 0xffff0000)
+                original = self.x.exchange
+
+                def interrupted(xid, pid, marker, current, generation, replacement):
+                    if step == 'marker':
+                        self.x.markers[xid] = generation
+                    elif step == 'icon':
+                        original(xid, pid, marker, current, generation, replacement)
+                    raise Crash()
+
+                if step == 'marker':
+                    self.owner.retain({})
+                if step in ('prepare', 'marker', 'icon'):
+                    with patch.object(self.x, 'exchange', interrupted), self.assertRaises(Crash):
+                        self.choose(7, 0xff00ff00)
+                else:
+                    self.choose(7, 0xff00ff00)
+                    if step == 'restore':
+                        with patch.object(self.owner.journal, 'forget', side_effect=Crash), self.assertRaises(Crash):
+                            self.owner.retain({})
+                self.restart()
+                self.owner.retain({})
+                self.assertEqual(BLUE, self.x.icon(7))
+                self.assertIsNone(self.x.marker(7))
+                self.assertFalse(self.owner.journal.rows)

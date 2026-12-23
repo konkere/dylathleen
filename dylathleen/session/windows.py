@@ -1,4 +1,4 @@
-"""Event-driven, read-only window decisions for the session owner."""
+"""Event-driven window tracking and reversible icon choices for the session owner."""
 import json
 import struct
 import sys
@@ -7,7 +7,8 @@ from pathlib import Path
 from PyQt5.QtCore import QProcess, QTimer
 
 from dylathleen.session.identity import Installation, identify, stamp
-from dylathleen.session.x11 import Unavailable, X11
+from dylathleen.session.x11 import MARK, Unavailable, X11
+from dylathleen.session.overrides import Overrides
 
 DESTROY, UNMAP, MAP, PROPERTY = 17, 18, 19, 28
 CLIENTS = '_NET_CLIENT_LIST'
@@ -42,17 +43,19 @@ def inspect(x, xid, installations, choices):
 
 
 class Windows:
-    def __init__(self, display, watch):
+    def __init__(self, display, watch, scope=None, store=None):
         self.display = display
         self.watch = watch
         self.x = X11(display)
+        self.overrides = Overrides(self.x, scope, store) if scope and self.x.xres else None
         self.root_atoms = {self.x.atoms[name] for name in (CLIENTS, WM)}
         self.client_atoms = {self.x.atoms[name] for name in
-                             (TYPE, STATE, 'WM_CLASS', 'WM_TRANSIENT_FOR', 'WM_HINTS', '_NET_WM_ICON', '_NET_WM_PID')}
+                             (TYPE, STATE, 'WM_CLASS', 'WM_TRANSIENT_FOR', 'WM_HINTS', '_NET_WM_ICON', '_NET_WM_PID', MARK)}
         self.clients = set()
         self.pending = set()
         self.results = {}
         self.paths = set()
+        self.stamps = {}
         self.choices = {}
         self.entries = []
         self.errors = []
@@ -71,6 +74,10 @@ class Windows:
         self.x.subscribe(self.x.root)
         display.handle = self.event
         self.snapshot()
+        if self.overrides:
+            for xid in list(self.overrides.journal.rows):
+                if not self.subscribe(xid, True):
+                    self.overrides.forget(xid)
         display.read()
 
     def schedule(self):
@@ -97,6 +104,8 @@ class Windows:
             xid = struct.unpack_from('=I', data, 8)[0]
             self.results.pop(xid, None)
             if event == DESTROY:
+                if self.overrides:
+                    self.overrides.forget(xid)
                 self.clients.discard(xid)
                 self.pending.discard(xid)
                 self.rescan = True
@@ -133,7 +142,8 @@ class Windows:
             self.results.clear()
             self.pending.update(clients)
         for xid in self.clients - clients:
-            self.subscribe(xid, False)
+            if not self.overrides or xid not in self.overrides.journal.rows:
+                self.subscribe(xid, False)
             self.results.pop(xid, None)
         for xid in clients - self.clients:
             if self.subscribe(xid, True):
@@ -150,13 +160,22 @@ class Windows:
             # Yield between batches even when the initial client list is large.
             for _ in range(min(24, len(self.pending))):
                 xid = self.pending.pop()
-                self.results[xid] = inspect(self.x, xid, self.entries, self.choices)
+                reason, proof = inspect(self.x, xid, self.entries, self.choices)
+                self.results[xid] = reason, proof
+                if self.overrides:
+                    if proof:
+                        self.overrides.update(xid, proof, self.before_write)
+                    elif (not self.errors and reason in ('unmatched', 'unselected', 'non-task', 'dock')
+                          and xid in self.overrides.journal.rows):
+                        self.overrides.restore(self.overrides.journal.rows[xid])
             if self.pending:
                 self.schedule()
         # Waiting for replies can have drained the socket into XCB's internal queue.
         self.display.read()
 
     def configure(self, choices, force=False):
+        if self.overrides:
+            self.overrides.retain(choices)
         if choices == self.choices and not force:
             return
         changed = self.choices.keys() != choices.keys()
@@ -213,6 +232,7 @@ class Windows:
             try:
                 data = json.loads(bytes(process.readAllStandardOutput()))
                 self.paths = set(map(Path, data['paths']))
+                self.stamps = {Path(p): value for p, value in data['paths'].items()}
                 self.entries = [Installation(**item) for item in data['entries']]
                 self.errors = data['errors']
                 self.watch()
@@ -235,6 +255,10 @@ class Windows:
             return False
         return inspect(self.x, xid, self.entries, self.choices) == ('eligible', proof)
 
+    def before_write(self, xid, proof):
+        return (all(stamp(path) == value for path, value in self.stamps.items())
+                and self.confirm(xid, proof))
+
     def report(self):
         # Fixed-size diagnostic reply for a local, authenticated peer only.
         rows = {}
@@ -243,6 +267,8 @@ class Windows:
             if proof and not self.confirm(xid, proof):
                 reason, proof = 'changed', None
             row = dict(reason=reason, **(proof or {}))
+            if proof and self.overrides:
+                row['icon'] = self.overrides.status.get(xid, 'blocked')
             remaining -= len(json.dumps(row)) + 20
             if remaining < 0:
                 break
@@ -258,6 +284,8 @@ class Windows:
         self.retry.stop()
         self.timeout.stop()
         self.display.handle = None
+        if self.overrides:
+            self.overrides.retain({})
         if self.worker:
             process, self.worker = self.worker, None
             process.kill()

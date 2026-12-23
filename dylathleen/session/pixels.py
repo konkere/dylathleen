@@ -1,5 +1,6 @@
 """Lossless originals and bounded CARDINAL/32 replacements in native XCB byte order."""
 import struct
+from contextlib import contextmanager
 from hashlib import sha256
 
 from PyQt5.QtCore import Qt
@@ -47,7 +48,8 @@ def render(image):
     return bytes(data)
 
 
-def selected(store, key, digest):
+@contextmanager
+def committed(store, key, digest):
     # Read a committed choice under a shared lock. Never recover, publish or
     # touch a menu transaction in the session owner.
     with store._directory(blocking=False) as fd:
@@ -57,6 +59,11 @@ def selected(store, key, digest):
         choice = IconChoice(**store._read_index(fd)[key])
         if choice.digest != digest:
             raise Unavailable()
+        yield fd, choice
+
+
+def selected(store, key, digest):
+    with committed(store, key, digest) as (fd, choice):
         data = _read(fd, choice.filename, MAX_LOCAL_BYTES)
         if not data.startswith(b'\x89PNG\r\n\x1a\n') or sha256(data).hexdigest() != digest:
             raise Unavailable()

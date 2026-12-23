@@ -1,0 +1,136 @@
+"""Own only verified changes to an individual task's _NET_WM_ICON."""
+from dataclasses import replace
+from pathlib import Path
+from secrets import token_hex
+
+from dylathleen.session.identity import client, same_session
+from dylathleen.session.journal import Journal, Record, fingerprint
+from dylathleen.session.pixels import committed, selected, validate
+from dylathleen.session.x11 import Unavailable
+
+FAILURES = (Unavailable, OSError, ValueError, TypeError, KeyError, StopIteration, IndexError)
+
+
+def token(key):
+    return fingerprint(key.encode())
+
+
+def process(pid, ticks):
+    proc = Path('/proc') / str(pid)
+    start, path, identity = client(proc)
+    if start != ticks or not same_session(proc, path.startswith('/app/')):
+        raise Unavailable()
+    return identity
+
+
+class Overrides:
+    def __init__(self, x, scope, store):
+        self.x = x
+        self.store = store
+        self.journal = Journal(scope, x.server())
+        self.status = {}
+        self.restored = {}
+
+    def live(self, row):
+        if (self.x.pid(row.xid) != row.pid or
+                process(row.pid, row.start) != (row.device, row.inode)):
+            raise Unavailable()
+
+    def forget(self, xid):
+        self.status.pop(xid, None)
+        try:
+            self.journal.forget(xid)
+        except OSError:
+            self.status[xid] = 'blocked'
+
+    def restore(self, row):
+        # The installation may have just been removed. Only the exact original
+        # process, executable and window generation can receive its own bytes.
+        xid = row.xid
+        try:
+            self.live(row)
+            marker = self.x.marker(xid)
+            current = self.x.icon(xid)
+            if marker != row.generation.encode():
+                if marker is None and current == row.original:
+                    self.forget(xid)
+                return 'blocked'
+            ours = not row.yielded and fingerprint(current) in (row.expected, row.previous)
+            self.live(row)
+            self.x.exchange(xid, row.pid, marker, current, None, row.original if ours else current)
+            self.forget(xid)
+            if not ours:
+                return 'dynamic'
+            return 'restored' if row.original is not None else 'deferred'
+        except FAILURES:
+            return 'blocked'
+
+    def retain(self, choices):
+        wanted = {token(key) for key in choices}
+        results = {}
+        for row in list(self.journal.rows.values()):
+            if row.key not in wanted:
+                outcome = self.restore(row)
+                results.setdefault(row.key, set()).add(outcome)
+        for key, outcomes in results.items():
+            self.restored[key] = next(s for s in ('blocked', 'dynamic', 'deferred', 'restored') if s in outcomes)
+        for key in wanted:
+            self.restored.pop(key, None)
+
+    def update(self, xid, proof, confirm):
+        try:
+            self.status[xid] = self.apply(xid, proof, confirm)
+        except FAILURES:
+            self.status[xid] = 'blocked'
+
+    def apply(self, xid, proof, confirm):
+        key, digest = proof['key'], proof['digest']
+        owner = token(key)
+        row = self.journal.rows.get(xid)
+        pid, ticks = proof['pid'], proof['start']
+        marker = self.x.marker(xid)
+        current = self.x.icon(xid)
+        validate(current)
+        if not self.x.fits(current):
+            raise Unavailable()
+        actual = fingerprint(current)
+        if row:
+            self.live(row)
+            if (row.pid, row.start, row.key) != (pid, ticks, owner):
+                raise Unavailable()
+            if marker != row.generation.encode():
+                # Crash after preparing the first write, before placing its tag.
+                if marker is not None or not row.previous or current != row.original:
+                    raise Unavailable()
+            elif not row.yielded and actual == row.expected:
+                if row.previous:
+                    row = replace(row, previous='')
+                    self.journal.save(row)
+                if row.choice == digest:
+                    return 'direct'
+            elif row.yielded or actual != row.previous:
+                if not row.yielded:
+                    row = replace(row, yielded=True, previous='')
+                    self.journal.save(row)
+                if row.choice == digest:
+                    return 'dynamic'
+                # A new explicit choice supersedes our yield. The client's
+                # latest version now becomes the original for this generation.
+                row = replace(row, original=current)
+        elif marker is not None:
+            raise Unavailable()
+
+        replacement = selected(self.store, key, digest)
+        if not self.x.fits(replacement):
+            raise Unavailable()
+        device, number = process(pid, ticks)
+        next_row = Record(xid, pid, ticks, device, number, owner, row.generation if row else token_hex(16),
+                          row.original if row else current, digest, fingerprint(replacement), actual)
+        self.journal.save(next_row)
+        with committed(self.store, key, digest):
+            if not confirm(xid, proof):
+                raise Unavailable()
+            self.live(next_row)
+            self.x.exchange(xid, pid, marker, current, next_row.generation.encode(), replacement)
+        self.journal.save(replace(next_row, previous=''))
+        return 'direct'

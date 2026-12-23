@@ -4,6 +4,7 @@ import configparser
 import json
 import logging
 import os
+import signal
 import socket
 import sys
 from pathlib import Path
@@ -234,16 +235,18 @@ class Session:
         self.watch.set(paths)
 
     def observe(self, choices, force=False):
-        if choices:
+        # An interrupted last reset may leave no choices at the next start.
+        journal = self.scope.directory / (self.scope.key + '.windows')
+        if choices or (not self.windows and journal.is_dir() and any(journal.iterdir())):
             from dylathleen.session.windows import Windows
             from dylathleen.session.x11 import Unavailable
             try:
                 if not self.windows:
-                    self.windows = Windows(self.display, self.watch_files)
+                    self.windows = Windows(self.display, self.watch_files, self.scope, self.store)
                 self.windows.configure(choices, force)
-            except Unavailable:
+            except (OSError, ValueError, Unavailable):
                 LOG.warning('Window observation unavailable')
-        elif self.windows:
+        if not choices and self.windows:
             self.windows.close()
             self.windows = None
             self.watch_files()
@@ -255,11 +258,12 @@ class Session:
             self.observe(choices, force)
             self.busy_retries = 0
         except BlockingIOError:
-            self.observe({})
             if self.busy_retries < 7:
                 self.dirty.add('icons')
                 self.reload.start(50 << self.busy_retries)
                 self.busy_retries += 1
+            else:
+                self.observe({})
         except (OSError, ValueError):
             self.observe({})
             LOG.warning('Unreadable icon store')
@@ -386,11 +390,27 @@ def main():
             owner = Session(scope, args)
         except DisplayClosed:
             return
-        QTimer.singleShot(0, owner.start)
-        try:
-            status = app.exec_()
-        finally:
-            owner.close()
+        # Wake the Qt event loop without a polling timer on a normal stop.
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            def terminate():
+                if any(code in (signal.SIGTERM, signal.SIGINT) for code in reader.recv(4096)):
+                    owner.stop()
+
+            writer.setblocking(False)
+            notifier = QSocketNotifier(reader.fileno(), QSocketNotifier.Read)
+            notifier.activated.connect(terminate)
+            previous = signal.set_wakeup_fd(writer.fileno())
+            handlers = {sig: signal.signal(sig, lambda *_: None) for sig in (signal.SIGTERM, signal.SIGINT)}
+            QTimer.singleShot(0, owner.start)
+            try:
+                status = app.exec_()
+            finally:
+                notifier.setEnabled(False)
+                signal.set_wakeup_fd(previous)
+                for sig, handler in handlers.items():
+                    signal.signal(sig, handler)
+                owner.close()
         if status:
             raise SystemExit(status)
 
