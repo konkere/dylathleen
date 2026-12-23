@@ -14,6 +14,8 @@ Use `dylathleen --offline` to open the local inventory, `dylathleen --settings` 
 
 On XFCE/X11 the DEB starts `dylathleen-session` at login. It exits when there is no work. **Settings → General** controls the tray at login and background window icon support independently. Under **Settings → Updates**, choose whether background package checks start when you run `dylathleen-tray` or `dylathleen --tray` (the compatibility default), start at login, or stay off. Showing the tray automatically does not enable checks. Hiding it leaves independently scheduled checks running. The app no longer checks its own GitHub releases. APT and registered deb-get packages keep their normal update paths.
 
+On desktops with a systemd user manager, a temporary service for each X11 session restarts after a crash even if the tray is hidden. Normal shutdown and logout leave it stopped. Four starts within a minute exhaust the automatic restart budget. After resolving the cause, run `dylathleen-session` from the affected desktop to start it again. Without a user manager, the launcher waits for the service and applies the same limit.
+
 ### Upgrading from 0.7.x
 
 Finish any package operations and quit the window and tray. Install the new DEB over the existing package with the same APT command. If you already use the Cloudsmith repository, follow the update instructions below. Start Dylath-Leen again as your regular user. No reset or reimport of managed applications is needed.
