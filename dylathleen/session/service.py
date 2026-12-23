@@ -6,7 +6,6 @@ import logging
 import os
 import socket
 import sys
-import time
 from pathlib import Path
 
 import yaml
@@ -14,7 +13,8 @@ from PyQt5.QtCore import QCoreApplication, QLockFile, QSocketNotifier, Qt, QTime
 
 from dylathleen.commons.icon_choices import IconChoices
 from dylathleen.commons.update_schedule import DROP_IN, TIMER
-from dylathleen.session.display import Display
+from dylathleen.session import recovery
+from dylathleen.session.display import Display, DisplayClosed
 from dylathleen.session.ipc import Scope, launch
 from dylathleen.session.watch import Watch
 from dylathleen.view.core.config import CoreConfigManager
@@ -77,20 +77,39 @@ class Session:
         self.watch = Watch(self.changed)
         self.reload = timer(self.reconcile)
         self.deadline = timer(self.start_check)
-        self.grace = timer(self.idle)
+        self.grace = timer(self.end_grace)
         self.dirty = {'all'}
-        self.checks = self.icons = self.stopping = self.auto = False
+        self.checks = self.icons = self.stopping = False
         self.busy_retries = 0
         self.worker = self.requested = None
         self.reschedule = False
         self.report = {}
-        self.offline = args.offline
-        self.background = not (args.attach or args.icons)
-        if args.attach:
+        self.managed = args.managed
+        self.intent = recovery.Intent(scope, args.activation)
+        previous = self.intent.saved or {}
+        self.offline = previous.get('offline', args.offline)
+        self.background = previous.get('background', not (args.attach or args.icons))
+        self.auto = previous.get('auto', False)
+        self.awaiting_tray = previous.get('tray', args.attach)
+        if not self.awaiting_tray:
+            # A manual tray can hold its lock before it has opened its socket.
+            guard = scope.lock('tray')
+            if guard:
+                guard.close()
+            else:
+                self.awaiting_tray = True
+        if self.awaiting_tray:
             self.grace.start(5000)
 
     def start(self):
         self.reconcile()
+
+    def end_grace(self):
+        if self.awaiting_tray:
+            self.awaiting_tray = False
+            self.changed({'clients'})
+        else:
+            self.idle()
 
     def changed(self, groups):
         self.dirty.update(groups)
@@ -134,6 +153,7 @@ class Session:
         if command in (b'tray', b'auto', b'offline') and not role:
             self.peers[peer] = (reader, command)
             self.grace.stop()
+            self.awaiting_tray = False
             if command != b'offline':
                 self.background = True
                 self.offline = False
@@ -176,15 +196,18 @@ class Session:
     def configure(self):
         roles = {role for _, role in self.peers.values()}
         auto = self.allowed and self.background and self.prefs.get('tray') is True
+        launching = False
         if auto and not self.auto and not roles.intersection({b'tray', b'auto', b'offline'}):
             if not legacy_running(self.scope):
                 self.grace.start(5000)
-                launch('dylathleen-tray', '--session-tray', *(['--offline'] if self.offline else []))
+                launching = launch('dylathleen-tray', '--session-tray', *(['--offline'] if self.offline else []),
+                                   separate_scope=self.managed)
         self.auto = auto
+        self.intent.save(self.background, self.offline, auto, bool(launching or self.awaiting_tray or any(roles)))
         policy = self.prefs.get('updates')
         enabled = ((policy == 'legacy' and b'tray' in roles)
                    or (policy is True and self.allowed and self.background))
-        self.checks = enabled and not self.offline and b'offline' not in roles
+        self.checks = enabled and not self.offline and b'offline' not in roles and not self.awaiting_tray
         if self.checks and legacy_running(self.scope):
             self.checks = False
 
@@ -301,38 +324,41 @@ def main():
     parser = argparse.ArgumentParser()
     for flag in ('attach', 'icons', 'offline', 'reload'):
         parser.add_argument('--' + flag, action='store_true')
+    parser.add_argument('--owner', help=argparse.SUPPRESS)
+    parser.add_argument('--activation', help=argparse.SUPPRESS)
+    parser.add_argument('--managed', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.geteuid() == 0 or os.getenv('XDG_SESSION_TYPE', 'x11') != 'x11':
         return
-    if not args.attach and hidden():
+    if not args.attach and not args.owner and hidden():
         return
     try:
         scope = Scope()
-        for _ in range(10):
-            lock = scope.lock('core')
-            if lock:
-                break
-            if args.attach:
-                return
-            try:
-                with scope.connect(b'icons' if args.icons or args.offline else b'reload') as client:
-                    client.settimeout(1)
-                    client.recv(65536)
-                    return
-            except OSError:
-                time.sleep(0.05)
-        if not lock:
-            return
-        with lock:
-            app = QCoreApplication(sys.argv)
-            owner = Session(scope, args)
-            QTimer.singleShot(0, owner.start)
-            try:
-                app.exec_()
-            finally:
-                owner.close()
     except (OSError, ValueError, KeyError) as error:
-        LOG.warning('Cannot start the session service: %s', error)
+        LOG.warning('Cannot identify the graphical session: %s', error)
+        return
+    if not args.owner:
+        recovery.start(scope, args)
+        return
+    if args.owner != scope.key or not args.activation:
+        LOG.error('Refusing to attach to a different display or profile')
+        return
+    lock = scope.lock('core')
+    if not lock:
+        return
+    with lock:
+        app = QCoreApplication(sys.argv)
+        try:
+            owner = Session(scope, args)
+        except DisplayClosed:
+            return
+        QTimer.singleShot(0, owner.start)
+        try:
+            status = app.exec_()
+        finally:
+            owner.close()
+        if status:
+            raise SystemExit(status)
 
 
 if __name__ == '__main__':

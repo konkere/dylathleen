@@ -56,7 +56,7 @@ class SessionTest(TestCase):
                 for policy in ('legacy', False, True):
                     for role in (None, b'tray', b'auto', b'offline'):
                         with self.subTest(icons=icons, tray=tray, policy=policy, role=role):
-                            owner = Mock(allowed=True, background=True, offline=False, auto=False,
+                            owner = Mock(allowed=True, background=True, offline=False, auto=False, awaiting_tray=False,
                                          peers={1: (None, role)} if role else {},
                                          prefs=dict(icons=icons, tray=tray, updates=policy))
                             launch.reset_mock()

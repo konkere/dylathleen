@@ -10,7 +10,7 @@ import sys
 from hashlib import sha256
 from pathlib import Path
 
-from PyQt5.QtCore import QProcess, QSocketNotifier, QTimer
+from PyQt5.QtCore import QFileSystemWatcher, QProcess, QSocketNotifier, QTimer
 
 from dylathleen.commons.window_probe import local_display
 from dylathleen.view.core.profile import get_profile
@@ -84,9 +84,17 @@ class Scope:
             raise
 
 
-def launch(name, *args):
+def launch(name, *args, separate_scope=False):
     executable = Path(sys.argv[0]).absolute().with_name(name)
-    return os.access(executable, os.X_OK) and QProcess.startDetached(str(executable), list(args))
+    if not os.access(executable, os.X_OK):
+        return False
+    if separate_scope:
+        # Keep the presentation and windows launched from it outside the
+        # service cgroup. Restarting the owner must not kill GUI processes.
+        from dylathleen.session.recovery import RUN
+        return QProcess.startDetached(RUN, ['--user', '--scope', '--collect', '--quiet', '--',
+                                            str(executable), *args])
+    return QProcess.startDetached(str(executable), list(args))
 
 
 def wake(reason, on_status=None):
@@ -134,24 +142,26 @@ def wake(reason, on_status=None):
 
 
 class Subscription:
-    """Keep the tray responsive during login races. Retry a lost owner with bounded backoff."""
+    """Listen for a new owner without polling or overriding a deliberate stop."""
     def __init__(self, scope, tray, offline, automatic):
         self.scope = scope
         self.tray = tray
         self.command = b'offline' if offline else b'auto' if automatic else b'tray'
-        self.attempt = 0
         self.client = None
-        self.connect()
+        self.watcher = QFileSystemWatcher([str(scope.directory)], tray)
+        self.watcher.directoryChanged.connect(lambda: self.connect())
+        self.connect(activate=not automatic)
 
-    def connect(self):
+    def connect(self, activate=False):
+        if self.client:
+            return
         try:
             self.client = self.scope.connect(self.command)
         except OSError:
-            if self.attempt in (0, 4):
+            # Only the initial user action can start an owner. A disconnect
+            # might also be an explicit stop or a manager rate limit.
+            if activate:
                 launch('dylathleen-session', '--attach')
-            if self.attempt < 7:
-                QTimer.singleShot(50 << self.attempt, self.connect)
-                self.attempt += 1
             return
         self.client.setblocking(False)
         self.listener = QSocketNotifier(self.client.fileno(), QSocketNotifier.Read, self.tray)
@@ -162,7 +172,6 @@ class Subscription:
             data = self.client.recv(65536)
             if data:
                 state = json.loads(data)
-                self.attempt = 0
                 self.tray.display_report(state)
                 return
         except (ValueError, OSError):
