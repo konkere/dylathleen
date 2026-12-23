@@ -147,18 +147,20 @@ class IconChoices:
             raise ValueError('Invalid icon index')
         return choices
 
-    def needs_session(self):
+    def session_choices(self):
         """Read only committed demand. Do not recover menu transactions or decode images at login."""
         with self._directory(blocking=False) as fd:
             if fd is None:
-                return False
+                return {}, False
+            selected = {}
             for key, record in self._read_index(fd).items():
                 if key != '_menu_pending' and isinstance(record, dict):
                     try:
-                        IconChoice(**record)
-                        return True
+                        selected[key] = IconChoice(**record).digest
                     except (TypeError, ValueError):
                         continue
+            if selected:
+                return selected, True
             with os.scandir(fd) as entries:
                 for entry in entries:
                     if re.fullmatch(r'\.window-[a-f0-9]{64}\.json', entry.name):
@@ -166,10 +168,13 @@ class IconChoices:
                             data = json.loads(_read(fd, entry.name, 65536))
                             key = data['key'].encode()
                             if entry.name == '.window-' + sha256(key).hexdigest() + '.json':
-                                return True
+                                return {}, True
                         except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
                             continue
-            return False
+            return {}, False
+
+    def needs_session(self):
+        return self.session_choices()[1]
 
     def _index(self, fd):
         choices = self._read_index(fd)

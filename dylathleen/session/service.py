@@ -74,6 +74,7 @@ class Session:
         self.listener = QSocketNotifier(self.server.fileno(), QSocketNotifier.Read)
         self.listener.activated.connect(self.accept)
         self.display = Display(self.stop)
+        self.windows = None
         self.watch = Watch(self.changed)
         self.reload = timer(self.reconcile)
         self.deadline = timer(self.start_check)
@@ -166,6 +167,15 @@ class Session:
         elif command == b'check' and role in (b'tray', b'auto') and self.checks:
             self.requested = self.report.get('generation', 0)
             self.changed({'manual'})
+        elif command == b'windows' and not role:
+            try:
+                report = dict(windows={}, pending=bool(self.dirty & {'all', 'config', 'inventory', 'icons'}))
+                if self.windows and not report['pending']:
+                    report = self.windows.report()
+                peer.send(json.dumps(report).encode())
+            except OSError:
+                pass
+            self.drop(peer)
         elif command == b'status':
             self.send(peer)
         else:
@@ -218,18 +228,40 @@ class Session:
         if self.checks:
             paths.update({Path(TRAY_CHECK_FILE): 'marker', self.scope.directory / 'report.json': 'result',
                           DROP_IN: 'config', Path('/etc/systemd/system/timers.target.wants') / TIMER: 'config'})
+        if self.windows:
+            for path in self.windows.paths:
+                paths.setdefault(path, 'inventory')
         self.watch.set(paths)
 
-    def read_icons(self):
+    def observe(self, choices, force=False):
+        if choices:
+            from dylathleen.session.windows import Windows
+            from dylathleen.session.x11 import Unavailable
+            try:
+                if not self.windows:
+                    self.windows = Windows(self.display, self.watch_files)
+                self.windows.configure(choices, force)
+            except Unavailable:
+                LOG.warning('Window observation unavailable')
+        elif self.windows:
+            self.windows.close()
+            self.windows = None
+            self.watch_files()
+
+    def read_icons(self, force=False):
         try:
-            self.icons = self.allowed and self.prefs.get('icons') is True and self.store.needs_session()
+            choices, self.icons = (self.store.session_choices() if self.allowed and self.prefs.get('icons') is True
+                                   else ({}, False))
+            self.observe(choices, force)
             self.busy_retries = 0
         except BlockingIOError:
+            self.observe({})
             if self.busy_retries < 7:
                 self.dirty.add('icons')
                 self.reload.start(50 << self.busy_retries)
                 self.busy_retries += 1
         except (OSError, ValueError):
+            self.observe({})
             LOG.warning('Unreadable icon store')
 
     def reconcile(self):
@@ -242,8 +274,8 @@ class Session:
             self.preferences()
             self.configure()
         self.watch_files()
-        if config_changed or 'icons' in dirty:
-            self.read_icons()
+        if config_changed or dirty & {'icons', 'inventory'}:
+            self.read_icons(bool(dirty & {'all', 'inventory'}))
         if self.checks:
             other_report = False
             if 'result' in dirty or not was_enabled:
@@ -313,6 +345,8 @@ class Session:
         self.idle()
 
     def close(self):
+        if self.windows:
+            self.windows.close()
         self.watch.close()
         self.display.close()
         self.server.close()

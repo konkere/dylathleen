@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import asdict
 from pathlib import Path
 
-from dylathleen.session.identity import Installation, inode
+from dylathleen.session.identity import Installation, inode, stamp
 
 
 def key(kind, *parts):
@@ -68,6 +68,8 @@ def flatpaks(selected, watch):
                     or active != Path(ref.get_deploy_dir()) or active.name.split('.')[0] != commit):
                 raise ValueError('Stale Flatpak deployment')
             files = active / 'files'
+            if files.is_symlink():
+                raise ValueError('Indirect Flatpak deployment')
             # Include unselected installations so a shared mount cannot become unique by filtering.
             deployments.append(Installation('flatpak', key('flatpak', target.key, ref.get_origin()), str(files),
                                             *inode(files), str(link / 'files')))
@@ -80,6 +82,8 @@ def snaps(selected, watch):
     from dylathleen.gems.snap.snap import SNAP_MOUNTS, INSTANCE, _mount
     from dylathleen.gems.snap.snapd import SnapdClient
 
+    for root in SNAP_MOUNTS:
+        watch(root / '*')
     for item in selected:
         if len(item) == 3 and INSTANCE.fullmatch(item[0]):
             for root in SNAP_MOUNTS:
@@ -223,16 +227,21 @@ LOADERS = {'flatpak': flatpaks, 'snap': snaps, 'bin': bins, 'AppImage': images, 
 
 
 def collect(keys):
-    entries, paths, errors = [], set(), []
+    entries, paths, errors = [], {}, []
+
+    def watch(path):
+        if str(path) not in paths:
+            paths[str(path)] = stamp(path)
+
     for kind, selected in split(keys).items():
         if kind in LOADERS:
             try:
-                records = list(LOADERS[kind](selected, paths.add))
+                records = list(LOADERS[kind](selected, watch))
                 entries.extend(asdict(entry) for entry in records)
             except Exception:
                 # A missing optional backend must not disable unrelated installations.
                 errors.append(kind)
-    return dict(entries=entries, paths=sorted(map(str, paths)), errors=errors)
+    return dict(entries=entries, paths=paths, errors=errors)
 
 
 if __name__ == '__main__':

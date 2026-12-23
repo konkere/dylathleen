@@ -30,7 +30,7 @@ class Watch:
             while path.parent != path:
                 wd = self.lib.inotify_add_watch(self.fd, os.fsencode(path.parent), MASK)
                 if wd >= 0:
-                    names[wd].append((path.name, group))
+                    names[wd].append((None if group == 'inventory' and path.name == '*' else path.name, group))
                     break
                 path = path.parent
         for wd in self.names.keys() - names.keys():
@@ -52,7 +52,7 @@ class Watch:
             if mask & OVERFLOW:
                 groups.add('all')
             for target, group in self.names.get(wd, ()):
-                if (mask & (MOVE_SELF | DELETE_SELF | IGNORED) or name == target
+                if (mask & (MOVE_SELF | DELETE_SELF | IGNORED) or name == target or target is None
                         or (target == 'choices-v1.json' and name.startswith('.window-') and name.endswith('.json'))):
                     groups.add(group)
         if groups:

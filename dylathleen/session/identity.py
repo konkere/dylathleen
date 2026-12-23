@@ -12,6 +12,15 @@ def inode(path):
     return info.st_dev, info.st_ino
 
 
+def stamp(path):
+    # Compare before reading metadata and after installing inotify watches.
+    try:
+        info = (path.parent if path.name == '*' else path).lstat()
+        return [info.st_dev, info.st_ino, info.st_ctime_ns]
+    except OSError:
+        return None
+
+
 def start(proc):
     # comm can contain spaces and parentheses. Field 22 follows the final ')'.
     return int((proc / 'stat').read_bytes().rpartition(b')')[2].split()[19])
@@ -89,8 +98,11 @@ class Installation:
         elif self.kind == 'snap':
             if not binary.is_relative_to(root) or not root.samefile(proc / 'root' / root.relative_to('/')):
                 return False
-            if self.parallel:
+            try:
                 profile = (proc / 'attr/current').read_text().strip()
+            except OSError:
+                profile = ''
+            if self.parallel or profile.startswith('snap.'):
                 if not re.fullmatch(r'snap\.' + re.escape(self.instance) + r'\.[a-zA-Z0-9-]+ \(enforce\)', profile):
                     return False
             relative = binary.relative_to(root)
