@@ -50,6 +50,44 @@ class HarborTest(TestCase):
         self.assertEqual(old, owner.directory)
         self.assertFalse(owner.needs_session())
 
+    def test_return_after_replacement_and_reset_keeps_verified_pixels_but_no_selection(self):
+        from PyQt5.QtCore import Qt
+        red = self.store.save(self.key, image(Qt.red), 'file', 'red')
+        self.store.save(self.key, image(Qt.green), 'file', 'green')
+        self.move()
+        self.assertEqual([], os.listdir(self.default / 'icons'))
+        self.assertTrue((self.new / 'icons' / red.filename).exists())
+        self.store.reset(self.key)
+        harbor_move.save(self.manager, self.manager.get_config(), self.new, str(self.default))
+        self.assertFalse(self.store.needs_session())
+        self.assertEqual([], os.listdir(self.new / 'icons'))
+
+    def test_return_reuses_only_verified_copy_and_preserves_it_on_rollback(self):
+        from dylathleen.commons.icon_choices import _write
+        choice = self.store.save(self.key, image(), 'file', 'red')
+        data = (self.store.directory / choice.filename).read_bytes()
+        with IconChoices.open_at(self.new / 'icons', create=True, moving=True, write=True) as fd:
+            _write(fd, choice.filename, data)
+        existing = self.new / 'icons' / choice.filename
+        inode = existing.stat().st_ino
+        with patch.object(self.manager, 'save_config', side_effect=OSError()), self.assertRaises(OSError):
+            self.move()
+        self.assertEqual(inode, existing.stat().st_ino)
+        self.move()
+        self.assertEqual(inode, existing.stat().st_ino)
+        self.assertEqual(choice, self.store.load(self.key)[0])
+
+    def test_unmarked_identical_png_is_not_adopted(self):
+        choice = self.store.save(self.key, image(), 'file', 'red')
+        target = self.new / 'icons' / choice.filename
+        target.parent.mkdir(parents=True)
+        data = (self.store.directory / choice.filename).read_bytes()
+        target.write_bytes(data)
+        with self.assertRaises(FileExistsError):
+            self.move()
+        self.assertEqual(data, target.read_bytes())
+        self.assertEqual(self.default, harbor.current())
+
     def test_migrate_once_and_do_not_reimport_after_reset(self):
         legacy = IconChoices()
         legacy.directory = self.home / 'dylathleen/icons'

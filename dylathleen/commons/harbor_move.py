@@ -141,8 +141,26 @@ def _trusted(fd, name, limit):
     return stamp, data
 
 
+def _personal(fd, name):
+    if _PNG.fullmatch(name):
+        try:
+            stamp = _check_copy(fd, name, name[:-4])
+            if stamp and not stamp[3] & 0o022 and decode(_read(fd, name, MAX_LOCAL_BYTES)) is not None:
+                return stamp
+        except (OSError, ValueError):
+            pass
+
+
 def _copy(lock, state, source, dest, index):
     old, new = state['old_files'], state['new_files']
+    # Reset/replacement can leave immutable PNGs behind, including copies used
+    # by pinned launchers. Reuse verified pixels only, never merge indexes.
+    existing = {}
+    for name in os.listdir(dest):
+        stamp = _personal(dest, name)
+        if not stamp:
+            raise FileExistsError(str(Path(state['new']) / 'icons' / name))
+        existing[name] = stamp
     choices = [IconChoice(**record) for record in index.values()]
     if source is not None:
         stamp, _ = _trusted(source, _INDEX, _INDEX_LIMIT)
@@ -151,7 +169,10 @@ def _copy(lock, state, source, dest, index):
         for name in os.listdir(source):
             if name.startswith('.menu-conflict-'):
                 raise MenuError()
-            if _WINDOW.fullmatch(name):
+            personal = _personal(source, name)
+            if personal:
+                old[name] = personal
+            elif _WINDOW.fullmatch(name):
                 stamp, data = _trusted(source, name, 65536)
                 row = json.loads(data)
                 if (journal(row['key']) != name or row['root'] not in {str(p) for p in themes()}
@@ -161,9 +182,7 @@ def _copy(lock, state, source, dest, index):
     for choice in choices:
         name = choice.filename
         if name not in old:
-            old[name] = _check_copy(source, name, choice.digest)
-            if not old[name] or decode(_read(source, name, MAX_LOCAL_BYTES)) is None:
-                raise MenuError()
+            raise MenuError()
 
     def prepared(name, stamp):
         # Record the inode before making it visible under its final name.
@@ -176,9 +195,10 @@ def _copy(lock, state, source, dest, index):
         current, data = _trusted(source, name, MAX_LOCAL_BYTES)
         if current != stamp:
             raise MenuError()
-        _write(dest, name, data, prepared=prepared)
+        if name not in existing:
+            _write(dest, name, data, prepared=prepared)
         copied, check = menu_files.read_at(dest, name, MAX_LOCAL_BYTES)
-        if check != data or copied != new[name]:
+        if check != data or copied != existing.get(name, new.get(name)):
             raise MenuError()
         if _PNG.fullmatch(name) and _check_copy(dest, name, name[:-4]) != copied:
             raise MenuError()
@@ -207,8 +227,6 @@ def _move(lock, manager, config, old, new, *, legacy=False):
                 _trusted(source, _INDEX, _INDEX_LIMIT)
             index = IconChoices()._index(source)
             with IconChoices.open_at(new / 'icons', create=True, moving=True, write=True, blocking=False) as dest:
-                if os.listdir(dest):
-                    raise FileExistsError(str(new / 'icons'))
                 state.update(old_id=_identity(source) if source is not None else None, new_id=_identity(dest))
                 _copy(lock, state, source, dest, index)
                 if source is not None:
