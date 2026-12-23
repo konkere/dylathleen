@@ -20,9 +20,10 @@ tar -cf "$stage/code.tar" --null -T "$stage/files"
 rm "$stage/files"
 tar -xf "$stage/code.tar" -C "$lib"
 rm "$stage/code.tar"
-for command in dylathleen dylathleen-tray dylathleen-cli dylathleend; do
+for command in dylathleen dylathleen-tray dylathleen-session dylathleen-cli dylathleend; do
     case "$command" in
         dylathleen) entry='from dylathleen.app import main' ;;
+        dylathleen-session) entry='from dylathleen.session.service import main' ;;
         dylathleen-tray) entry='from dylathleen.app import tray as main' ;;
         dylathleend) entry='import os
 os.environ.clear()
@@ -40,6 +41,7 @@ main()
 LAUNCH
     chmod 755 "$stage/usr/bin/$command"
 done
+install -Dm644 packaging/dylathleen-session.desktop "$stage/etc/xdg/autostart/dylathleen-session.desktop"
 for file in dylathleen/desktop/*.desktop; do
     install -Dm644 "$file" "$stage/usr/share/applications/${file##*/}"
 done

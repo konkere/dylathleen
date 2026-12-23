@@ -1,5 +1,6 @@
 tray.action.manage=Aplicativos
-tray.action.exit=Sair
+tray.action.exit=Ocultar bandeja
+tray.action.check=Verificar atualizações
 tray.action.about=Sobre
 tray.action.refreshing=Atualizando
 tray.settings=Configurações

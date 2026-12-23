@@ -1,5 +1,6 @@
 tray.action.manage=Aplicacions
-tray.action.exit=Surt
+tray.action.exit=Amaga la safata
+tray.action.check=Cerca actualitzacions
 tray.action.about=Quant a
 tray.action.refreshing=S’està actualitzant
 tray.settings=Configuració

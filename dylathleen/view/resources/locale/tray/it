@@ -1,5 +1,6 @@
 tray.action.manage=Applicazioni
-tray.action.exit=Esci
+tray.action.exit=Nascondi icona
+tray.action.check=Cerca aggiornamenti
 tray.action.about=Informazioni
 tray.action.refreshing=Aggiornamento in corso
 tray.settings=impostazioni

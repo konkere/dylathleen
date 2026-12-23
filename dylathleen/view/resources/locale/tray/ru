@@ -1,5 +1,6 @@
 tray.action.manage=Приложения
-tray.action.exit=Выход
+tray.action.exit=Скрыть трей
+tray.action.check=Проверить обновления
 tray.action.about=О программе
 tray.action.refreshing=Обновляется
 tray.settings=Настройки

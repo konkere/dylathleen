@@ -102,7 +102,7 @@ class IconChoices:
         self.directory = get_profile().data_dir / 'icons'
 
     @contextmanager
-    def _directory(self, *, write=False, create=False):
+    def _directory(self, *, write=False, create=False, blocking=True):
         root = self.directory.parent.parent
         if create:
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -127,7 +127,8 @@ class IconChoices:
                     raise
                 yield None
                 return
-            fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+            fcntl.flock(fd, mode if blocking else mode | fcntl.LOCK_NB)
             yield fd
 
     @staticmethod
@@ -145,6 +146,30 @@ class IconChoices:
         if not isinstance(choices, dict):
             raise ValueError('Invalid icon index')
         return choices
+
+    def needs_session(self):
+        """Read only committed demand. Do not recover menu transactions or decode images at login."""
+        with self._directory(blocking=False) as fd:
+            if fd is None:
+                return False
+            for key, record in self._read_index(fd).items():
+                if key != '_menu_pending' and isinstance(record, dict):
+                    try:
+                        IconChoice(**record)
+                        return True
+                    except (TypeError, ValueError):
+                        continue
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    if re.fullmatch(r'\.window-[a-f0-9]{64}\.json', entry.name):
+                        try:
+                            data = json.loads(_read(fd, entry.name, 65536))
+                            key = data['key'].encode()
+                            if entry.name == '.window-' + sha256(key).hexdigest() + '.json':
+                                return True
+                        except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+                            continue
+            return False
 
     def _index(self, fd):
         choices = self._read_index(fd)

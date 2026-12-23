@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Dylath-Leen
+TryExec=/usr/bin/dylathleen-session
+Exec=/usr/bin/dylathleen-session
+OnlyShowIn=XFCE;
+Terminal=false
+StartupNotify=false

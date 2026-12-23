@@ -12,6 +12,7 @@ def read() -> Namespace:
     parser.add_argument('--offline', action="store_true", help='It assumes the internet connection is off')
 
     exclusive_args = parser.add_mutually_exclusive_group()
+    parser.add_argument('--session-tray', action='store_true', help=argparse.SUPPRESS)
     parser.set_defaults(tray=False)
     if not profile.preview:
         exclusive_args.add_argument('--tray', action="store_true", help=f'If {profile.command} should be attached to the system tray.')

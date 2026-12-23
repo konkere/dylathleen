@@ -489,6 +489,8 @@ class ApplicationIcons(QObject):
 
     def _choice_written(self, key, error):
         if error is None or getattr(error, 'personal_saved', False):
+            from dylathleen.session.ipc import wake
+            wake('--icons', lambda status: self.logger.debug('Window icon session active: %s', status['icons']))
             self._window_status.pop(key, None)
             # Do not let a previous load (even of this same path) satisfy the new selection.
             for location, (job, targets) in list(self._pending.items()):

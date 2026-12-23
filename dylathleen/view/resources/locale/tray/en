@@ -1,5 +1,6 @@
 tray.action.manage=Applications
-tray.action.exit=Quit
+tray.action.exit=Hide tray
+tray.action.check=Check for updates
 tray.action.about=About
 tray.action.refreshing=Refreshing
 tray.settings=Settings

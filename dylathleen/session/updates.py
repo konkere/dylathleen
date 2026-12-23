@@ -1,0 +1,216 @@
+"""One package report per profile, shared by every desktop session."""
+import fcntl
+import json
+import logging
+import os
+import shutil
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+from subprocess import CompletedProcess, DEVNULL, PIPE, Popen, SubprocessError, TimeoutExpired
+from tempfile import NamedTemporaryFile
+from typing import List, Optional, Tuple
+
+from PyQt5.QtCore import QProcess, QThread
+
+from dylathleen import __app_name__, DISPLAY_NAME
+from dylathleen.api.abstract.model import PackageUpdate
+from dylathleen.commons.update_schedule import current_minutes
+from dylathleen.view.core.tray_client import TRAY_CHECK_FILE
+from dylathleen.view.util import resource
+from dylathleen.view.util.translation import I18n, get_locale_keys
+
+LOG = logging.getLogger(__name__)
+CLI_NAME = f'{__app_name__}-cli'
+
+
+def get_cli_path() -> str:
+    sibling = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), CLI_NAME)
+    return sibling if os.access(sibling, os.X_OK) else shutil.which(CLI_NAME)
+
+
+def execute(command, lock_fd=None, worker=None):
+    with Popen(command, stdin=DEVNULL, stdout=PIPE, stderr=DEVNULL,
+               pass_fds=() if lock_fd is None else (lock_fd,)) as process:
+        if worker:
+            worker.process = process
+            if worker.isInterruptionRequested():
+                process.kill()
+        try:
+            stdout, _ = process.communicate(timeout=300)
+            return CompletedProcess(command, process.returncode, stdout)
+        except TimeoutExpired:
+            process.kill()
+            raise
+        finally:
+            if worker:
+                worker.process = None
+
+
+def list_updates(logger: logging.Logger, *, lock_fd=None, worker=None) -> Optional[Tuple[List[PackageUpdate], bool, bool]]:
+    cli_path = get_cli_path()
+    if not cli_path:
+        logger.warning('"%s" seems not to be installed', CLI_NAME)
+        return None
+    process = execute([cli_path, 'updates', '-f', 'json', '--with-status', '--system-snapshot'],
+                      lock_fd, worker)
+    if process.returncode:
+        logger.warning('Command "%s updates" returned exit code %s', CLI_NAME, process.returncode)
+        return None
+    try:
+        result = json.loads(process.stdout)
+        incomplete = result['incomplete']
+        review = result.get('review_required', False)
+        if not (isinstance(result['updates'], list) and isinstance(incomplete, bool) and isinstance(review, bool)):
+            raise ValueError
+        updates = []
+        for item in result['updates']:
+            if not isinstance(item['type'], str) or not item['type']:
+                raise ValueError
+            updates.append(PackageUpdate(pkg_id=item['id'], name=item['name'], version=item['version'],
+                                         pkg_type=item['type'], revision=item.get('revision')))
+        return updates, incomplete, review
+    except (ValueError, KeyError, TypeError):
+        logger.warning('Command "%s updates" returned an invalid report', CLI_NAME)
+        return None
+
+
+def translations(locale):
+    folder = resource.get_path('locale/tray')
+    return I18n(*get_locale_keys(locale if isinstance(locale, str) else None, folder), *get_locale_keys('en', folder))
+
+
+def message(state, i18n):
+    summary = f"{i18n['tray.action.manage']} ({DISPLAY_NAME})"
+    if state.get('failed'):
+        return summary + '\n' + i18n['tray.warning.failed']
+    counts = state.get('counts', {})
+    total = sum(counts.values())
+    if total:
+        summary = i18n['notification.update' if total == 1 else 'notification.updates'].format(total)
+        if len(counts) > 1:
+            for kind in sorted(counts, key=str.casefold):
+                summary += f'\n  * {kind} ({counts[kind]})'
+    if state.get('incomplete'):
+        summary += '\n' + i18n['tray.warning.incomplete']
+    if state.get('review'):
+        summary += '\n' + i18n['tray.warning.appimage_review']
+    return summary
+
+
+def report(previous, result):
+    """Distinguish failures and incomplete inventories from a successful empty check."""
+    if result is None:
+        return dict(previous, keys=previous.get('keys', []), failed=True), not previous.get('failed')
+    updates, incomplete, review = result
+    keys = {f'{up.type}:{up.id}:{up.version}' + (f':{up.name}:{up.revision}' if up.revision else '')
+            for up in updates}
+    changed = (keys.difference(previous.get('keys', ())) or (incomplete and not previous.get('incomplete'))
+               or (review and not previous.get('review')))
+    state = dict(keys=sorted(keys) if updates or not incomplete else previous.get('keys', []),
+                 counts=dict(Counter(up.type for up in updates)), incomplete=incomplete, review=review,
+                 updates=[up.as_dict() for up in updates])
+    if not incomplete:
+        state['last_complete'] = state['updates']
+    else:
+        state['last_complete'] = previous.get('last_complete', [])
+    return state, bool(changed)
+
+
+def notify(state, locale):
+    QProcess.startDetached('notify-send', ['-a', DISPLAY_NAME, '-i', __app_name__, '--',
+                                           message(state, translations(locale))])
+
+
+def read_state(path):
+    try:
+        state = json.loads(path.read_bytes())
+        if (isinstance(state, dict) and type(state['generation']) is int
+                and 0 <= state['checked'] <= time.monotonic() and isinstance(state['keys'], list)
+                and all(isinstance(key, str) for key in state['keys'])
+                and isinstance(state.get('counts', {}), dict)
+                and all(type(n) is int and n > 0 for n in state.get('counts', {}).values())):
+            return state
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        LOG.warning('Ignoring unreadable update report')
+    return {}
+
+
+def publish(path, state):
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(json.dumps(state).encode())
+            stream.flush()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+class Check(QThread):
+    """A short-lived worker. Never hold the icon store lock or block Qt on the CLI."""
+
+    def __init__(self, directory, requested=None):
+        super().__init__()
+        self.directory = directory
+        self.requested = requested
+        self.state = {}
+        self.alert = False
+        self.delay = None
+        self.busy = False
+        self.minutes = None
+        self.process = None
+        self.retry_marker = False
+
+    def cancel(self):
+        self.requestInterruption()
+        process = self.process
+        if process:
+            process.kill()
+
+    def run(self):
+        try:
+            with (self.directory / 'updates.lock').open('a') as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    # Normally the atomic publication wakes us first. Recover if the owner dies.
+                    self.busy = True
+                    self.delay = 305
+                    return
+                self.minutes = current_minutes()
+                if not self.isInterruptionRequested():
+                    self.check(lock.fileno())
+        except (OSError, ValueError, SubprocessError):
+            LOG.warning('Could not schedule package updates', exc_info=True)
+            self.delay = 300
+
+    def check(self, fd):
+        path = self.directory / 'report.json'
+        previous = self.state = read_state(path)
+        generation = previous.get('generation', 0)
+        interval = self.minutes * 60
+        remaining = previous.get('checked', 0) + interval - time.monotonic()
+        due = interval and (not previous or remaining <= 0)
+        marker = Path(TRAY_CHECK_FILE)
+        if not (due or self.requested == generation or (interval and marker.is_file())):
+            self.delay = remaining if interval else None
+            return
+        # Consume BEFORE the CLI. All invalidations during this run leave one new marker.
+        marker.unlink(missing_ok=True)
+        try:
+            result = list_updates(LOG, lock_fd=fd, worker=self)
+        except (OSError, ValueError, SubprocessError):
+            LOG.warning('Could not check package updates', exc_info=True)
+            result = None
+        if self.isInterruptionRequested():
+            return
+        state, alert = report(previous, result)
+        state.update(checked=time.monotonic(), generation=generation + 1)
+        publish(path, state)
+        self.state, self.alert = state, alert
+        self.delay = interval or None
+        self.retry_marker = bool(interval and marker.is_file())

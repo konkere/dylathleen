@@ -3,14 +3,13 @@ import json
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from dylathleen.api.abstract.controller import UpdateCheckStatus
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.cli.controller import CLIManager
-from dylathleen.view.qt.systray import TrayIcon, UpdateCheck, list_updates
+from dylathleen.session.updates import Check, list_updates, message, report, translations
 
 
 class UpdateStatusTest(TestCase):
@@ -37,7 +36,7 @@ class UpdateStatusTest(TestCase):
                 payload = json.dumps(dict(updates=[record.as_dict()], incomplete=incomplete))
                 cli.write_text(f"#!/bin/sh\nprintf 'warning\\377' >&2\necho '{payload}'\n")
                 cli.chmod(0o700)
-                with patch('dylathleen.view.qt.systray.get_cli_path', return_value=str(cli)):
+                with patch('dylathleen.session.updates.get_cli_path', return_value=str(cli)):
                     self.assertEqual(([record], incomplete, False), list_updates(Mock()))
 
     def test_tray_rejects_failed_cli_and_invalid_reports(self):
@@ -45,40 +44,38 @@ class UpdateStatusTest(TestCase):
         invalid = ['', 'warning\n' + valid, '[]', '{}', '{"updates": {}, "incomplete": false}',
                    '{"updates": [], "incomplete": "false"}', '{"updates": [], "incomplete": false, "review_required": 1}',
                    '{"updates": [{"type": null, "id": "a", "name": "b", "version": "1"}], "incomplete": false}']
-        with patch('dylathleen.view.qt.systray.get_cli_path', return_value='/tmp/cli'), \
-                patch('dylathleen.view.qt.systray.run') as run:
+        with patch('dylathleen.session.updates.get_cli_path', return_value='/tmp/cli'), \
+                patch('dylathleen.session.updates.execute') as run:
             for code, output in [(1, valid)] + [(0, value) for value in invalid]:
                 with self.subTest(output=output):
                     run.return_value = Mock(returncode=code, stdout=output)
                     self.assertIsNone(list_updates(Mock()))
 
     def test_worker_distinguishes_failure_from_partial_report(self):
-        worker = Mock()
-        worker.isInterruptionRequested.side_effect = [False, False, False, True]
-        with patch('dylathleen.view.qt.systray.current_minutes', return_value=60), \
-                patch('dylathleen.view.qt.systray.os.remove'), \
-                patch('dylathleen.view.qt.systray.list_updates', side_effect=[None, OSError(), ([], True, False)]):
-            UpdateCheck.run(worker)
-        self.assertEqual(2, worker.failed.emit.call_count)
-        worker.signal.emit.assert_called_once_with([], True, False)
+        with TemporaryDirectory() as tmp, patch('dylathleen.session.updates.current_minutes', return_value=60), \
+                patch('dylathleen.session.updates.TRAY_CHECK_FILE', tmp + '/marker'), \
+                patch('dylathleen.session.updates.list_updates', side_effect=[None, OSError(), ([], True, False)]):
+            for generation, alert in enumerate([True, False, True]):
+                worker = Check(Path(tmp), generation)
+                worker.run()
+                self.assertEqual(alert, worker.alert)
+                self.assertEqual(generation < 2, worker.state.get('failed', False))
+            self.assertTrue(worker.state['incomplete'])
 
     def test_tray_failure_preserves_icon_and_deduplicates_until_valid_result(self):
-        tray = Mock(lock_notify=Lock(), last_updates={'Snap:demo:2'}, check_failed=False, check_incomplete=False,
-                    check_review_required=False, update_notification=True,
-                    i18n={'tray.action.manage': 'Manage', 'tray.warning.failed': 'Check failed',
-                          'tray.warning.incomplete': 'Incomplete'})
-        with patch('dylathleen.view.qt.systray.util.notify_user') as notify:
-            TrayIcon.notify_failure(tray)
-            TrayIcon.notify_failure(tray)
-            notify.assert_called_once_with(msg='Manage (Dylath-Leen)\nCheck failed')
-            tray.setIcon.assert_not_called()
-            self.assertEqual({'Snap:demo:2'}, tray.last_updates)
-            TrayIcon.notify_updates(tray, [], True)
-            notify.assert_called_with(msg='Manage (Dylath-Leen)\nIncomplete')
-            TrayIcon.notify_updates(tray, [])
-            self.assertFalse(tray.last_updates)
-            TrayIcon.notify_failure(tray)
-            self.assertEqual(3, notify.call_count)
+        state = {'keys': ['Snap:demo:2']}
+        i18n = translations('en')
+        state, alert = report(state, None)
+        self.assertTrue(alert)
+        self.assertIn(i18n['tray.warning.failed'], message(state, i18n))
+        self.assertFalse(report(state, None)[1])
+        state, alert = report(state, ([], True, False))
+        self.assertTrue(alert)
+        self.assertIn(i18n['tray.warning.incomplete'], message(state, i18n))
+        self.assertEqual(['Snap:demo:2'], state['keys'])
+        state, _ = report(state, ([], False, False))
+        self.assertFalse(state['keys'])
+        self.assertTrue(report(state, None)[1])
 
     def test_tray_snapshot_requires_a_recent_successful_service_report(self):
         from dylathleen.cli.controller import system_snapshot
@@ -109,53 +106,45 @@ class UpdateStatusTest(TestCase):
         manager = GenericSoftwareManager([failed, working], Mock(), CoreConfigManager().get_default_config())
         with redirect_stdout(io.StringIO()) as output:
             CLIManager(manager).list_updates('json', True)
-        with (patch('dylathleen.view.qt.systray.get_cli_path', return_value='/tmp/dylathleen-cli'),
-              patch('dylathleen.view.qt.systray.run', return_value=Mock(returncode=0, stdout=output.getvalue()))):
+        with (patch('dylathleen.session.updates.get_cli_path', return_value='/tmp/dylathleen-cli'),
+              patch('dylathleen.session.updates.execute', return_value=Mock(returncode=0, stdout=output.getvalue()))):
             updates, incomplete, review = list_updates(Mock())
         self.assertTrue(incomplete)
         self.assertFalse(review)
         self.assertEqual(['Editor'], [u.name for u in updates])
-        tray = Mock(lock_notify=Lock(), last_updates=set(), check_incomplete=False,
-                    check_review_required=False, update_notification=False,
-                    i18n={'notification.update': '{} update', 'tray.warning.incomplete': 'Incomplete'})
-        TrayIcon.notify_updates(tray, updates, incomplete, review)
-        tray.setToolTip.assert_called_once_with('1 update\nIncomplete')
+        state, _ = report({}, (updates, incomplete, review))
+        self.assertEqual('1 update\nIncomplete', message(state, {
+            'tray.action.manage': 'Manage', 'notification.update': '{} update', 'tray.warning.incomplete': 'Incomplete'}))
 
     def test_tray_receives_incomplete_check_without_mistaking_it_for_no_updates(self):
-        with patch('dylathleen.view.qt.systray.get_cli_path', return_value='/path with spaces/dylathleen-cli'), \
-                patch('dylathleen.view.qt.systray.run',
+        with patch('dylathleen.session.updates.get_cli_path', return_value='/path with spaces/dylathleen-cli'), \
+                patch('dylathleen.session.updates.execute',
                       return_value=Mock(returncode=0, stdout='{"updates": [], "incomplete": true, "review_required": true}')) as execute:
             self.assertEqual(([], True, True), list_updates(Mock()))
         execute.assert_called_once_with(['/path with spaces/dylathleen-cli', 'updates', '-f', 'json',
-                                         '--with-status', '--system-snapshot'], capture_output=True)
+                                         '--with-status', '--system-snapshot'], None, None)
 
     def test_tray_recognizes_new_snap_revision_with_same_version(self):
-        tray = Mock(lock_notify=Lock(), last_updates={'Snap:runtime:1:gnome:180'}, check_incomplete=False,
-                    check_review_required=False, update_notification=True, i18n={'notification.update': '{} update'})
+        previous = {'keys': ['Snap:runtime:1:gnome:180']}
         result = {'updates': [PackageUpdate('runtime', '1', 'Snap', 'gnome', revision='184').as_dict()],
                   'incomplete': False, 'review_required': False}
-        with patch('dylathleen.view.qt.systray.get_cli_path', return_value='/usr/bin/dylathleen-cli'), \
-                patch('dylathleen.view.qt.systray.run', return_value=Mock(returncode=0, stdout=json.dumps(result))):
+        with patch('dylathleen.session.updates.get_cli_path', return_value='/usr/bin/dylathleen-cli'), \
+                patch('dylathleen.session.updates.execute', return_value=Mock(returncode=0, stdout=json.dumps(result))):
             state = list_updates(Mock())
-        with patch('dylathleen.view.qt.systray.util.notify_user') as notify:
-            TrayIcon.notify_updates(tray, *state)
-            TrayIcon.notify_updates(tray, *state)
-        notify.assert_called_once_with(msg='1 update')
-        self.assertEqual({'Snap:runtime:1:gnome:184'}, tray.last_updates)
+        updated, alert = report(previous, state)
+        self.assertTrue(alert)
+        self.assertEqual(['Snap:runtime:1:gnome:184'], updated['keys'])
+        self.assertFalse(report(updated, state)[1])
 
     def test_tray_notifies_once_when_incomplete_check_becomes_actionable(self):
-        tray = Mock(lock_notify=Lock(), last_updates={'AppImage:demo:2'}, check_incomplete=True,
-                    check_review_required=False, update_notification=True,
-                    i18n={'tray.action.manage': 'Manage', 'tray.warning.incomplete': 'Incomplete',
-                          'tray.warning.appimage_review': 'Review AppImage'})
-
-        with patch('dylathleen.view.qt.systray.util.notify_user') as notify:
-            TrayIcon.notify_updates(tray, [], True, True)
-            TrayIcon.notify_updates(tray, [], True, True)
-
-        notify.assert_called_once_with(msg='Manage (Dylath-Leen)\nIncomplete\nReview AppImage')
-        self.assertEqual({'AppImage:demo:2'}, tray.last_updates)
-        tray.show_manage_window.assert_not_called()
+        state = dict(keys=['AppImage:demo:2'], incomplete=True)
+        result = ([], True, True)
+        updated, alert = report(state, result)
+        self.assertTrue(alert)
+        self.assertFalse(report(updated, result)[1])
+        self.assertEqual(state['keys'], updated['keys'])
+        i18n = translations('en')
+        self.assertIn(i18n['tray.warning.appimage_review'], message(updated, i18n))
 
     def test_gui_warnings_do_not_request_releases(self):
         from dylathleen.view.core.controller import GenericSoftwareManager
@@ -168,9 +157,7 @@ class UpdateStatusTest(TestCase):
 
     def test_registered_debget_update_for_dylathleen_is_an_ordinary_package(self):
         update = PackageUpdate('dylathleen', '1.1.1', 'debget', 'Dylath-Leen')
-        tray = Mock(lock_notify=Lock(), last_updates=set(), check_incomplete=False,
-                    check_review_required=False, update_notification=True, i18n={'notification.update': '{} update'})
-        with patch('dylathleen.view.qt.systray.util.notify_user') as notify:
-            TrayIcon.notify_updates(tray, [update])
-            notify.assert_called_once_with(msg='1 update')
-        self.assertEqual({'debget:dylathleen:1.1.1'}, tray.last_updates)
+        state, alert = report({}, ([update], False, False))
+        self.assertTrue(alert)
+        self.assertEqual('1 available update', message(state, translations('en')))
+        self.assertEqual(['debget:dylathleen:1.1.1'], state['keys'])

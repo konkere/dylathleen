@@ -22,6 +22,13 @@ class CoreConfigManager(YAMLConfigManager):
         current_config = current_config.copy()
         current_config.pop('backup', None)
         YAMLConfigManager.merge_config(base_config, current_config)
+        background = base_config.get('background')
+        if not isinstance(background, dict):
+            background = base_config['background'] = {}
+        for key in ('tray', 'icons'):
+            background[key] = background.get(key) is True
+        if type(background.get('updates')) is not bool and background.get('updates') != 'legacy':
+            background['updates'] = False
         ui = base_config['ui']
         ui['theme'] = workspace_theme_key(ui.get('theme'))
         ui.pop('system_theme', None)
@@ -42,6 +49,7 @@ class CoreConfigManager(YAMLConfigManager):
                 'icon_expiration': 60 * 5
             },
             'locale': None,
+            'background': {'tray': False, 'icons': True, 'updates': 'legacy'},
             'updates': {
                 'periodic_interval': DEFAULT_MINUTES,
             },

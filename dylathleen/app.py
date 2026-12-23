@@ -67,7 +67,7 @@ def main(tray: bool = False):
 
     if tray or bool(args.tray):
         from dylathleen.tray import new_tray_icon
-        app, widget = new_tray_icon(app_config, logger)
+        app, widget = new_tray_icon(app_config, logger, offline=args.offline, automatic=args.session_tray)
     else:
         from dylathleen.manage import new_manage_panel
         app, widget = new_manage_panel(args, app_config, logger)

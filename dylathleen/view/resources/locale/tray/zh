@@ -1,5 +1,6 @@
 tray.action.manage=应用
-tray.action.exit=退出
+tray.action.exit=隐藏托盘图标
+tray.action.check=检查更新
 tray.action.about=关于
 tray.action.refreshing=正在刷新
 tray.settings=设置
