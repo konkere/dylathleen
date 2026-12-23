@@ -223,6 +223,46 @@ class IdentityTest(TestCase):
         (self.proc / 'mountinfo').write_text(f'11 2 0:80 / {mount} ro - ext4 demo ro\n')
         self.check(entries, choices, 'unmatched')
 
+    def test_detached_appimage_server_must_be_linked_to_the_open_mount_and_image(self):
+        image = self.file(self.root / 'one/demo.AppImage')
+        other = self.file(self.root / 'two/demo.AppImage')
+        mount = self.root / '.mount_demo'
+        self.exe.symlink_to(self.file(mount / 'app'))
+        (self.proc / 'root').symlink_to('/')
+        (self.proc / 'mountinfo').write_text(f'11 2 0:80 / {mount} ro - fuse.demo demo ro\n')
+        wrapper = self.proc.parent / '75'
+        server = self.proc.parent / '91'
+        for process in (wrapper, server):
+            (process / 'fd').mkdir(parents=True)
+            for name in ('stat', 'status'):
+                shutil.copy(self.proc / name, process / name)
+        (wrapper / 'exe').symlink_to(self.file(mount / 'wrapper'))
+        (wrapper / 'environ').write_bytes(f'APPDIR={mount}\0APPIMAGE={image}'.encode())
+        (wrapper / 'fd/1023').symlink_to(mount)
+        (wrapper / 'fd/3').symlink_to('pipe:[123]')
+        (server / 'exe').symlink_to(image)
+        (server / 'fd/3').symlink_to(image)
+        (server / 'fd/4').symlink_to('pipe:[123]')
+        (server / 'fd/5').symlink_to('/dev/fuse')
+        entries = [Installation('AppImage', path.parent.name, str(path), *inode(path)) for path in (image, other)]
+        choices = {'one': 'red', 'two': 'green'}
+        self.assertEqual('one', self.check(entries, choices, 'eligible')['key'])
+        for link, wrong in ((server / 'exe', other), (server / 'fd/3', other),
+                            (server / 'fd/4', 'pipe:[321]'), (server / 'fd/5', '/dev/null'),
+                            (wrapper / 'fd/1023', self.root), (wrapper / 'exe', other.parent / 'wrapper')):
+            original = link.readlink()
+            link.unlink()
+            link.symlink_to(wrong)
+            self.check(entries, choices, 'unmatched')
+            link.unlink()
+            link.symlink_to(original)
+        # A direct AppRun can also own the X connection.
+        (wrapper / 'fd').rename(self.proc / 'fd')
+        (self.proc / 'environ').write_bytes(b'DISPLAY=:80\0' + (wrapper / 'environ').read_bytes())
+        self.assertEqual('one', self.check(entries, choices, 'eligible')['key'])
+        (server / 'exe').unlink()
+        self.check(entries, choices, 'unmatched')
+
     def test_inventory_errors_do_not_validate_partial_results(self):
         def broken(*args):
             yield Installation('snap', 'key', '/snap/app', 1, 2)

@@ -56,6 +56,21 @@ def same_display(proc, display, other, flatpak):
     return stat.S_ISSOCK(local.st_mode) and os.path.samestat(local, remote)
 
 
+def environment(proc, names):
+    with (proc / 'environ').open('rb') as stream:
+        data = stream.read(131073)
+    if len(data) > 131072:
+        return {}
+    env = {}
+    for item in data.split(b'\0'):
+        name, _, value = item.partition(b'=')
+        if name in names:
+            if name in env:
+                return {}
+            env[name] = value
+    return env
+
+
 def same_session(proc, flatpak=False):
     # A user manager may have no audit session. A conflicting concrete ID
     # or a different X display always invalidates a match.
@@ -63,38 +78,80 @@ def same_session(proc, flatpak=False):
     there = (proc / 'sessionid').read_bytes().strip()
     if b'4294967295' not in (here, there) and here != there:
         return False
-    with (proc / 'environ').open('rb') as stream:
-        data = stream.read(131073)
-    if len(data) > 131072:
-        return False
-    env = {}
-    for item in data.split(b'\0'):
-        name, _, value = item.partition(b'=')
-        if name in (b'DISPLAY', b'XDG_SESSION_ID'):
-            if name in env:
-                return False
-            env[name] = value
+    env = environment(proc, (b'DISPLAY', b'XDG_SESSION_ID'))
     display = local_display(os.environb.get(b'DISPLAY'))
     session = os.environb.get(b'XDG_SESSION_ID')
     return bool(same_display(proc, display, local_display(env.get(b'DISPLAY')), flatpak)
                 and (not session or env.get(b'XDG_SESSION_ID', session) == session))
 
 
+def runtime_fds(proc):
+    # Only examine descriptors of the AppRun client and matching image runtimes.
+    with os.scandir(proc / 'fd') as entries:
+        for index, entry in enumerate(entries):
+            if index >= 64:
+                break
+            try:
+                yield os.readlink(entry.path), Path(entry.path)
+            except FileNotFoundError:
+                continue
+
+
+def detached_runtime(launcher, mount, image):
+    # Type 2 may daemonize the FUSE server and exec AppRun. The launcher
+    # retains an open mount root (fd 1023) and a pipe to that server.
+    before = client(launcher)
+    if (not Path(before[1]).is_relative_to(mount) or before[2][0] != mount.stat().st_dev
+            or not mount.samefile(launcher / 'fd/1023')):
+        return False
+    expected = {b'APPIMAGE': os.fsencode(image), b'APPDIR': os.fsencode(mount)}
+    if environment(launcher, expected) != expected:
+        return False
+    pipes = {path for path, _ in runtime_fds(launcher) if path.startswith('pipe:[')}
+    if not pipes:
+        return False
+    # No parent PID links a daemonized server to its launcher. Bound discovery
+    # and never read unrelated environments or trust a cached PID.
+    with os.scandir(launcher.parent) as entries:
+        for index, entry in enumerate(entries):
+            if index >= 8192:
+                break
+            if not entry.name.isdecimal():
+                continue
+            try:
+                if entry.stat().st_uid != os.geteuid() or os.readlink(entry.path + '/exe') != str(image):
+                    continue
+                server = Path(entry.path)
+                proof = client(server)
+                fds = dict(runtime_fds(server))
+                if (proof[2] == inode(image) and '/dev/fuse' in fds and str(image) in fds
+                        and fds[str(image)].samefile(image) and pipes.intersection(fds) and client(server) == proof):
+                    return client(launcher) == before and mount.samefile(launcher / 'fd/1023')
+            except (OSError, ValueError, IndexError, StopIteration):
+                continue
+    return False
+
+
 def appdir(proc, binary, image):
-    # A mount name, APPDIR and APPIMAGE are all controlled by the app.
-    # Require a live FUSE mount and the backing image as the runtime parent.
     mount = next((p for p in binary.parents if p.name.startswith('.mount_')), None)
     if mount is None or not binary.samefile(proc / 'exe'):
         return False
     pid = int((proc / 'stat').read_bytes().rpartition(b')')[2].split()[1])
     parent = proc.parent / str(pid)
-    if parent.stat().st_uid != os.geteuid() or not (parent / 'exe').samefile(image):
-        return False
     with (proc / 'mountinfo').open('rb') as stream:
         for line in stream:
             fields, _, fs = line.partition(b' - ')
             if fs.startswith((b'fuse.', b'fuse ')) and fields.split()[4] == os.fsencode(mount):
-                return mount.samefile(proc / 'root' / mount.relative_to('/'))
+                if (not mount.samefile(proc / 'root' / mount.relative_to('/'))
+                        or binary.stat().st_dev != mount.stat().st_dev):
+                    return False
+                if (proc / 'fd/1023').exists():
+                    return detached_runtime(proc, mount, image)
+                if parent.stat().st_uid == os.geteuid() and (parent / 'exe').samefile(image):
+                    return True
+                # Some AppRun wrappers keep the runtime descriptors while a
+                # child on the same mount owns the X connection.
+                return detached_runtime(parent, mount, image)
     return False
 
 
@@ -155,7 +212,7 @@ def identify(pid, installations, choices, *, proc_root=Path('/proc')):
             try:
                 if candidate.owns(proc, binary, executable):
                     matches.append(candidate)
-            except (OSError, RuntimeError, ValueError, IndexError):
+            except (OSError, RuntimeError, ValueError, IndexError, StopIteration):
                 continue
         if len(matches) != 1:
             return ('ambiguous' if matches else 'unmatched'), None
