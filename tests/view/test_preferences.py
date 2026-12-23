@@ -74,6 +74,26 @@ class PreferencesTest(PackageWindowTest):
             self.assertEqual(1, reopened.findChild(QComboBox, 'theme').currentIndex())
             self.assertFalse(reopened.findChild(Switch, 'sys_notify').isChecked())
 
+    def test_session_choices_survive_save_without_changing_notifications_or_interval(self):
+        page = self.open()
+        self.assertEqual('legacy', page.findChild(QComboBox, 'session_updates').currentData())
+        page.findChild(Switch, 'session_icons').click()
+        page.findChild(Switch, 'session_tray').click()
+        page.findChild(QComboBox, 'session_updates').setCurrentIndex(2)
+        with patch('dylathleen.session.ipc.wake') as wake, patch.object(self.window.manager, 'managers', []):
+            page.save()
+            self.assertTrue(page.thread_save_settings.wait(3000))
+            QTest.qWait(50)
+            wake.assert_called_once_with('--reload')
+            self.assertEqual(dict(icons=False, tray=True, updates=False), self.data['background'])
+            self.assertEqual(60, self.data['updates']['periodic_interval'])
+            self.assertTrue(self.data['system']['notifications'])
+            self.window.show_settings()
+            reopened = self.window.current_page
+            self.assertIs(False, reopened.findChild(QComboBox, 'session_updates').currentData())
+            self.assertTrue(reopened.findChild(Switch, 'session_tray').isChecked())
+            self.assertFalse(reopened.findChild(Switch, 'session_icons').isChecked())
+
     def test_font_family_style_and_size_apply_to_live_widgets_and_survive_save(self):
         w = self.window
         self.refresh_installed([FlatpakApplication(id='org.app', name='Application', installed=True,

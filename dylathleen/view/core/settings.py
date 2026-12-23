@@ -199,7 +199,14 @@ class GenericSettingsManager(SettingsController):
                                               file_path=up_path,
                                               allowed_extensions=allowed_exts)
 
-        sub_comps = [FormComponent([select_def_icon, select_up_icon], spaces=False)]
+        prefs = core_config['background']
+        toggles = [self._gen_bool_component(self.i18n['prefs.session.' + key], None, prefs[key], 'session_' + key)
+                   for key in ('tray', 'icons')]
+        policy = new_select(label=self.i18n['prefs.session.updates'], tip=None, id_='session_updates',
+                            opts=[(self.i18n['prefs.session.legacy'], 'legacy', None),
+                                  (self.i18n['prefs.session.login'], True, None),
+                                  (self.i18n['no'], False, None)], value=prefs['updates'])
+        sub_comps = [FormComponent([select_def_icon, select_up_icon, *toggles, policy], spaces=False)]
         return TabComponent(self.i18n['core.config.tab.tray'].capitalize(),
                             PanelComponent(sub_comps, id_='tray'), None, 'core.tray')
 
@@ -399,6 +406,8 @@ class GenericSettingsManager(SettingsController):
         # tray
         if tray is not None:
             tray_form = tray.get_component_by_idx(0, FormComponent)
+            for key in ('tray', 'icons', 'updates'):
+                core_config['background'][key] = tray_form.get_component('session_' + key, SingleSelectComponent).get_selected()
             def_icon_path = tray_form.get_component('def_icon', FileChooserComponent).file_path
             core_config['ui']['tray']['default_icon'] = def_icon_path or None
             up_icon_path = tray_form.get_component('up_icon', FileChooserComponent).file_path

@@ -86,9 +86,9 @@ class LeaveSettingsDialog(QDialog):
 class SettingsPage(WorkspacePage):
     STARTUP_FIELDS = {'locale': (), 'hdpi': ('ui',), 'auto_scale': ('ui',), 'scale_factor': ('ui',)}
     SECTIONS = {
-        'general': ('locale', 'boot.load_apps', 'sys_notify'),
+        'general': ('locale', 'boot.load_apps', 'sys_notify', 'session_tray', 'session_icons'),
         'appearance': ('hdpi', 'auto_scale', 'scalef', 'table_max', 'down_icons', 'def_icon', 'up_icon'),
-        'updates': ('updates_interval',),
+        'updates': ('updates_interval', 'session_updates'),
         'download': ('down_mthread', 'mthread_client', 'download.check_ssl'),
         'backends': (),
         'advanced': ('store_pwd', 'dep_check', 'trim_after_upgrade', 'data_exp', 'icon_exp'),
@@ -385,6 +385,9 @@ class SettingsPage(WorkspacePage):
         self.accepted = True
         self.original = self.appearance.copy()
         config = self.manager.configman.get_config()
+        if any(self.saved_config.get(key) != config.get(key) for key in ('background', 'updates')):
+            from dylathleen.session.ipc import wake
+            wake('--reload')
         restart = self.restart_fields(self.saved_config, config)
         backends_changed = any(page.changed() for key, page in self.forms.items() if key.startswith('backend.'))
         self.manager.apply_config(config)
