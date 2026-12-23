@@ -3,16 +3,13 @@ from dataclasses import replace
 from pathlib import Path
 from secrets import token_hex
 
+from dylathleen.session.feedback import RESET, publish, token
 from dylathleen.session.identity import client, same_session
 from dylathleen.session.journal import Journal, Record, fingerprint
 from dylathleen.session.pixels import committed, selected, validate
 from dylathleen.session.x11 import Unavailable
 
 FAILURES = (Unavailable, OSError, ValueError, TypeError, KeyError, StopIteration, IndexError)
-
-
-def token(key):
-    return fingerprint(key.encode())
 
 
 def process(pid, ticks):
@@ -29,7 +26,7 @@ class Overrides:
         self.store = store
         self.journal = Journal(scope, x.server())
         self.status = {}
-        self.restored = {}
+        self.scope = scope
 
     def live(self, row):
         if (self.x.pid(row.xid) != row.pid or
@@ -72,10 +69,12 @@ class Overrides:
             if row.key not in wanted:
                 outcome = self.restore(row)
                 results.setdefault(row.key, set()).add(outcome)
-        for key, outcomes in results.items():
-            self.restored[key] = next(s for s in ('blocked', 'dynamic', 'deferred', 'restored') if s in outcomes)
-        for key in wanted:
-            self.restored.pop(key, None)
+        if results:
+            outcomes = {key: next(s for s in RESET if s in statuses) for key, statuses in results.items()}
+            try:
+                publish(self.scope, outcomes)
+            except (OSError, ValueError):
+                pass
 
     def update(self, xid, proof, confirm):
         try:

@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from PyQt5.QtGui import QImage
 
 from dylathleen.commons.icon_choices import IconChoices
+from dylathleen.session.feedback import receipt
 from dylathleen.session.journal import Journal, Record, fingerprint
 from dylathleen.session.pixels import render, selected, validate
 from dylathleen.session.x11 import MAX_ICON, Unavailable, X11
@@ -141,9 +142,11 @@ class RecoveryTest(TestCase):
         self.restart()
         self.owner.retain({'8': 'keep'})
         self.assertEqual({7: BLUE, 8: green}, self.x.icons)
+        self.assertEqual('restored', receipt(self.scope, '7', 0))
         self.owner.retain({})
         self.assertEqual({7: BLUE, 8: None}, self.x.icons)
-        self.assertEqual({'restored', 'deferred'}, set(self.owner.restored.values()))
+        self.assertEqual('deferred', receipt(self.scope, '8', 0))
+        self.assertIsNone(receipt(self.scope, '8', float('inf')))
         self.assertFalse(any(self.owner.journal.path.iterdir()))
 
     def test_client_wins_across_events_restart_and_reset(self):
@@ -174,7 +177,7 @@ class RecoveryTest(TestCase):
         self.x.markers[7] = b'other'
         self.owner.retain({})
         self.assertEqual(1, self.x.writes)
-        self.assertEqual({'blocked'}, set(self.owner.restored.values()))
+        self.assertEqual('blocked', receipt(self.scope, '7', 0))
 
     def test_unavailable_or_stale_proof_never_authorizes_a_write(self):
         self.choose(7, 0xffff0000, lambda *_: False)

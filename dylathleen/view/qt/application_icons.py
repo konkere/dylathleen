@@ -22,6 +22,7 @@ from dylathleen.commons.icon_import import import_image
 from dylathleen.commons.icons import (MAX_LOCAL_BYTES, LocalIcons, RepositorySource, decode, read_response,
                                       needs_svg_fallback)
 from dylathleen.commons.regex import RE_URL
+from dylathleen.session import feedback
 from dylathleen.view.qt.view_model import PackageKey, PackageView, package_view_key
 
 MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
@@ -255,11 +256,20 @@ class _WindowCheck(QRunnable):
         self.models = models
         self.result = result
         self.key = key
+        self.since = 0
+        self.resetting = False
         self.cancelled = Event()
 
     def run(self):
         try:
             keys = {self.key} if self.key else window_icons.pending(self.store, self.models)
+            if not keys:
+                return
+            direct = feedback.statuses(self.store, self.key, self.since, self.cancelled)
+            for key in list(keys):
+                if key in direct and direct[key] in feedback.ACTIVE and not self.resetting:
+                    self.result.emit(key, direct[key])
+                    keys.remove(key)
             if not keys:
                 return
             names = {key: window_icons.aliases(model) for key, model in self.models.items()}
@@ -275,7 +285,7 @@ class _WindowCheck(QRunnable):
                 others = {name for other, values in names.items() if other != key for name in values}
                 status = window_icons.sync(self.store, self.models[key], snapshot=snapshot,
                                            neighbours=others, cancelled=self.cancelled)
-                self.result.emit(key, status)
+                self.result.emit(key, status or direct.get(key))
         except Exception:
             logging.getLogger(__name__).debug('Could not check tasklist icons', exc_info=True)
             if self.key:
@@ -289,11 +299,13 @@ class _ChangeChoice(QRunnable):
         self.key = key
         self.selection = selection
         self.check = check
+        self.check.resetting = selection is None
         self.options = options
         self.finished = finished
 
     def run(self):
         try:
+            self.check.since = monotonic()
             if self.selection is None:
                 self.choices.reset(self.key, **self.options)
             elif self.selection:
@@ -424,7 +436,8 @@ class ApplicationIcons(QObject):
     def _window_result(self, key, status):
         code = status.code if isinstance(status, window_icons.Issue) else status
         if key in self._installed and code in ('waiting', 'ready', 'alternate', 'shared', 'native', 'theme', 'identity',
-                                                'launcher', 'consumer', 'scan', 'multiple', 'userfile', 'changed'):
+                                                'launcher', 'consumer', 'scan', 'multiple', 'userfile', 'changed',
+                                                *feedback.ACTIVE):
             if not self._retry.isActive():
                 self._retry.start(15000)
         if self._window_status.get(key) != status:

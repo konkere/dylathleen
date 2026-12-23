@@ -181,6 +181,29 @@ class IconWindowTest(PackageWindowTest):
 
 
 class ApplicationIconsTest(IconWindowTest):
+    def test_direct_window_status_skips_gtk_publication_but_reset_checks_old_files(self):
+        row = self.row()
+        key = icon_key(row.model)
+        self.table.set_download_icons(False)
+        self.table.update_packages([row])
+        self.finish_choices()
+        with patch.object(application_icons.feedback, 'statuses', return_value={key: 'direct'}) as statuses, \
+                patch.object(application_icons.window_icons, 'sync', return_value=None) as sync:
+            self.icons.save_choice(row, QImage.fromData(png(Qt.green)), 'theme', 'mine')
+            self.finish_choices()
+            self.assertEqual('direct', self.icons.window_status(row))
+            sync.assert_not_called()
+            statuses.return_value = {key: 'dynamic'}
+            self.icons.check_windows()
+            self.finish_choices()
+            self.assertEqual('dynamic', self.icons.window_status(row))
+            sync.assert_not_called()
+            statuses.return_value = {key: 'deferred'}
+            self.icons.reset_choice(row)
+            self.finish_choices()
+            sync.assert_called_once()
+            self.assertEqual('deferred', self.icons.window_status(row))
+
     def test_only_confirmed_personal_changes_trigger_window_checks(self):
         row = self.row()
         self.table.set_download_icons(False)
