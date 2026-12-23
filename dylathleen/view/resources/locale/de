@@ -570,6 +570,7 @@ icons.menu.conflict=Dateikonflikt oder externe Änderung. Das Menü bleibt unver
 icons.menu.unavailable=Kein eindeutiger Starter für diese Installation gefunden.
 icons.menu.arguments=Die Änderung würde die Startargumente verändern.
 icons.menu.saved=Symbol in Dylath-Leen gespeichert.
+icons.storage_blocked=Die Sicherheitsprüfung des Speichers blockierte die Änderung des Fenstersymbols.
 icons.not_applied=Das neue Fenstersymbol konnte nicht bestätigt werden.
 icons.window.direct=Fenstersymbol gesetzt. XFCE zeigt eins je Gruppe.
 icons.window.dynamic=Das neue Symbol der App wurde beibehalten.

@@ -570,6 +570,7 @@ icons.menu.conflict=Dosya çakışması veya harici değişiklik var. Menü değ
 icons.menu.unavailable=Bu kurulum için tek bir başlatıcı belirlenemedi.
 icons.menu.arguments=Bu değişiklik başlatma parametrelerini etkiler.
 icons.menu.saved=Simge Dylath-Leen içinde kaydedildi.
+icons.storage_blocked=Depolama güvenlik denetimi pencere simgesinin değiştirilmesini engelledi.
 icons.not_applied=Pencere simgesinin değiştiği doğrulanamadı.
 icons.window.direct=Simge ayarlandı. XFCE grup başına tek simge gösterir.
 icons.window.dynamic=Uygulamanın yeni simgesi korundu.

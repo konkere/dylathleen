@@ -570,6 +570,7 @@ icons.menu.conflict=Conflito de arquivo ou alteração externa. O menu permanece
 icons.menu.unavailable=Não foi possível identificar um único lançador para esta instalação.
 icons.menu.arguments=A mudança alteraria os parâmetros de inicialização.
 icons.menu.saved=Ícone salvo no Dylath-Leen.
+icons.storage_blocked=A verificação de segurança do armazenamento bloqueou a troca do ícone da janela.
 icons.not_applied=Não foi possível confirmar a troca do ícone da janela.
 icons.window.direct=Ícone definido. O XFCE mostra um por grupo.
 icons.window.dynamic=O novo ícone do aplicativo foi mantido.

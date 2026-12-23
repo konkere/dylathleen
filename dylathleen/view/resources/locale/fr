@@ -570,6 +570,7 @@ icons.menu.conflict=Conflit de fichier ou modification externe. Le menu reste in
 icons.menu.unavailable=Impossible d’identifier un lanceur unique pour cette installation.
 icons.menu.arguments=Ce changement modifierait les paramètres de lancement.
 icons.menu.saved=Icône enregistrée dans Dylath-Leen.
+icons.storage_blocked=Le contrôle de sécurité du stockage a bloqué le changement d’icône de la fenêtre.
 icons.not_applied=Le changement d’icône de la fenêtre n’a pas pu être confirmé.
 icons.window.direct=Icône définie. XFCE en affiche une par groupe.
 icons.window.dynamic=La nouvelle icône de l’application a été conservée.

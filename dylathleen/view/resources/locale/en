@@ -575,6 +575,7 @@ icons.menu.conflict=Another file or an external edit conflicts with this change.
 icons.menu.unavailable=Cannot identify a unique, usable launcher for this installation.
 icons.menu.arguments=Changing the icon would alter the launch arguments.
 icons.menu.saved=Personal icon saved in Dylath-Leen.
+icons.storage_blocked=Storage safety checks blocked the window icon change.
 icons.not_applied=Could not confirm the change to the window icon.
 icons.window.direct=Window icon set. An XFCE group shows one icon.
 icons.window.dynamic=The app changed the icon. Its choice was kept.

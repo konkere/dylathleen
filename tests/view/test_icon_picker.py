@@ -852,7 +852,7 @@ class IconPickerTest(IconWindowTest):
                 self.finish_choices()
             self.assertTrue(page.finalized)
             self.assertTrue(page.error.isVisible())
-            for value in (page.i18n['icons.menu.saved'], page.i18n['icons.not_applied'],
+            for value in (page.i18n['icons.menu.saved'], page.i18n['icons.storage_blocked'],
                           page.i18n['icons.window.writable'], str(root), '0775'):
                 self.assertIn(value, page.error.text())
             self.assertEqual(Qt.red, self.icons.choices.load(page.key)[1].pixelColor(0, 0))
@@ -872,6 +872,7 @@ class IconPickerTest(IconWindowTest):
             page.save.click()
             self.finish_choices()
         sync.assert_not_called()
+        self.assertIn(page.i18n['icons.storage_blocked'], page.error.text())
         self.assertIn(refusal.path, page.error.text())
         self.assertIn(refusal.details, page.error.text())
         self.assertIn('&lt;x&gt;', self.icons.window_tooltip(self.first, page.i18n))

@@ -470,7 +470,9 @@ class IconPickerPage(WorkspacePage):
         if warning == 'dynamic':
             lines.append(self.i18n['icons.window.dynamic'])
         elif warning:
-            lines.extend((self.i18n['icons.not_applied'], self.i18n['icons.window.' + warning.code],
+            storage = warning.code in ('writable', 'private', 'owner', 'directory')
+            lines.extend((self.i18n['icons.storage_blocked' if storage else 'icons.not_applied'],
+                          self.i18n['icons.window.' + warning.code],
                           warning.path, warning.details))
         self.error.setText('\n'.join(filter(None, lines)))
         self.error.show()

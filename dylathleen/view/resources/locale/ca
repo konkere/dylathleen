@@ -570,6 +570,7 @@ icons.menu.conflict=Conflicte de fitxer o canvi extern. El menú no ha canviat.
 icons.menu.unavailable=No s’ha pogut identificar un únic llançador per a aquesta instal·lació.
 icons.menu.arguments=El canvi alteraria els arguments d’inici.
 icons.menu.saved=Icona desada al Dylath-Leen.
+icons.storage_blocked=La comprovació de seguretat de l’emmagatzematge ha bloquejat el canvi de la icona de la finestra.
 icons.not_applied=No s’ha pogut confirmar el canvi de la icona de la finestra.
 icons.window.direct=Icona aplicada. Cada grup d’XFCE en mostra una.
 icons.window.dynamic=S’ha conservat la nova icona de l’aplicació.

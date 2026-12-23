@@ -570,6 +570,7 @@ icons.menu.conflict=Conflitto con un file o una modifica esterna. Menu invariato
 icons.menu.unavailable=Impossibile identificare un unico file di avvio per questa installazione.
 icons.menu.arguments=La modifica cambierebbe i parametri di avvio.
 icons.menu.saved=Icona salvata in Dylath-Leen.
+icons.storage_blocked=Il controllo di sicurezza dell’archivio ha bloccato la modifica dell’icona della finestra.
 icons.not_applied=Impossibile confermare la modifica dell’icona della finestra.
 icons.window.direct=Icona impostata. XFCE ne mostra una per gruppo.
 icons.window.dynamic=È stata mantenuta la nuova icona dell’app.
