@@ -1,13 +1,14 @@
 import json
 import os
 import shutil
+import socket
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from dylathleen.session.identity import Installation, identify, inode, client, start
+from dylathleen.session.identity import Installation, identify, inode, client, same_session, start
 from dylathleen.session.inventory import bins, collect, images, key, snaps, split
 
 
@@ -54,6 +55,54 @@ class IdentityTest(TestCase):
             self.check(entries, choices, 'session')
         (self.proc / 'status').write_text('Uid: 0 1 2 3')
         self.check(entries, choices, 'process')
+
+    def test_flatpak_display_alias_requires_the_same_x_socket_screen_and_session(self):
+        directory = self.root / 'sockets'
+        directory.mkdir()
+        remote = self.proc / 'root/tmp/.X11-unix/X99'
+        remote.parent.mkdir(parents=True)
+        local = directory / 'X80'
+        env = self.proc / 'environ'
+        env.write_bytes(b'DISPLAY=:99.0')
+        with patch('dylathleen.session.identity.X_SOCKETS', directory):
+            local.touch()
+            remote.hardlink_to(local)
+            self.assertFalse(same_session(self.proc, True))
+            remote.unlink()
+            local.unlink()
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(str(local))
+                self.assertFalse(same_session(self.proc, True))
+                remote.symlink_to(local)
+                self.assertFalse(same_session(self.proc, True))
+                remote.unlink()
+                remote.hardlink_to(local)
+                self.assertTrue(same_session(self.proc, True))
+                self.assertFalse(same_session(self.proc))
+                for data in (b'DISPLAY=:99.1', b'DISPLAY=:99.0\0XDG_SESSION_ID=other'):
+                    env.write_bytes(data)
+                    self.assertFalse(same_session(self.proc, True))
+
+    def test_snap_overlay_requires_matching_executable_and_enforced_instance(self):
+        root = self.root / 'snap/demo/43'
+        binary = self.file(root / 'bin/demo')
+        link = root.parent / 'current'
+        link.symlink_to(root)
+        self.exe.symlink_to(binary)
+        visible = self.proc / 'root' / binary.relative_to('/')
+        visible.parent.mkdir(parents=True)
+        visible.hardlink_to(binary)
+        entry = Installation('snap', 'choice', str(root), *inode(root), str(link), 'demo')
+        label = self.proc / 'attr/current'
+        label.parent.mkdir()
+        for value in ('unconfined', 'snap.other.demo (enforce)', 'snap.demo.demo (complain)'):
+            label.write_text(value)
+            self.check([entry], {'choice': 'red'}, 'unmatched')
+        label.write_text('snap.demo.demo (enforce)')
+        self.check([entry], {'choice': 'red'}, 'eligible')
+        visible.unlink()
+        self.file(visible)
+        self.check([entry], {'choice': 'red'}, 'unmatched')
 
     def test_equal_classes_and_names_do_not_merge_flatpak_scopes_or_snap(self):
         (self.proc / 'root').mkdir()

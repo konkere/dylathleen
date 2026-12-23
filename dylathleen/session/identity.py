@@ -1,10 +1,13 @@
 """Proofs about one XRes client. Never use a title, WM_CLASS or a client-supplied PID."""
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
 from dylathleen.commons.window_probe import local_display
+
+X_SOCKETS = Path('/tmp/.X11-unix')
 
 
 def inode(path):
@@ -35,7 +38,25 @@ def client(proc):
     return start(proc), os.readlink(proc / 'exe'), inode(proc / 'exe')
 
 
-def same_session(proc):
+def same_display(proc, display, other, flatpak):
+    if not display or not other:
+        return False
+    if display == other:
+        return True
+    # Flatpak bind-mounts the host X socket under a different display number.
+    host, _, screen = display.partition(b'.')
+    guest, _, other_screen = other.partition(b'.')
+    if not flatpak or screen != other_screen:
+        return False
+    try:
+        local = (X_SOCKETS / ('X' + host[1:].decode())).lstat()
+        remote = (proc / 'root/tmp/.X11-unix' / ('X' + guest[1:].decode())).lstat()
+    except OSError:
+        return False
+    return stat.S_ISSOCK(local.st_mode) and os.path.samestat(local, remote)
+
+
+def same_session(proc, flatpak=False):
     # A user manager may have no audit session. A conflicting concrete ID
     # or a different X display always invalidates a match.
     here = Path('/proc/self/sessionid').read_bytes().strip()
@@ -55,7 +76,7 @@ def same_session(proc):
             env[name] = value
     display = local_display(os.environb.get(b'DISPLAY'))
     session = os.environb.get(b'XDG_SESSION_ID')
-    return bool(display and local_display(env.get(b'DISPLAY')) == display
+    return bool(same_display(proc, display, local_display(env.get(b'DISPLAY')), flatpak)
                 and (not session or env.get(b'XDG_SESSION_ID', session) == session))
 
 
@@ -96,16 +117,21 @@ class Installation:
                 return False
             relative = binary.relative_to('/app')
         elif self.kind == 'snap':
-            if not binary.is_relative_to(root) or not root.samefile(proc / 'root' / root.relative_to('/')):
+            if not binary.is_relative_to(root):
+                return False
+            visible = proc / 'root' / root.relative_to('/')
+            relative = binary.relative_to(root)
+            if inode(visible / relative) != executable:
                 return False
             try:
                 profile = (proc / 'attr/current').read_text().strip()
             except OSError:
                 profile = ''
-            if self.parallel or profile.startswith('snap.'):
+            # snap-update-ns can overlay the revision directory with tmpfs.
+            # Require confinement as well as the exact binary in both views.
+            if self.parallel or profile.startswith('snap.') or not root.samefile(visible):
                 if not re.fullmatch(r'snap\.' + re.escape(self.instance) + r'\.[a-zA-Z0-9-]+ \(enforce\)', profile):
                     return False
-            relative = binary.relative_to(root)
         else:
             mounted = self.kind == 'AppImage' and appdir(proc, binary, root)
             if not mounted and (identity != executable or binary != root):
@@ -128,17 +154,18 @@ def identify(pid, installations, choices, *, proc_root=Path('/proc')):
         for candidate in installations:
             try:
                 if candidate.owns(proc, binary, executable):
-                    matches.append(candidate.key)
+                    matches.append(candidate)
             except (OSError, RuntimeError, ValueError, IndexError):
                 continue
         if len(matches) != 1:
             return ('ambiguous' if matches else 'unmatched'), None
-        if matches[0] not in choices:
+        match = matches[0]
+        if match.key not in choices:
             return 'unselected', None
-        if not same_session(proc):
+        if not same_session(proc, match.kind == 'flatpak'):
             return 'session', None
         if client(proc) != before:
             return 'changed', None
-        return 'eligible', dict(pid=pid, start=ticks, key=matches[0], digest=choices[matches[0]])
+        return 'eligible', dict(pid=pid, start=ticks, key=match.key, digest=choices[match.key])
     except (OSError, ValueError, IndexError, StopIteration):
         return 'process', None
