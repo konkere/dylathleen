@@ -437,30 +437,44 @@ class IconPickerPage(WorkspacePage):
         if not self.saving or key != self.key:
             return
         self.saving = False
-        if error is None:
+        saved = getattr(error, 'personal_saved', False)
+        warning = self.icons.window_warning(self.row) if self.selection and (error is None or saved) else None
+        if error is None and not warning:
             self.back()
-        else:
-            self.setEnabled(True)
-            message = self.i18n['icons.failed']
-            if isinstance(error, MenuError):
-                message = self.i18n['icons.menu.' + error.reason]
-                if getattr(error, 'personal_saved', False):
-                    self.finalized = True
-                    self.menu.setChecked(False)
-                    self.tabs.setEnabled(False)
-                    self.menu.setEnabled(False)
-                    self.menu_note.hide()
-                    self.reset.setEnabled(False)
-                    self.save.setEnabled(False)
-                    self.cancel.setText(self.i18n['close'].capitalize())
-                    if self.selection:
-                        message = self.i18n['icons.menu.saved'] + ' ' + message
-                elif error.reason == 'changed':
-                    self.approved = None
-                    self._check_menu(self.icons.choice(self.row))
-            self.error.setText(message)
-            self.error.show()
-            self.form.ensureWidgetVisible(self.error)
+            return
+        self.setEnabled(True)
+        lines = []
+        if saved or warning:
+            self.finalized = True
+            self.tabs.hide()
+            self.menu.setEnabled(False)
+            self.menu_note.hide()
+            self.reset.setEnabled(False)
+            self.save.setEnabled(False)
+            self.cancel.setText(self.i18n['close'].capitalize())
+            if self.selection:
+                self.current.setPixmap(self.large.pixmap())
+                self.source.setText(self._source_label(self.selection[1]))
+                self.source.setToolTip('')
+                self.path.hide()
+                lines.append(self.i18n['icons.menu.saved'])
+        if isinstance(error, MenuError):
+            lines.append(self.i18n['icons.menu.' + error.reason])
+            if saved:
+                self.menu.setChecked(False)
+            elif error.reason == 'changed':
+                self.approved = None
+                self._check_menu(self.icons.choice(self.row))
+        elif error is not None:
+            lines.append(self.i18n['icons.failed'])
+        if warning == 'dynamic':
+            lines.append(self.i18n['icons.window.dynamic'])
+        elif warning:
+            lines.extend((self.i18n['icons.not_applied'], self.i18n['icons.window.' + warning.code],
+                          warning.path, warning.details))
+        self.error.setText('\n'.join(filter(None, lines)))
+        self.error.show()
+        self.form.ensureWidgetVisible(self.error)
 
     def can_leave(self, after_save=None):
         if self.saving:

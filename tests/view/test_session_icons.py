@@ -228,6 +228,23 @@ class RecoveryTest(TestCase):
                     self.assertEqual(BLUE, self.x.icon(7))
                     self.assertIsNone(self.x.marker(7))
 
+    def test_rejected_link_reports_its_own_mode_without_following_it(self):
+        from dylathleen.session.feedback import storage_issue
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, XDG_DATA_HOME=tmp + '/.local/share'):
+            target = Path(tmp) / 'elsewhere'
+            target.mkdir(mode=0o700)
+            link = Path(tmp) / '.local'
+            link.symlink_to(target)
+            store = IconChoices()
+            self.store = store
+            self.restart()
+            self.choose(7, 0xffff0000)
+            error = self.owner.failures[7]
+            self.assertEqual(('directory', str(link)), (error.code, error.path))
+            self.assertIn(f'{link.lstat().st_mode & 0o777:04o}', error.details)
+            self.assertEqual(error, storage_issue(store))
+            self.assertEqual(0, self.x.writes)
+
     def test_direct_failure_classification_and_recovery(self):
         for source, name, failure, code in ((self.x, 'icon', Unavailable(), 'x11'),
                                             (self.owner.journal, 'save', OSError(), 'journal')):

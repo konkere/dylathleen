@@ -141,6 +141,14 @@ class IconDropTest(TestCase):
 class IconPickerTest(IconWindowTest):
     def setUp(self):
         super().setUp()
+        # Use the actual profile layout under an isolated home so the
+        # post-save directory check exercises the same boundary as the owner.
+        from dylathleen.commons.icon_choices import IconChoices, get_profile
+        env = patch.dict(os.environ, HOME=str(self.directory))
+        env.start()
+        self.addCleanup(env.stop)
+        get_profile().data_dir = self.directory / '.local/share/dylathleen'
+        self.icons.choices = IconChoices()
         self.panel = self.full_view()
         self.table.set_download_icons(False)
         self.first = self.row()
@@ -824,6 +832,72 @@ class IconPickerTest(IconWindowTest):
         self.assertFalse(page.save.isEnabled())
         self.assertFalse(page.menu.isChecked())
         self.assertEqual('user edit', target.read_text())
+        page.cancel.click()
+        self.check_row(Qt.red)
+
+    def test_save_with_no_open_window_checks_storage_and_preserves_choice(self):
+        from dylathleen.commons.icon_choices import IconChoices, get_profile
+        with TemporaryDirectory(dir='/tmp') as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp) / '.local/share'
+            root.mkdir(parents=True)
+            root.chmod(0o775)
+            root.parent.chmod(0o775)
+            Path(tmp).chmod(0o750)
+            get_profile().data_dir = root / 'dylathleen'
+            self.icons.choices = IconChoices()
+            page = self.open()
+            self.drop(page.target, self.original)
+            with patch('dylathleen.session.feedback.statuses', return_value={}):
+                page.save.click()
+                self.finish_choices()
+            self.assertTrue(page.finalized)
+            self.assertTrue(page.error.isVisible())
+            for value in (page.i18n['icons.menu.saved'], page.i18n['icons.not_applied'],
+                          page.i18n['icons.window.writable'], str(root), '0775'):
+                self.assertIn(value, page.error.text())
+            self.assertEqual(Qt.red, self.icons.choices.load(page.key)[1].pixelColor(0, 0))
+            self.assertEqual(0o775, root.stat().st_mode & 0o777)
+            self.assertFalse(page.save.isEnabled())
+            page.cancel.click()
+            self.check_row(Qt.red)
+
+    def test_direct_refusal_shows_details_and_does_not_publish_gtk(self):
+        from dylathleen.session.feedback import Blocked
+        self.window.resize(820, 550)
+        page = self.open()
+        self.drop(page.target, self.original)
+        refusal = Blocked('owner', '/tmp/<x>/data', 'UID 1, GID 2, 0755')
+        with patch('dylathleen.session.feedback.statuses', return_value={page.key: refusal}), \
+                patch('dylathleen.commons.window_icons.sync') as sync:
+            page.save.click()
+            self.finish_choices()
+        sync.assert_not_called()
+        self.assertIn(refusal.path, page.error.text())
+        self.assertIn(refusal.details, page.error.text())
+        self.assertIn('&lt;x&gt;', self.icons.window_tooltip(self.first, page.i18n))
+        self.assertIsNone(self.icons.window_status(self.other))
+        self.assertEqual(0, page.form.horizontalScrollBar().maximum())
+        self.assertEqual(0, page.form.verticalScrollBar().maximum())
+        page.cancel.click()
+        self.check_row(Qt.red)
+
+    def test_dynamic_window_and_menu_conflict_are_reported_together(self):
+        _, target = self.menu_source()
+        target.parent.mkdir(parents=True)
+        target.write_text('user edit')
+        page = self.open()
+        self.drop(page.target, self.original)
+        page.menu.click()
+        with patch('dylathleen.session.feedback.statuses', return_value={page.key: 'dynamic'}), \
+                patch('dylathleen.commons.window_icons.sync') as sync:
+            page.save.click()
+            self.finish_choices()
+        sync.assert_not_called()
+        self.assertIn(page.i18n['icons.menu.saved'], page.error.text())
+        self.assertIn(page.i18n['icons.window.dynamic'], page.error.text())
+        self.assertGreaterEqual(len(page.error.text().splitlines()), 3)
+        self.assertEqual('user edit', target.read_text())
+        self.assertFalse(page.menu.isChecked())
         page.cancel.click()
         self.check_row(Qt.red)
 

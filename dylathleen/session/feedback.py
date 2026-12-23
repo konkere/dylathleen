@@ -6,6 +6,7 @@ from hashlib import sha256
 from time import monotonic
 
 from dylathleen.commons.icon_choices import _read, _write
+from dylathleen.commons.window_files import DirectoryError, _check_store
 from dylathleen.session.ipc import Scope, private
 
 ACTIVE = ('blocked', 'dynamic', 'direct')
@@ -54,6 +55,19 @@ def _results(report, choices):
 
 def token(key):
     return sha256(key.encode()).hexdigest()
+
+
+def storage_issue(store):
+    """Report a known refusal even when no window exists. Never authorize a write."""
+    try:
+        with store._directory(blocking=False) as fd:
+            if fd is not None:
+                _check_store(fd)
+    except DirectoryError as error:
+        return Blocked.directory(error)
+    except (OSError, ValueError):
+        # A busy index is not evidence that the directory is unsafe.
+        return None
 
 
 def publish(scope, outcomes):

@@ -260,12 +260,13 @@ class _WindowCheck(QRunnable):
         self.resetting = False
         self.cancelled = Event()
 
-    def run(self):
+    def run(self, direct=None):
         try:
             keys = {self.key} if self.key else window_icons.pending(self.store, self.models)
             if not keys:
                 return
-            direct = feedback.statuses(self.store, self.key, self.since, self.cancelled)
+            if direct is None:
+                direct = feedback.statuses(self.store, self.key, self.since, self.cancelled)
             for key in list(keys):
                 status = direct.get(key)
                 if not self.resetting and (isinstance(status, feedback.Blocked) or status in feedback.ACTIVE):
@@ -294,7 +295,7 @@ class _WindowCheck(QRunnable):
 
 
 class _ChangeChoice(QRunnable):
-    def __init__(self, choices, key, selection, finished, check, **options):
+    def __init__(self, choices, key, selection, written, finished, check, **options):
         super().__init__()
         self.choices = choices
         self.key = key
@@ -302,9 +303,11 @@ class _ChangeChoice(QRunnable):
         self.check = check
         self.check.resetting = selection is None
         self.options = options
+        self.written = written
         self.finished = finished
 
     def run(self):
+        problem = None
         try:
             self.check.since = monotonic()
             if self.selection is None:
@@ -327,18 +330,34 @@ class _ChangeChoice(QRunnable):
                         error.personal_saved = True
                     except Exception as failure:
                         error = failure
-            self.finished.emit(self.key, error)
             if not getattr(error, 'personal_saved', False):
+                self.finished.emit(self.key, error, None)
                 return
-        else:
-            self.finished.emit(self.key, None)
-        self.check.run()
+            problem = error
+
+        # Wake the owner and refresh the row immediately. Only the picker
+        # waits for direct feedback, never for the slower GTK discovery.
+        self.written.emit(self.key)
+        direct = warning = None
+        if self.selection:
+            try:
+                direct = feedback.statuses(self.choices, self.key, self.check.since, self.check.cancelled)
+                status = direct.get(self.key)
+                if isinstance(status, feedback.Blocked) or status == 'dynamic':
+                    warning = status
+                elif status is None:
+                    warning = feedback.storage_issue(self.choices)
+            except Exception:
+                logging.getLogger(__name__).debug('Could not diagnose saved icon', exc_info=True)
+        self.finished.emit(self.key, problem, warning)
+        self.check.run(direct)
 
 
 class ApplicationIcons(QObject):
     changed = pyqtSignal(object)
     choice_finished = pyqtSignal(str, object)
-    _written = pyqtSignal(str, object)
+    _written = pyqtSignal(str)
+    _diagnosed = pyqtSignal(str, object, object)
     _window_checked = pyqtSignal(str, object)
     _finished = pyqtSignal(object, object, object)
 
@@ -369,6 +388,7 @@ class ApplicationIcons(QObject):
         self._retry.timeout.connect(self._periodic_check)
         self._window_checked.connect(self._window_result, Qt.QueuedConnection)
         self._written.connect(self._choice_written, Qt.QueuedConnection)
+        self._diagnosed.connect(self._choice_diagnosed, Qt.QueuedConnection)
         self._finished.connect(self._complete, Qt.QueuedConnection)
 
     def cancel(self, wait=False):
@@ -423,6 +443,10 @@ class ApplicationIcons(QObject):
         status = self._window_status.get(icon_key(row.model))
         return status.code if isinstance(status, (window_icons.Issue, feedback.Blocked)) else status
 
+    def window_warning(self, row):
+        status = self._window_status.get(icon_key(row.model))
+        return status if isinstance(status, feedback.Blocked) or status == 'dynamic' else None
+
     def window_tooltip(self, row, i18n):
         status = self._window_status.get(icon_key(row.model))
         if not isinstance(status, (window_icons.Issue, feedback.Blocked)) or not status.path:
@@ -434,10 +458,10 @@ class ApplicationIcons(QObject):
             lines.append(status.details)
         return '<qt>' + '<br>'.join(escape(line).replace('\n', '<br>') for line in lines) + '</qt>'
 
-    def _window_result(self, key, status):
+    def _window_result(self, key, status, *, retry=True):
         code = 'blocked' if isinstance(status, feedback.Blocked) else (
             status.code if isinstance(status, window_icons.Issue) else status)
-        if key in self._installed and code in ('waiting', 'ready', 'alternate', 'shared', 'native', 'theme', 'identity',
+        if retry and key in self._installed and code in ('waiting', 'ready', 'alternate', 'shared', 'native', 'theme', 'identity',
                                                 'launcher', 'consumer', 'scan', 'multiple', 'userfile', 'changed',
                                                 *feedback.ACTIVE):
             if not self._retry.isActive():
@@ -499,26 +523,29 @@ class ApplicationIcons(QObject):
         model = copy(row.model)
         self._installed = {**self._installed, key: model}
         check = _WindowCheck(self.choices, self._installed, self._window_checked, key)
-        self._writes.start(_ChangeChoice(self.choices, key, selection, self._written, check, model=model,
+        self._writes.start(_ChangeChoice(self.choices, key, selection, self._written, self._diagnosed, check, model=model,
                                          menu=menu, approved=approved, expected=request.choice, allow_detach=True), 1)
 
-    def _choice_written(self, key, error):
-        if error is None or getattr(error, 'personal_saved', False):
-            from dylathleen.session.ipc import wake
-            wake('--icons', lambda status: self.logger.debug('Window icon session active: %s', status['icons']))
-            self._window_status.pop(key, None)
-            # Do not let a previous load (even of this same path) satisfy the new selection.
-            for location, (job, targets) in list(self._pending.items()):
-                for target, request in list(targets.items()):
-                    if request.source.choice_key == key:
-                        del targets[target]
-                if not targets:
-                    job.cancelled.set()
-                    del self._pending[location]
-            for request in list(self._rows.values()):
-                if not request.preview and request.source.choice_key == key and icon_key(request.row.model) == key:
-                    self.request(request.row)
-                    self.changed.emit(request.row)
+    def _choice_written(self, key):
+        from dylathleen.session.ipc import wake
+        wake('--icons', lambda status: self.logger.debug('Window icon session active: %s', status['icons']))
+        self._window_status.pop(key, None)
+        # Do not let a previous load (even of this same path) satisfy the new selection.
+        for location, (job, targets) in list(self._pending.items()):
+            for target, request in list(targets.items()):
+                if request.source.choice_key == key:
+                    del targets[target]
+            if not targets:
+                job.cancelled.set()
+                del self._pending[location]
+        for request in list(self._rows.values()):
+            if not request.preview and request.source.choice_key == key and icon_key(request.row.model) == key:
+                self.request(request.row)
+                self.changed.emit(request.row)
+
+    def _choice_diagnosed(self, key, error, warning):
+        if warning:
+            self._window_result(key, warning, retry=False)
         self.choice_finished.emit(key, error)
 
     def request(self, row, *, preview=False):

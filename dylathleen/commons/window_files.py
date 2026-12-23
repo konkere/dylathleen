@@ -48,7 +48,8 @@ class DirectoryError(OSError):
         self.boundary = None
         self.details = errno.errorcode.get(error.errno, '') if error else ''
         if info:
-            self.details = f'UID {info.st_uid}, GID {info.st_gid}, {stat.S_IMODE(info.st_mode):04o}'
+            mode = f'UID {info.st_uid}, GID {info.st_gid}, {stat.S_IMODE(info.st_mode):04o}'
+            self.details = f'{mode} ({self.details})' if self.details else mode
 
 
 @contextmanager
@@ -79,7 +80,12 @@ def _walk(path, boundary, *, create=False, store=False):
                         pass
                 fd = os.open(part, flags, dir_fd=fd)
             except OSError as error:
-                raise DirectoryError('directory', current, error=error) from error
+                # Best effort only. Never follow a rejected link or retry the open.
+                try:
+                    info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                except OSError:
+                    info = None
+                raise DirectoryError('directory', current, info, error) from error
             stack.callback(os.close, fd)
             info = os.fstat(fd)
             if info.st_uid not in (owner, uid) or (current.is_relative_to(boundary) and info.st_uid != uid):
