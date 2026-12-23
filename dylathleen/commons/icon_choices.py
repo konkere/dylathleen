@@ -72,7 +72,7 @@ def _read(fd, name, limit):
         return data
 
 
-def _write(fd, name, data, *, replace=False):
+def _write(fd, name, data, *, replace=False, prepared=None):
     temporary = '.' + uuid4().hex
     handle = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
     try:
@@ -84,6 +84,8 @@ def _write(fd, name, data, *, replace=False):
                 # pre-existing file is readable, but does not become disposable.
                 menu_files.mark(handle, menu_files.stamp(os.fstat(handle), data), 'personal')
             os.fsync(handle)
+            if prepared:
+                prepared(name, menu_files.stamp(os.fstat(handle), data))
         if replace:
             os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
         else:
