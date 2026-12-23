@@ -74,6 +74,30 @@ class PreferencesTest(PackageWindowTest):
         self.assertFalse(target.exists())
         self.assertIsNone(self.data.get('harbor'))
 
+    def test_nonempty_previous_harbor_is_information_after_success(self):
+        from dylathleen.api.abstract.view import MessageType
+        from dylathleen.commons.icon_choices import IconChoices
+        from tests.common.test_icon_choices import image
+        store = IconChoices()
+        store.save('demo', image(), 'file', 'old')
+        old = store.directory
+        (old / '.untouched').write_text('mine')
+        page = self.open()
+        target = Path.home() / 'New Harbor'
+        page.findChild(QLineEdit, 'harbor').setText(str(target))
+        with patch('dylathleen.session.ipc.wake'), patch.object(self.window.manager, 'managers', []), patch(
+                'dylathleen.view.qt.settings.dialog.show_message') as shown:
+            page.save()
+            self.assertTrue(page.thread_save_settings.wait(3000))
+            QTest.qWait(50)
+            shown.assert_called_once()
+            self.assertEqual(MessageType.INFO, shown.call_args.kwargs['type_'])
+            self.assertIn(str(old), shown.call_args.kwargs['body'])
+            self.assertNotIn(page.i18n['settings.error'], shown.call_args.kwargs['body'])
+            self.assertEqual(str(target), self.data['harbor'])
+            self.assertEqual('mine', (old / '.untouched').read_text())
+            self.assertIsNone(self.window.current_page)
+
     def test_harbor_only_moves_on_save(self):
         page = self.open()
         field = page.findChild(QLineEdit, 'harbor')

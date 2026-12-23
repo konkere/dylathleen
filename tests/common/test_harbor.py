@@ -27,7 +27,73 @@ class HarborTest(TestCase):
         self.pending = self.config.parent / harbor.JOURNAL
 
     def move(self):
-        harbor_move.save(self.manager, self.manager.get_config(), self.default, str(self.new))
+        return harbor_move.save(self.manager, self.manager.get_config(), self.default, str(self.new))
+
+    def test_empty_home_is_never_removed_even_with_a_receipt(self):
+        with TemporaryDirectory() as home, patch.dict(os.environ, HOME=home):
+            path = Path(home)
+            fd = os.open(path, os.O_DIRECTORY)
+            parent = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                harbor.mark_created(path, fd)
+                with patch('os.rmdir') as remove:
+                    self.assertFalse(harbor.remove_empty(path, fd, parent))
+                    remove.assert_not_called()
+            finally:
+                os.close(parent)
+                os.close(fd)
+            self.assertTrue(path.is_dir())
+
+    def test_preexisting_directories_are_never_claimed(self):
+        original = self.default / 'icons'
+        original.mkdir(parents=True)
+        self.store.save('demo', image(), 'file', 'old')
+        self.assertIsNone(self.move())
+        self.assertEqual([], os.listdir(original))
+
+    def test_report_other_files_beside_preexisting_icons_directory(self):
+        original = self.default / 'icons'
+        original.mkdir(parents=True)
+        other = self.default / '.private'
+        other.write_bytes(b'mine')
+        self.store.save('demo', image(), 'file', 'old')
+        self.assertEqual(self.default, self.move())
+        self.assertEqual(b'mine', other.read_bytes())
+        self.assertEqual([], os.listdir(original))
+
+    def test_keep_nonempty_root_and_report_path(self):
+        self.store.save('demo', image(), 'file', 'old')
+        other = self.default / '.private'
+        other.mkdir()
+        self.assertEqual(self.default, self.move())
+        self.assertTrue(other.is_dir())
+        self.assertFalse((self.default / 'icons').exists())
+        self.assertEqual(self.new, harbor.current())
+        self.assertFalse(self.pending.exists())
+
+    def test_file_appearing_at_rmdir_survives_and_move_succeeds(self):
+        self.store.save('demo', image(), 'file', 'old')
+        old = self.store.directory
+        remove = os.rmdir
+
+        def race(name, *, dir_fd):
+            (old / '.last-minute').write_bytes(b'mine')
+            remove(name, dir_fd=dir_fd)
+
+        with patch('os.rmdir', side_effect=race):
+            self.assertEqual(old, self.move())
+        self.assertEqual(b'mine', (old / '.last-minute').read_bytes())
+        self.assertEqual(self.new, harbor.current())
+        self.assertTrue(self.store.needs_session())
+
+    def test_replaced_directory_is_never_removed(self):
+        self.store.save('demo', image(), 'file', 'old')
+        old = self.store.directory
+        with self.store._directory() as fd:
+            old.rename(self.default / 'held')
+            old.mkdir()
+            harbor_move._empty_directories(old, fd)
+            self.assertTrue(old.is_dir())
 
     def test_move_live_readers_menu_reset_and_back(self):
         owner = IconChoices()
@@ -35,7 +101,7 @@ class HarborTest(TestCase):
         old = self.store.directory
         data = self.target.read_bytes()
         (old / 'mine').write_bytes(b'other')
-        self.move()
+        self.assertEqual(old, self.move())
         self.assertEqual(self.new / 'icons', owner.directory)
         self.assertEqual(data.replace(os.fsencode(old), os.fsencode(owner.directory)), self.target.read_bytes())
         self.assertEqual(({self.key: choice.digest}, True), owner.session_choices())
@@ -55,12 +121,12 @@ class HarborTest(TestCase):
         red = self.store.save(self.key, image(Qt.red), 'file', 'red')
         self.store.save(self.key, image(Qt.green), 'file', 'green')
         self.move()
-        self.assertEqual([], os.listdir(self.default / 'icons'))
+        self.assertFalse(self.default.exists())
         self.assertTrue((self.new / 'icons' / red.filename).exists())
         self.store.reset(self.key)
         harbor_move.save(self.manager, self.manager.get_config(), self.new, str(self.default))
         self.assertFalse(self.store.needs_session())
-        self.assertEqual([], os.listdir(self.new / 'icons'))
+        self.assertFalse(self.new.exists())
 
     def test_return_reuses_only_verified_copy_and_preserves_it_on_rollback(self):
         from dylathleen.commons.icon_choices import _write
@@ -123,6 +189,7 @@ class HarborTest(TestCase):
         self.assertEqual(choice, self.store.load(self.key)[0])
         self.assertFalse(self.pending.exists())
         occupied = self.new / 'icons/mine'
+        occupied.parent.mkdir(parents=True, exist_ok=True)
         occupied.write_bytes(b'unrelated')
         with self.assertRaises(FileExistsError):
             self.move()

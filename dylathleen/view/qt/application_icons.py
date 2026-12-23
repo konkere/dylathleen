@@ -355,11 +355,14 @@ class _ChangeChoice(QRunnable):
         # waits for direct feedback, never for the slower GTK discovery.
         self.written.emit(self.key)
         direct = warning = None
-        if self.selection:
+        if self.selection or self.check.resetting:
             try:
                 direct = feedback.statuses(self.choices, self.key, self.check.since, self.check.cancelled)
                 status = direct.get(self.key)
-                if isinstance(status, feedback.Blocked) or status == 'dynamic':
+                if self.check.resetting:
+                    if status in ('deferred', 'blocked', 'dynamic'):
+                        warning = status
+                elif isinstance(status, feedback.Blocked) or status == 'dynamic':
                     warning = status
                 elif status is None or isinstance(status, feedback.Closed):
                     warning = feedback.storage_issue(self.choices)
@@ -461,7 +464,7 @@ class ApplicationIcons(QObject):
 
     def window_warning(self, row):
         status = self._window_status.get(icon_key(row.model))
-        return status if isinstance(status, feedback.Blocked) or status == 'dynamic' else None
+        return status if isinstance(status, feedback.Blocked) or status in ('dynamic', 'deferred', 'blocked') else None
 
     def window_tooltip(self, row, i18n):
         status = self._window_status.get(icon_key(row.model))

@@ -270,6 +270,31 @@ class IconPickerTest(IconWindowTest):
         self.check_row(Qt.green)
         self.assertIsNone(self.icons.choice(self.first))
 
+    def test_reset_waits_for_receipt_and_explains_a_stale_panel_icon(self):
+        for result in ('deferred', 'blocked', 'dynamic', 'restored'):
+            with self.subTest(result=result), patch('dylathleen.session.feedback.statuses') as statuses:
+                page = self.open()
+                statuses.return_value = {page.key: 'direct'}
+                self.drop(page.target, self.original)
+                page.save.click()
+                self.finish_choices()
+                page = self.open()
+                page.reset.click()
+                statuses.return_value = {page.key: result}
+                page.save.click()
+                self.finish_choices()
+                self.assertIsNone(self.icons.choice(self.first))
+                if result == 'restored':
+                    self.assertIsNone(self.window.current_page)
+                else:
+                    self.assertTrue(page.finalized)
+                    self.assertTrue(page.error.isVisible())
+                    self.assertEqual(page.i18n['icons.window.' + result], page.error.text())
+                    self.assertEqual(Qt.green, center(page.current.pixmap()))
+                    self.assertFalse(page.save.isEnabled())
+                    page.cancel.click()
+                self.check_row(Qt.green)
+
     def test_file_dialog_and_drop_use_the_same_checked_preview(self):
         page = self.open()
         page.tabs.setCurrentIndex(2)

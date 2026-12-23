@@ -375,13 +375,16 @@ class SettingsPage(WorkspacePage):
         dialog.show_message(title=self.i18n['warning'].capitalize(), body=body, type_=MessageType.WARNING)
 
     def _settings_saved(self):
-        success, warnings = self.thread_save_settings.result
+        success, messages = self.thread_save_settings.result
         if not success:
             self.after_save = None
             self.saving = False
             self.setEnabled(True)
-            self._error(warnings)
+            self._error(messages)
             return
+        if messages:
+            dialog.show_message(title=self.i18n['settings'].capitalize(),
+                                body=''.join(f'<p>{line}</p>' for line in messages), type_=MessageType.INFO)
         self.accepted = True
         self.original = self.appearance.copy()
         config = self.manager.configman.get_config()

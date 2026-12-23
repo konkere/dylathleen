@@ -440,13 +440,14 @@ class GenericSettingsManager(SettingsController):
             if core_config['gems'] is not None or set(checked_gems) != defaults:
                 core_config['gems'] = sorted(checked_gems)
 
+        remaining = None
         try:
             if self.preview:
                 self.configman.save_config(core_config)
             else:
                 value = gen_form.get_component('harbor', TextInputComponent).get_value()
                 try:
-                    harbor_move.save(self.configman, core_config, self._shown_harbor, value)
+                    remaining = harbor_move.save(self.configman, core_config, self._shown_harbor, value)
                 except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
                     self.logger.warning('Failed to save Harbor', exc_info=True)
                     return False, [self.i18n['core.config.harbor.error'], escape(str(error))]
@@ -455,6 +456,8 @@ class GenericSettingsManager(SettingsController):
             if gems_panel is not None:
                 for man in self.managers:
                     man.set_enabled(backend_key(man) in checked_gems)
+            if remaining:
+                return True, [self.i18n['core.config.harbor.nonempty'].format(escape(str(remaining)))]
             return True, None
         except Exception as error:
             return False, [escape(str(error))]

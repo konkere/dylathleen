@@ -13,6 +13,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QImage, QPainter
 
 from dylathleen.commons import menu_files
+from dylathleen.commons.harbor import mark_created
 from dylathleen.commons.icon_choices import IconChoices, _encode, _read, _write
 from dylathleen.commons.menu_entries import directories, MenuError
 
@@ -71,12 +72,14 @@ def _walk(path, boundary, *, create=False, store=False, harbor=False, make_root=
         hicolor = None
         for part in path.parts[1:]:
             current /= part
+            created = False
             try:
                 if create and ((current != boundary or make_root) and current.is_relative_to(boundary)
                                or not harbor and current != home and current.is_relative_to(home)
                                and boundary.is_relative_to(current)):
                     try:
                         os.mkdir(part, 0o700, dir_fd=fd)
+                        created = True
                         os.fsync(fd)
                     except FileExistsError:
                         pass
@@ -94,6 +97,8 @@ def _walk(path, boundary, *, create=False, store=False, harbor=False, make_root=
                 raise DirectoryError('owner', current, info)
             if harbor and current.is_relative_to(boundary) and info.st_mode & 0o022:
                 raise DirectoryError('writable', current, info)
+            if harbor and created:
+                mark_created(current, fd)
             if info.st_uid == uid and not info.st_mode & 0o077:
                 private = True
             if not private and info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:

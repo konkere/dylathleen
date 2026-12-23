@@ -438,7 +438,8 @@ class IconPickerPage(WorkspacePage):
             return
         self.saving = False
         saved = getattr(error, 'personal_saved', False)
-        warning = self.icons.window_warning(self.row) if self.selection and (error is None or saved) else None
+        warning = (self.icons.window_warning(self.row)
+                   if (self.selection or self.resetting) and (error is None or saved) else None)
         if error is None and not warning:
             self.back()
             return
@@ -452,6 +453,11 @@ class IconPickerPage(WorkspacePage):
             self.reset.setEnabled(False)
             self.save.setEnabled(False)
             self.cancel.setText(self.i18n['close'].capitalize())
+            if self.resetting:
+                self.current.setPixmap(self.large.pixmap())
+                self.source.setText(self.i18n['icons.auto'])
+                self.source.setToolTip('')
+                self.path.hide()
             if self.selection:
                 self.current.setPixmap(self.large.pixmap())
                 self.source.setText(self._source_label(self.selection[1]))
@@ -467,8 +473,8 @@ class IconPickerPage(WorkspacePage):
                 self._check_menu(self.icons.choice(self.row))
         elif error is not None:
             lines.append(self.i18n['icons.failed'])
-        if warning == 'dynamic':
-            lines.append(self.i18n['icons.window.dynamic'])
+        if isinstance(warning, str):
+            lines.append(self.i18n['icons.window.' + warning])
         elif warning:
             storage = warning.code in ('writable', 'private', 'owner', 'directory')
             lines.extend((self.i18n['icons.storage_blocked' if storage else 'icons.not_applied'],

@@ -1,4 +1,5 @@
 """Move one icon store. The atomic config.yml replacement commits the move."""
+import errno
 import json
 import logging
 import os
@@ -82,16 +83,41 @@ def _retire(fd, records, path):
     os.fsync(fd)
 
 
+def _empty_directories(path, fd):
+    # Leaving a directory behind must not invalidate an otherwise complete move.
+    try:
+        with _walk(path.parent, path.parent, harbor=True) as (root, _, _):
+            if not harbor.remove_empty(path, fd, root):
+                # An unmarked icons/ may be empty even when siblings remain.
+                if any(name != path.name for name in os.listdir(root)):
+                    return path.parent
+                return
+            path = path.parent
+            parent = os.open('..', os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+            try:
+                harbor.remove_empty(path, root, parent)
+            finally:
+                os.close(parent)
+    except OSError as error:
+        if error.errno in (errno.ENOTEMPTY, errno.EEXIST):
+            return path
+        LOG.info('Keeping old Harbor directory %s', path, exc_info=True)
+
+
 def _finish(lock, state, committed):
     _menus(state, committed)
     side = 'old' if committed else 'new'
     path = harbor.root({'harbor': state[side]}) / 'icons'
-    if state[side + '_files']:
+    remaining = None
+    if state[side + '_id'] is not None:
         with IconChoices.open_at(path, write=True, legacy=committed and state['legacy']) as fd:
             if fd is not None and _identity(fd) == state[side + '_id']:
                 _retire(fd, state[side + '_files'], path)
+                if not (committed and state['legacy']):
+                    remaining = _empty_directories(path, fd)
     os.unlink(harbor.JOURNAL, dir_fd=lock)
     os.fsync(lock)
+    return remaining
 
 
 def _recover(lock, config):
@@ -241,7 +267,7 @@ def _move(lock, manager, config, old, new, *, legacy=False):
         if 'new_id' in state:
             _recover(lock, manager.get_config())
         raise
-    _finish(lock, state, True)
+    return _finish(lock, state, True)
 
 
 def save(manager, config, shown, value):
@@ -252,7 +278,7 @@ def save(manager, config, shown, value):
         if harbor.root(current) != shown or config.get('harbor') != current.get('harbor'):
             raise ValueError('Harbor changed')
         if target != shown:
-            _move(lock, manager, config, shown, target)
+            return _move(lock, manager, config, shown, target)
         else:
             manager.save_config(config)
 
