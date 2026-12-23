@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from dylathleen.session.feedback import Blocked
 from dylathleen.session.windows import CLIENTS, DESTROY, MAP, PROPERTY, STATE, TYPE, WM, Windows, inspect
 from dylathleen.session.x11 import ATOMS, Unavailable
 
@@ -34,6 +35,23 @@ class WindowTest(TestCase):
 
     def inspect(self):
         return inspect(self.x, 3, [], self.owner.choices)
+
+    @patch('dylathleen.session.windows.identify', return_value=('eligible', PROOF))
+    def test_optional_details_do_not_displace_or_reclassify_window_decisions(self, identify):
+        self.owner.flush()
+        failures = {3: Blocked('owner', '/tmp/data', 'UID 1, GID 2, 0755')}
+        self.owner.overrides = Mock(status={3: 'blocked', 4: 'dynamic'}, failures=failures)
+        report = self.owner.report()
+        self.assertEqual('eligible', report['windows'][3]['reason'])
+        self.assertEqual('/tmp/data', report['windows'][3]['icon_error']['path'])
+        self.assertNotIn('icon_error', report['windows'][4])
+        failures[3] = Blocked('owner', 'я' * 11000)
+        report = self.owner.report()
+        self.assertFalse(report['truncated'])
+        self.assertLess(len(json.dumps(report)), 65536)
+        self.assertEqual('blocked', report['windows'][3]['icon'])
+        self.assertEqual('dynamic', report['windows'][4]['icon'])
+        self.assertNotIn('icon_error', report['windows'][3])
 
     @patch('dylathleen.session.windows.identify', return_value=('eligible', PROOF))
     def test_subscribe_before_snapshot_flush_buffered_events_and_late_class(self, identify):

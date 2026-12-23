@@ -1,6 +1,6 @@
 import os
 import struct
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from PyQt5.QtGui import QImage
 
 from dylathleen.commons.icon_choices import IconChoices
-from dylathleen.session.feedback import receipt
+from dylathleen.session.feedback import Blocked, _results, receipt
 from dylathleen.session.journal import Journal, Record, fingerprint
 from dylathleen.session.pixels import render, selected, validate
 from dylathleen.session.x11 import MAX_ICON, Unavailable, X11
@@ -182,11 +182,80 @@ class RecoveryTest(TestCase):
     def test_unavailable_or_stale_proof_never_authorizes_a_write(self):
         self.choose(7, 0xffff0000, lambda *_: False)
         self.assertEqual('blocked', self.owner.status[7])
+        self.assertEqual(Blocked('verification'), self.owner.failures[7])
         self.assertEqual(0, self.x.writes)
         self.x.icons[8] = b'bad'
         self.choose(8, 0xff00ff00)
         self.assertEqual('blocked', self.owner.status[8])
+        self.assertEqual(Blocked('property'), self.owner.failures[8])
         self.assertEqual(0, self.x.writes)
+
+    def test_permissions_direct_and_personal_choices_without_a_private_ancestor(self):
+        for parent, share, failure in ((0o775, 0o775, 'writable'), (0o775, 0o755, 'private'),
+                                       (0o775, 0o700, None), (0o755, 0o775, 'writable'), (0o755, 0o755, None)):
+            with self.subTest(parent=oct(parent), share=oct(share)), TemporaryDirectory(dir='/tmp') as tmp:
+                home = Path(tmp)
+                data = home / '.local/share'
+                data.mkdir(parents=True)
+                home.chmod(0o750)
+                data.parent.chmod(parent)
+                data.chmod(share)
+                with patch.dict(os.environ, HOME=tmp, XDG_DATA_HOME=str(data)):
+                    self.store = IconChoices()
+                    self.x = FakeWindows()
+                    self.restart()
+                    for color in (0xffff0000, 0xff00ff00):
+                        image = self.choose(7, color)
+                        _, saved = self.store.load('7')
+                        self.assertEqual(image, render(saved))
+                        if failure:
+                            self.assertEqual('blocked', self.owner.status[7])
+                            error = self.owner.failures[7]
+                            self.assertEqual((failure, str(data)), (error.code, error.path))
+                            self.assertIn(f'{share:04o}', error.details)
+                            if failure == 'private':
+                                self.assertIn(str(data.parent), error.details)
+                                self.assertIn('0775', error.details)
+                            self.assertEqual(0, self.x.writes)
+                            self.assertFalse(self.owner.journal.rows or self.x.markers)
+                        else:
+                            self.assertEqual('direct', self.owner.status[7])
+                            self.assertFalse(self.owner.failures)
+                            self.assertEqual(image, self.x.icon(7))
+                        self.assertEqual((0o750, parent, share),
+                                         tuple(p.stat().st_mode & 0o777 for p in (home, data.parent, data)))
+                    self.owner.retain({})
+                    self.assertEqual(BLUE, self.x.icon(7))
+                    self.assertIsNone(self.x.marker(7))
+
+    def test_direct_failure_classification_and_recovery(self):
+        for source, name, failure, code in ((self.x, 'icon', Unavailable(), 'x11'),
+                                            (self.owner.journal, 'save', OSError(), 'journal')):
+            with patch.object(source, name, side_effect=failure):
+                self.choose(7, 0xffff0000)
+                self.assertEqual(Blocked(code), self.owner.failures[7])
+        with patch('dylathleen.session.overrides.selected', side_effect=ValueError()):
+            self.choose(7, 0xffff0000)
+            self.assertEqual(Blocked('stored'), self.owner.failures[7])
+        self.assertEqual(0, self.x.writes)
+        self.choose(7, 0xff00ff00)
+        self.assertEqual('direct', self.owner.status[7])
+        self.assertNotIn(7, self.owner.failures)
+
+    def test_diagnostics_are_bound_to_selection_and_never_grant_fallback(self):
+        row = dict(reason='eligible', key='app', digest='current', icon='blocked')
+        error = Blocked('owner', '/tmp/<test>', 'UID 1, GID 2, 0755')
+        rows = {1: dict(row, icon='direct'), 2: dict(row, icon='dynamic'),
+                3: dict(row, icon_error={'code': 'direct'}), 4: dict(row, icon_error=asdict(error))}
+
+        def result():
+            return _results({'windows': rows}, {'app': 'current'})['app']
+
+        self.assertEqual(error, result())
+        rows[4]['digest'] = 'old'
+        self.assertEqual(Blocked('blocked'), result())
+        rows[3]['reason'] = 'unmatched'
+        self.assertEqual('dynamic', result())
 
     def test_choice_after_interrupted_reset_gets_a_new_generation(self):
         for step in ('prepared', 'restored', 'untagged'):

@@ -267,8 +267,9 @@ class _WindowCheck(QRunnable):
                 return
             direct = feedback.statuses(self.store, self.key, self.since, self.cancelled)
             for key in list(keys):
-                if key in direct and direct[key] in feedback.ACTIVE and not self.resetting:
-                    self.result.emit(key, direct[key])
+                status = direct.get(key)
+                if not self.resetting and (isinstance(status, feedback.Blocked) or status in feedback.ACTIVE):
+                    self.result.emit(key, status)
                     keys.remove(key)
             if not keys:
                 return
@@ -420,21 +421,22 @@ class ApplicationIcons(QObject):
 
     def window_status(self, row):
         status = self._window_status.get(icon_key(row.model))
-        return status.code if isinstance(status, window_icons.Issue) else status
+        return status.code if isinstance(status, (window_icons.Issue, feedback.Blocked)) else status
 
     def window_tooltip(self, row, i18n):
         status = self._window_status.get(icon_key(row.model))
-        if not isinstance(status, window_icons.Issue):
+        if not isinstance(status, (window_icons.Issue, feedback.Blocked)) or not status.path:
             return ''
         lines = [str(status.path)]
         if status.details:
             if status.code == 'alternate':
                 lines.append(i18n['icons.window.writable'])
             lines.append(status.details)
-        return '<qt>' + '<br>'.join(map(escape, lines)) + '</qt>'
+        return '<qt>' + '<br>'.join(escape(line).replace('\n', '<br>') for line in lines) + '</qt>'
 
     def _window_result(self, key, status):
-        code = status.code if isinstance(status, window_icons.Issue) else status
+        code = 'blocked' if isinstance(status, feedback.Blocked) else (
+            status.code if isinstance(status, window_icons.Issue) else status)
         if key in self._installed and code in ('waiting', 'ready', 'alternate', 'shared', 'native', 'theme', 'identity',
                                                 'launcher', 'consumer', 'scan', 'multiple', 'userfile', 'changed',
                                                 *feedback.ACTIVE):

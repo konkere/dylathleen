@@ -2,6 +2,7 @@
 import json
 import struct
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from PyQt5.QtCore import QProcess, QTimer
@@ -284,6 +285,17 @@ class Windows:
         self.display.read()
         # XCB may have queued a destroy, remap or change during validation.
         rows = {xid: row for xid, row in rows.items() if xid in self.results and not self.rescan}
+        # Reserve space for all original decisions first. Diagnostic detail
+        # must never displace another window's blocked or dynamic status.
+        if self.overrides:
+            for xid, row in rows.items():
+                error = self.overrides.failures.get(xid)
+                if row.get('icon') == 'blocked' and error:
+                    detail = asdict(error)
+                    size = len(json.dumps(detail)) + 20
+                    if size <= remaining:
+                        row['icon_error'] = detail
+                        remaining -= size
         return dict(xres=self.x.xres, wm=self.wm, windows=rows, truncated=len(rows) < len(self.results),
                     pending=bool(self.worker or self.pending or self.rescan or self.retry.isActive()), errors=self.errors)
 

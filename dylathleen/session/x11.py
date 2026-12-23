@@ -24,6 +24,14 @@ class Unavailable(Exception):
     """Missing reply, BadWindow, malformed or oversized property."""
 
 
+class InvalidProperty(Unavailable):
+    """The property has an unexpected type, format or size."""
+
+
+class Changed(Unavailable):
+    """The X client or property no longer matches the checked snapshot."""
+
+
 class Screens(c.Structure):
     _fields_ = [('data', c.POINTER(c.c_uint32)), ('remaining', c.c_int), ('index', c.c_int)]
 
@@ -126,7 +134,7 @@ class X11:
         fmt = 8 if kind == 'STRING' else 32
         if (actual != self.atoms[kind] or remaining or reply[1] != fmt
                 or len(reply) != 32 + 4 * ((count * fmt + 31) // 32)):
-            raise Unavailable()
+            raise InvalidProperty()
         if fmt == 8 or raw:
             return reply[32:32 + count * (fmt // 8)]
         return struct.unpack_from(f'={count}I', reply, 32)
@@ -165,7 +173,7 @@ class X11:
         self.lib.xcb_grab_server(self.conn)
         try:
             if self.pid(xid) != pid or self.marker(xid) != marker or self.icon(xid) != current:
-                raise Unavailable()
+                raise Changed()
             if marker is None and generation is not None:
                 self._replace(xid, MARK, generation)
             if current != replacement:

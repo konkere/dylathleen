@@ -45,6 +45,7 @@ class DirectoryError(OSError):
         super().__init__(f'{reason}: {path}')
         self.reason = reason
         self.path = path
+        self.boundary = None
         self.details = errno.errorcode.get(error.errno, '') if error else ''
         if info:
             self.details = f'UID {info.st_uid}, GID {info.st_gid}, {stat.S_IMODE(info.st_mode):04o}'
@@ -95,6 +96,7 @@ def _walk(path, boundary, *, create=False, store=False):
             # A private data directory is required *before* opening the journal
             # below a group-writable ancestor. Never publish there via this exception.
             if shared and current == boundary and info.st_mode & 0o077:
+                shared.boundary = DirectoryError('private', current, info)
                 raise shared
             if not store and current == path.parent.parent:
                 hicolor = fd
