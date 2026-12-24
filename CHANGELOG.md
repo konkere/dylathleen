@@ -1,5 +1,17 @@
 [Русская версия](CHANGELOG.ru.md)
 
+# Dylath-Leen 1.1.1 — 2026-12-24
+
+## Window icons and background checks
+
+- On XFCE/X11, `dylathleen-session` applies personal icons to windows it can match to a specific installation, even when the main window and tray are closed. It restores the original icon on reset and respects later changes made by the application.
+- Control window icons, the tray at login and background package checks separately. The session service can recover after a crash without opening the tray. Dylath-Leen no longer checks GitHub separately for its own releases.
+- The inspector and icon picker explain why a window icon could not be changed or when XFCE needs the application to reopen. The GTK fallback can use an alternative directory after checking its permissions. The DEB now depends on `libxcb1`.
+
+## Personal icon storage
+
+- On first launch, verified personal icons move to `~/.dylathleen/icons` by default. Change **User data directory** under **Settings → General** to move the icons and update paths in managed menu entries. Unverified files and nonempty directories stay in place.
+
 # Dylath-Leen 1.1.0 — 2026-12-22
 
 ## Application icons

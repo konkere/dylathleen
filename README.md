@@ -16,6 +16,12 @@ On XFCE/X11 the DEB starts `dylathleen-session` at login. It exits when there is
 
 On desktops with a systemd user manager, a temporary service for each X11 session restarts after a crash even if the tray is hidden. Normal shutdown and logout leave it stopped. Four starts within a minute exhaust the automatic restart budget. After resolving the cause, run `dylathleen-session` from the affected desktop to start it again. Without a user manager, the launcher waits for the service and applies the same limit.
 
+### Upgrading from 1.1.0
+
+Finish any package operations, quit the window and tray, then install the new DEB or upgrade through Cloudsmith APT. Open Dylath-Leen as your regular user. On first launch, 1.1.1 moves verified personal icons to `~/.dylathleen/icons` by default and updates the paths in menu entries it manages. If verification fails, the old files stay in place. Select the affected icons again.
+
+To move personal icons later, change **Settings → General → User data directory** and save. Choose a directory you own that stays available at login. Only your account should have write access. Dylath-Leen leaves nonempty directories in place.
+
 ### Upgrading from 0.7.x
 
 Finish any package operations and quit the window and tray. Install the new DEB over the existing package with the same APT command. If you already use the Cloudsmith repository, follow the update instructions below. Start Dylath-Leen again as your regular user. No reset or reimport of managed applications is needed.
@@ -81,7 +87,9 @@ Choose a suggested icon under **Found**, browse **System**, or open a static PNG
 
 **Also use in the applications menu** is off by default. Select it to apply the icon to the menu entry as well. Clear it and save to restore the menu entry while keeping your icon in Dylath-Leen. If another program has edited the entry or the launcher is ambiguous, Dylath-Leen reports the conflict and leaves the entry alone.
 
-On XFCE/X11, the Window Buttons plugin can also pick up your icon when Dylath-Leen can identify the window and the application leaves the icon to the desktop. This works independently of the menu option and requires GTK 3, Wnck and XRes (`gir1.2-gtk-3.0`, `gir1.2-wnck-3.0`, `libxres1`). Check the inspector for limitations. The panel may need a new window to show the change.
+On XFCE/X11, enable **Maintain window icons in the background** under **Settings → General**. The session service applies your choice directly to windows it can match to this installation using XRes 1.2. It works with the main window closed, the tray hidden and package checks off. If the application changes its icon again, the service keeps the application's choice.
+
+The XFCE **Window Buttons** plugin shows one icon per group. The GTK fallback for new windows requires `gir1.2-gtk-3.0`, `gir1.2-wnck-3.0` and `libxres1`. A shared icon name or a pinned launcher can prevent that fallback. Check the inspector for details. If the panel still shows the previous icon after a reset, quit the application completely and reopen it.
 
 For installed Flatpak and Snap applications, the table and inspector use a local application title when available. Sorting by **Name** follows the visible title. The package ID and launch command stay the same.
 
