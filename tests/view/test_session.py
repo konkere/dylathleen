@@ -24,7 +24,8 @@ class SessionTest(TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.marker = self.root / 'notify_tray'
-        for change in (patch.dict(os.environ, XDG_RUNTIME_DIR=tmp.name, DISPLAY=':70', XDG_CONFIG_HOME=tmp.name),
+        for change in (patch.dict(os.environ, HOME=tmp.name, XDG_RUNTIME_DIR=tmp.name,
+                                  DISPLAY=':70', XDG_CONFIG_HOME=tmp.name),
                        patch('dylathleen.view.core.config.FILE_PATH', str(self.root / 'config.yml')),
                        patch('dylathleen.view.core.tray_client.CACHE_DIR', tmp.name),
                        patch('dylathleen.view.core.tray_client.TRAY_CHECK_FILE', str(self.marker)),

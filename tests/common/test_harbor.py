@@ -29,6 +29,13 @@ class HarborTest(TestCase):
     def move(self):
         return harbor_move.save(self.manager, self.manager.get_config(), self.default, str(self.new))
 
+    @staticmethod
+    def existing_icons(root):
+        root.mkdir(mode=0o700, exist_ok=True)
+        icons = root / 'icons'
+        icons.mkdir(mode=0o700, exist_ok=True)
+        return icons
+
     def test_empty_home_is_never_removed_even_with_a_receipt(self):
         with TemporaryDirectory() as home, patch.dict(os.environ, HOME=home):
             path = Path(home)
@@ -45,15 +52,13 @@ class HarborTest(TestCase):
             self.assertTrue(path.is_dir())
 
     def test_preexisting_directories_are_never_claimed(self):
-        original = self.default / 'icons'
-        original.mkdir(parents=True)
+        original = self.existing_icons(self.default)
         self.store.save('demo', image(), 'file', 'old')
         self.assertIsNone(self.move())
         self.assertEqual([], os.listdir(original))
 
     def test_report_other_files_beside_preexisting_icons_directory(self):
-        original = self.default / 'icons'
-        original.mkdir(parents=True)
+        original = self.existing_icons(self.default)
         other = self.default / '.private'
         other.write_bytes(b'mine')
         self.store.save('demo', image(), 'file', 'old')
@@ -145,8 +150,7 @@ class HarborTest(TestCase):
 
     def test_unmarked_identical_png_is_not_adopted(self):
         choice = self.store.save(self.key, image(), 'file', 'red')
-        target = self.new / 'icons' / choice.filename
-        target.parent.mkdir(parents=True)
+        target = self.existing_icons(self.new) / choice.filename
         data = (self.store.directory / choice.filename).read_bytes()
         target.write_bytes(data)
         with self.assertRaises(FileExistsError):
@@ -188,8 +192,7 @@ class HarborTest(TestCase):
         self.assertEqual(b'edited', self.target.read_bytes())
         self.assertEqual(choice, self.store.load(self.key)[0])
         self.assertFalse(self.pending.exists())
-        occupied = self.new / 'icons/mine'
-        occupied.parent.mkdir(parents=True, exist_ok=True)
+        occupied = self.existing_icons(self.new) / 'mine'
         occupied.write_bytes(b'unrelated')
         with self.assertRaises(FileExistsError):
             self.move()
