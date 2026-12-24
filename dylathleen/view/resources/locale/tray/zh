@@ -1,11 +1,11 @@
 tray.action.manage=应用
-tray.action.exit=退出
+tray.action.exit=隐藏托盘图标
+tray.action.check=检查更新
 tray.action.about=关于
 tray.action.refreshing=正在刷新
 tray.settings=设置
 notification.update=有 {} 项可用更新
 notification.updates=有 {} 项可用更新
-tray.warning.update_available={} 有新版本（{}）
 tray.warning.incomplete=更新检查未完成。
 tray.warning.appimage_review=需要核对 AppImage 的来源或构建变体。请打开 Dylath-Leen 进行选择。
 tray.warning.failed=无法获取更新检查结果。

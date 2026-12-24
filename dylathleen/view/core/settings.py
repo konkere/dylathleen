@@ -12,6 +12,7 @@ from dylathleen.api.abstract.controller import SoftwareManager, SettingsControll
 from dylathleen.api.abstract.view import TabComponent, InputOption, TextComponent, MultipleSelectComponent, \
     PanelComponent, FormComponent, TabGroupComponent, SingleSelectComponent, SelectViewType, TextInputComponent, \
     FileChooserComponent, RangeInputComponent, ViewComponentAlignment
+from dylathleen.commons import harbor, harbor_move
 from dylathleen.commons.update_schedule import system_minutes, valid_minutes
 from dylathleen.daemon.client import configure_timer
 from dylathleen.commons.view_utils import new_select
@@ -199,7 +200,14 @@ class GenericSettingsManager(SettingsController):
                                               file_path=up_path,
                                               allowed_extensions=allowed_exts)
 
-        sub_comps = [FormComponent([select_def_icon, select_up_icon], spaces=False)]
+        prefs = core_config['background']
+        toggles = [self._gen_bool_component(self.i18n['prefs.session.' + key], None, prefs[key], 'session_' + key)
+                   for key in ('tray', 'icons')]
+        policy = new_select(label=self.i18n['prefs.session.updates'], tip=None, id_='session_updates',
+                            opts=[(self.i18n['prefs.session.legacy'], 'legacy', None),
+                                  (self.i18n['prefs.session.login'], True, None),
+                                  (self.i18n['no'], False, None)], value=prefs['updates'])
+        sub_comps = [FormComponent([select_def_icon, select_up_icon, *toggles, policy], spaces=False)]
         return TabComponent(self.i18n['core.config.tab.tray'].capitalize(),
                             PanelComponent(sub_comps, id_='tray'), None, 'core.tray')
 
@@ -308,6 +316,10 @@ class GenericSettingsManager(SettingsController):
                                       only_int=True, id_='updates_interval',
                                       value=value)
         inputs = [sel_locale, sel_store_pwd, sel_sys_notify, sel_load_apps, interval]
+        if not self.preview:
+            self._shown_harbor = harbor.root(core_config)
+            inputs.append(TextInputComponent(label=self.i18n['core.config.harbor'], value=str(self._shown_harbor),
+                                             tooltip=self.i18n['core.config.harbor.tip'], id_='harbor', directory=True))
         panel = PanelComponent([FormComponent(inputs, spaces=False)], id_='general')
         return TabComponent(self.i18n['core.config.tab.general'].capitalize(), panel, None, 'core.gen')
 
@@ -399,6 +411,8 @@ class GenericSettingsManager(SettingsController):
         # tray
         if tray is not None:
             tray_form = tray.get_component_by_idx(0, FormComponent)
+            for key in ('tray', 'icons', 'updates'):
+                core_config['background'][key] = tray_form.get_component('session_' + key, SingleSelectComponent).get_selected()
             def_icon_path = tray_form.get_component('def_icon', FileChooserComponent).file_path
             core_config['ui']['tray']['default_icon'] = def_icon_path or None
             up_icon_path = tray_form.get_component('up_icon', FileChooserComponent).file_path
@@ -426,13 +440,24 @@ class GenericSettingsManager(SettingsController):
             if core_config['gems'] is not None or set(checked_gems) != defaults:
                 core_config['gems'] = sorted(checked_gems)
 
+        remaining = None
         try:
-            self.configman.save_config(core_config)
+            if self.preview:
+                self.configman.save_config(core_config)
+            else:
+                value = gen_form.get_component('harbor', TextInputComponent).get_value()
+                try:
+                    remaining = harbor_move.save(self.configman, core_config, self._shown_harbor, value)
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+                    self.logger.warning('Failed to save Harbor', exc_info=True)
+                    return False, [self.i18n['core.config.harbor.error'], escape(str(error))]
             if system_interval is not None and interval != system_interval:
                 configure_timer(interval)
             if gems_panel is not None:
                 for man in self.managers:
                     man.set_enabled(backend_key(man) in checked_gems)
+            if remaining:
+                return True, [self.i18n['core.config.harbor.nonempty'].format(escape(str(remaining)))]
             return True, None
         except Exception as error:
             return False, [escape(str(error))]
@@ -479,9 +504,10 @@ class GenericSettingsManager(SettingsController):
         ti = time.time()
         save_threads, warnings, success_list = [], [], []
 
-        save_core = Thread(target=self._save_core_settings, args=(component, success_list, warnings), daemon=True)
-        save_core.start()
-        save_threads.append(save_core)
+        # A backend may relocate a launcher that still refers to the previous Harbor.
+        self._save_core_settings(component, success_list, warnings)
+        if not all(success_list):
+            return False, warnings
 
         if self._settings_views:
 

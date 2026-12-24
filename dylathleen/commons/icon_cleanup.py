@@ -48,7 +48,7 @@ def _check_copy(fd, name, digest):
     return identity
 
 
-def _prune(fd, index, choice):
+def _prune(fd, index, choice, *, moved_from=None):
     # Never sweep a directory. Only the exact digest in the confirmed plan is eligible.
     if any(IconChoice(**record).digest == choice.digest for record in index.values()):
         return
@@ -70,8 +70,9 @@ def _prune(fd, index, choice):
     roots = directories()
     if desktop != Path.home() / 'Desktop':
         roots = (*roots, desktop)
+    reference = str(moved_from / name) if moved_from else name
     for _, _, data in desktop_entries(roots, config):
-        if name.encode() in data:
+        if reference.replace('\\', '\\\\').encode() in data:
             raise MenuError()
         # A localized Icon or a desktop action may use an alias with an unrelated basename.
         for line in data.decode().splitlines():
@@ -180,7 +181,8 @@ def plan(model):
             if window:
                 if window['key'] != key or 'pending' in window:
                     raise MenuError()
-                resources.extend(str(folder(size) / (window['instance'] + '.png')) for size in window['files'])
+                resources.extend(str(folder(size, Path(window['root'])) / (window['instance'] + '.png'))
+                                 for size in window['files'])
             if resources:
                 return Cleanup(key, store, choice, window, tuple(resources))
     except Exception:

@@ -1,4 +1,5 @@
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 from PyQt5.QtCore import Qt
@@ -49,6 +50,71 @@ class PreferencesTest(PackageWindowTest):
         self.assertEqual(font.pointSize(), self.qt.font().pointSize())
         self.assertEqual('workspace-light', self.data['ui']['theme'])
 
+    def test_harbor_fits_general_page_and_cancel_keeps_storage(self):
+        from dylathleen.context import set_theme
+        from dylathleen.view.qt.workspace_style import apply_workspace_style
+        self.addCleanup(self.qt.setStyleSheet, self.qt.styleSheet())
+        self.addCleanup(self.qt.setPalette, self.qt.palette())
+        self.addCleanup(self.qt.setFont, self.qt.font())
+        self.qt.setFont(QFont('DejaVu Sans', 9))
+        set_theme('workspace-light', self.qt, self.window.logger)
+        apply_workspace_style(self.window, 'workspace-light')
+        self.window.resize(820, 550)
+        page = self.open()
+        QTest.qWait(80)
+        area = page.forms['general']
+        field = page.findChild(QLineEdit, 'harbor')
+        self.assertTrue(field.isVisible())
+        self.assertEqual(0, area.horizontalScrollBar().maximum())
+        self.assertEqual(0, area.verticalScrollBar().maximum())
+        target = Path.home() / 'cancelled'
+        field.setText(str(target))
+        self.assertTrue(area.changed())
+        page.cancel()
+        self.assertFalse(target.exists())
+        self.assertIsNone(self.data.get('harbor'))
+
+    def test_nonempty_previous_harbor_is_information_after_success(self):
+        from dylathleen.api.abstract.view import MessageType
+        from dylathleen.commons.icon_choices import IconChoices
+        from tests.common.test_icon_choices import image
+        store = IconChoices()
+        store.save('demo', image(), 'file', 'old')
+        old = store.directory
+        (old / '.untouched').write_text('mine')
+        page = self.open()
+        target = Path.home() / 'New Harbor'
+        page.findChild(QLineEdit, 'harbor').setText(str(target))
+        with patch('dylathleen.session.ipc.wake'), patch.object(self.window.manager, 'managers', []), patch(
+                'dylathleen.view.qt.settings.dialog.show_message') as shown:
+            page.save()
+            self.assertTrue(page.thread_save_settings.wait(3000))
+            QTest.qWait(50)
+            shown.assert_called_once()
+            self.assertEqual(MessageType.INFO, shown.call_args.kwargs['type_'])
+            self.assertIn(str(old), shown.call_args.kwargs['body'])
+            self.assertNotIn(page.i18n['settings.error'], shown.call_args.kwargs['body'])
+            self.assertEqual(str(target), self.data['harbor'])
+            self.assertEqual('mine', (old / '.untouched').read_text())
+            self.assertIsNone(self.window.current_page)
+
+    def test_harbor_only_moves_on_save(self):
+        page = self.open()
+        field = page.findChild(QLineEdit, 'harbor')
+        self.assertEqual(str(Path.home() / '.dylathleen'), field.text())
+        target = Path.home() / 'New Harbor'
+        field.setText(str(target))
+        self.assertFalse(target.exists())
+        with patch('dylathleen.session.ipc.wake') as wake, patch.object(self.window.manager, 'managers', []):
+            page.save()
+            self.assertTrue(page.thread_save_settings.wait(3000))
+            QTest.qWait(50)
+            wake.assert_called_once_with('--reload')
+            self.assertEqual(str(target), self.data['harbor'])
+            self.assertTrue((target / 'icons').is_dir())
+            self.window.show_settings()
+            self.assertEqual(str(target), self.window.current_page.findChild(QLineEdit, 'harbor').text())
+
     def test_validation_save_and_reopen(self):
         p = self.open()
         p.findChild(QSpinBox, 'updates_interval').setValue(2)
@@ -73,6 +139,26 @@ class PreferencesTest(PackageWindowTest):
             reopened = self.window.current_page
             self.assertEqual(1, reopened.findChild(QComboBox, 'theme').currentIndex())
             self.assertFalse(reopened.findChild(Switch, 'sys_notify').isChecked())
+
+    def test_session_choices_survive_save_without_changing_notifications_or_interval(self):
+        page = self.open()
+        self.assertEqual('legacy', page.findChild(QComboBox, 'session_updates').currentData())
+        page.findChild(Switch, 'session_icons').click()
+        page.findChild(Switch, 'session_tray').click()
+        page.findChild(QComboBox, 'session_updates').setCurrentIndex(2)
+        with patch('dylathleen.session.ipc.wake') as wake, patch.object(self.window.manager, 'managers', []):
+            page.save()
+            self.assertTrue(page.thread_save_settings.wait(3000))
+            QTest.qWait(50)
+            wake.assert_called_once_with('--reload')
+            self.assertEqual(dict(icons=False, tray=True, updates=False), self.data['background'])
+            self.assertEqual(60, self.data['updates']['periodic_interval'])
+            self.assertTrue(self.data['system']['notifications'])
+            self.window.show_settings()
+            reopened = self.window.current_page
+            self.assertIs(False, reopened.findChild(QComboBox, 'session_updates').currentData())
+            self.assertTrue(reopened.findChild(Switch, 'session_tray').isChecked())
+            self.assertFalse(reopened.findChild(Switch, 'session_icons').isChecked())
 
     def test_font_family_style_and_size_apply_to_live_widgets_and_survive_save(self):
         w = self.window

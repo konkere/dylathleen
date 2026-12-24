@@ -1,11 +1,11 @@
 tray.action.manage=Applications
-tray.action.exit=Quitter
+tray.action.exit=Masquer l’icône
+tray.action.check=Rechercher des mises à jour
 tray.action.about=À propos
 tray.action.refreshing=Actualisation
 tray.settings=Paramètres
 notification.update={} mise à jour disponible
 notification.updates={} mises à jour disponibles
-tray.warning.update_available=Nouvelle version de {} disponible ({})
 tray.warning.incomplete=Recherche de mises à jour incomplète.
 tray.warning.appimage_review=Une source ou une variante de compilation AppImage doit être vérifiée. Ouvrez Dylath-Leen pour faire votre choix.
 tray.warning.failed=Impossible de récupérer les résultats de la recherche de mises à jour.

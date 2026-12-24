@@ -415,7 +415,7 @@ class ReplacementTest(TestCase):
         from tests.common.test_icon_choices import image
 
         home = self.live.parent.parent / 'profile'
-        self.stack.enter_context(patch.dict(os.environ, XDG_DATA_HOME=str(home)))
+        self.stack.enter_context(patch.dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home)))
         self.stack.enter_context(patch.object(controller, 'AppImageConfigManager', return_value=self.manager.configman))
         self.desktop = home / 'applications' / self.desktop.name
         self.desktop.parent.mkdir(parents=True)
@@ -450,6 +450,19 @@ class ReplacementTest(TestCase):
             self.assertFalse(self.manager.uninstall(self.pkg, None, self.watcher).success)
         self.assertTrue(self.live.is_dir())
         self.assertEqual('external change', self.desktop.read_text())
+
+    def test_harbor_preserves_original_managed_launcher(self):
+        from dylathleen.commons import harbor_move
+        from dylathleen.view.core.config import CoreConfigManager
+        self.link_menu()
+        root = self.store.directory.parent
+        target = root.parent / 'moved'
+        with patch('dylathleen.view.core.config.FILE_PATH', str(root.parent / 'config.yml')):
+            manager = CoreConfigManager()
+            harbor_move.save(manager, manager.get_config(), root, str(target))
+            self.assertIn(str(target / 'icons' / self.choice.filename), self.desktop.read_text())
+            self.store.reset(self.key, model=self.pkg, expected=self.store.load(self.key)[0])
+            self.assertEqual(self.stock, self.desktop.read_text())
 
     def test_menu_toggle_and_linked_uninstall(self):
         self.link_menu()

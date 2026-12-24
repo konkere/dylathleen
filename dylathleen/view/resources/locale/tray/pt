@@ -1,11 +1,11 @@
 tray.action.manage=Aplicativos
-tray.action.exit=Sair
+tray.action.exit=Ocultar bandeja
+tray.action.check=Verificar atualizações
 tray.action.about=Sobre
 tray.action.refreshing=Atualizando
 tray.settings=Configurações
 notification.update={} atualização disponível
 notification.updates={} atualizações disponíveis
-tray.warning.update_available=Nova versão do {} disponível ({})
 tray.warning.incomplete=Verificação de atualizações incompleta.
 tray.warning.appimage_review=É preciso revisar a fonte ou a variante de compilação de um AppImage. Abra o Dylath-Leen para fazer sua escolha.
 tray.warning.failed=Não foi possível obter os resultados da verificação de atualizações.

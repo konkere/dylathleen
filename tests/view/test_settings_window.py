@@ -48,10 +48,46 @@ class SettingsWindowTest(TestCase):
         scroll = window.page.stack.currentWidget()
         self.assertEqual(0, scroll.horizontalScrollBar().maximum())
 
-    def german_settings(self):
+    def test_session_preferences_fit_all_languages_and_themes(self):
+        from dylathleen.stylesheet import WORKSPACE_PALETTES
+        from dylathleen.view.qt.settings_form import FormLabel
+        from dylathleen.view.util.translation import get_available_keys
+
+        self.addCleanup(apply_style_sheet, self.qt, self.qt.styleSheet())
+        for theme in WORKSPACE_PALETTES:
+            set_theme(theme, self.qt, getLogger(__name__))
+            for locale in sorted(get_available_keys()):
+                with self.subTest(theme=theme, locale=locale), \
+                        patch('dylathleen.view.qt.settings.restore_window_geometry', return_value=False), \
+                        patch('dylathleen.view.qt.settings.save_window_geometry'), \
+                        patch('dylathleen.view.core.settings.system_minutes', return_value=60):
+                    window = SettingsWindow(*self.settings(locale))
+                    try:
+                        window.show()
+                        for size in (QSize(690, 400), QSize(950, 680)):
+                            window.resize(size)
+                            for section in ('general', 'updates'):
+                                window.page.nav.setCurrentRow(list(window.page.SECTIONS).index(section))
+                                for _ in range(4):
+                                    self.qt.processEvents()
+                                page = window.page.stack.currentWidget()
+                                self.assertEqual(0, page.horizontalScrollBar().maximum())
+                                for label in page.findChildren(FormLabel):
+                                    self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+                                if section == 'updates':
+                                    editor = page.findChild(QComboBox, 'session_updates')
+                                    self.assertEqual('legacy', editor.currentData())
+                                    for index in range(editor.count()):
+                                        width = editor.fontMetrics().horizontalAdvance(editor.itemText(index))
+                                        self.assertGreaterEqual(editor.width(), width + 24)
+                    finally:
+                        window.close()
+                        window.deleteLater()
+
+    def settings(self, locale='de'):
         config = CoreConfigManager()
         data = config.get_default_config()
-        data['locale'] = 'de'
+        data['locale'] = locale
         i18n = generate_i18n(data, resource.get_path('locale'))
         downloader = Mock(list_available_multithreaded_clients=lambda: [])
         manager = GenericSettingsManager(Mock(i18n=i18n, file_downloader=downloader), [], [], config)
@@ -60,7 +96,7 @@ class SettingsWindowTest(TestCase):
         return Mock(get_settings=lambda: iter([settings])), i18n
 
     def test_first_opening_fits_small_work_area_with_unreviewed_language(self):
-        manager, i18n = self.german_settings()
+        manager, i18n = self.settings()
         with patch('dylathleen.view.qt.settings.restore_window_geometry', return_value=False), \
                 patch('dylathleen.view.qt.settings.dialog_work_area', return_value=QSize(690, 400)):
             window = SettingsWindow(manager, i18n)
@@ -84,7 +120,7 @@ class SettingsWindowTest(TestCase):
                     return True
 
                 with patch('dylathleen.view.qt.settings.restore_window_geometry', side_effect=restore):
-                    window = SettingsWindow(*self.german_settings())
+                    window = SettingsWindow(*self.settings())
                 try:
                     window.show()
                     self.assertTrue(QTest.qWaitForWindowExposed(window))

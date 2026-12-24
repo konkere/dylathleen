@@ -123,8 +123,9 @@ class PageLink(ActionButton):
 
 
 class FormPage(QScrollArea):
-    def __init__(self, title, i18n):
+    def __init__(self, title, i18n, *, compact=False):
         super().__init__()
+        self.compact = compact
         self.i18n = i18n
         self.setFrameShape(QFrame.NoFrame)
         self.setWidgetResizable(True)
@@ -132,7 +133,7 @@ class FormPage(QScrollArea):
         body.setObjectName('form_body')
         self.rows = QVBoxLayout(body)
         self.rows.setContentsMargins(14, 12, 14, 12)
-        self.rows.setSpacing(10)
+        self.rows.setSpacing(6 if compact else 10)
         self.rows.setAlignment(Qt.AlignTop)
         self.setWidget(body)
         self.rows.addWidget(FormLabel(title, 'heading'))
@@ -181,7 +182,10 @@ class FormPage(QScrollArea):
         row = QWidget()
         row.setObjectName('preference')
         layout = QVBoxLayout(row)
-        layout.setContentsMargins(10, 8, 10, 8)
+        padding = 4 if self.compact else 8
+        layout.setContentsMargins(10, padding, 10, padding)
+        if self.compact:
+            layout.setSpacing(3)
         line = QHBoxLayout()
         caption = FormLabel(label, 'field')
         caption.setBuddy(editor)

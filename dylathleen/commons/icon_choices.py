@@ -5,12 +5,12 @@ import logging
 import os
 import re
 import stat
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from uuid import uuid4
 
-from dylathleen.commons import menu_files, menu_icons
+from dylathleen.commons import harbor, menu_files, menu_icons
 from dylathleen.commons.menu_entries import ExternalEdit, MenuError
 from dylathleen.commons.icons import MAX_LOCAL_BYTES, MAX_SIDE, decode
 from dylathleen.view.core.profile import get_profile
@@ -72,7 +72,7 @@ def _read(fd, name, limit):
         return data
 
 
-def _write(fd, name, data, *, replace=False):
+def _write(fd, name, data, *, replace=False, prepared=None):
     temporary = '.' + uuid4().hex
     handle = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
     try:
@@ -84,6 +84,8 @@ def _write(fd, name, data, *, replace=False):
                 # pre-existing file is readable, but does not become disposable.
                 menu_files.mark(handle, menu_files.stamp(os.fstat(handle), data), 'personal')
             os.fsync(handle)
+            if prepared:
+                prepared(name, menu_files.stamp(os.fstat(handle), data))
         if replace:
             os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
         else:
@@ -99,35 +101,52 @@ class IconChoices:
     """Blocking store for workers. Publish complete, immutable copies before the index."""
 
     def __init__(self):
-        self.directory = get_profile().data_dir / 'icons'
+        profile = get_profile()
+        self._fixed = profile.data_dir / 'icons' if profile.preview else None
+
+    @property
+    def directory(self):
+        return self._fixed or harbor.current() / 'icons'
+
+    @directory.setter
+    def directory(self, path):
+        self._fixed = path
 
     @contextmanager
-    def _directory(self, *, write=False, create=False):
-        root = self.directory.parent.parent
-        if create:
-            root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    def _directory(self, *, write=False, create=False, blocking=True):
+        with (nullcontext() if self._fixed else harbor.guard(create=create, blocking=blocking)):
+            path = self.directory
+            with self.open_at(path, create=create, write=write, blocking=blocking,
+                              legacy=bool(self._fixed)) as fd:
+                if path != self.directory:
+                    raise BlockingIOError('Harbor changed')
+                yield fd
+
+    @staticmethod
+    @contextmanager
+    def open_at(path, *, create=False, write=False, blocking=True, legacy=False, moving=False):
+        from dylathleen.commons.window_files import _walk, DirectoryError
+
         with ExitStack() as stack:
             try:
-                fd = os.open(root, flags)
-                stack.callback(os.close, fd)
-                for name in (self.directory.parent.name, self.directory.name):
+                if legacy:
+                    # Preview has an independent XDG tree.
                     if create:
-                        try:
-                            os.mkdir(name, 0o700, dir_fd=fd)
-                        except FileExistsError:
-                            pass
-                    fd = os.open(name, flags, dir_fd=fd)
-                    stack.callback(os.close, fd)
-                    info = os.fstat(fd)
-                    if info.st_uid != os.geteuid() or info.st_mode & 0o002:
-                        raise ValueError('Unsafe application data directory')
-            except FileNotFoundError:
-                if create:
-                    raise
-                yield None
-                return
-            fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+                        path.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    fd, _, _ = stack.enter_context(_walk(path, path.parent.parent, store=True, create=create))
+                else:
+                    # Never recreate a configured root on a missing volume.
+                    make_root = moving or path.parent == harbor.root({})
+                    fd, _, _ = stack.enter_context(_walk(path, path.parent, create=create,
+                                                         harbor=True, make_root=make_root))
+            except DirectoryError as error:
+                if not create and isinstance(error.__cause__, FileNotFoundError):
+                    if legacy or path.parent == harbor.root({}) or error.path == path:
+                        yield None
+                        return
+                raise
+            mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+            fcntl.flock(fd, mode if blocking else mode | fcntl.LOCK_NB)
             yield fd
 
     @staticmethod
@@ -145,6 +164,35 @@ class IconChoices:
         if not isinstance(choices, dict):
             raise ValueError('Invalid icon index')
         return choices
+
+    def session_choices(self):
+        """Read only committed demand. Do not recover menu transactions or decode images at login."""
+        with self._directory(blocking=False) as fd:
+            if fd is None:
+                return {}, False
+            selected = {}
+            for key, record in self._read_index(fd).items():
+                if key != '_menu_pending' and isinstance(record, dict):
+                    try:
+                        selected[key] = IconChoice(**record).digest
+                    except (TypeError, ValueError):
+                        continue
+            if selected:
+                return selected, True
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    if re.fullmatch(r'\.window-[a-f0-9]{64}\.json', entry.name):
+                        try:
+                            data = json.loads(_read(fd, entry.name, 65536))
+                            key = data['key'].encode()
+                            if entry.name == '.window-' + sha256(key).hexdigest() + '.json':
+                                return {}, True
+                        except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+                            continue
+            return {}, False
+
+    def needs_session(self):
+        return self.session_choices()[1]
 
     def _index(self, fd):
         choices = self._read_index(fd)

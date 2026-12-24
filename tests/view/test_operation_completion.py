@@ -99,9 +99,7 @@ class OperationCompletionTest(TestCase):
         app = QApplication.instance() or QApplication([])
         config = CoreConfigManager().get_default_config()
         with subprocess.Popen([sys.executable, '-c', 'pass']) as manage, \
-                subprocess.Popen([sys.executable, '-c', 'pass']) as settings, \
-                patch('dylathleen.view.qt.systray.UpdateCheck.start'), \
-                patch('dylathleen.view.qt.systray.AppUpdateCheck.start'):
+                subprocess.Popen([sys.executable, '-c', 'pass']) as settings:
             tray = TrayIcon(config, QSize(800, 600), Mock(), manage, settings)
             deadline = time.monotonic() + 3
             while (tray.manage_process or tray.settings_process) and time.monotonic() < deadline:
@@ -111,7 +109,6 @@ class OperationCompletionTest(TestCase):
             for child in (manage, settings):
                 with self.assertRaises(ChildProcessError):
                     os.waitpid(child.pid, os.WNOHANG)
-            tray.child_timer.stop()
             tray.deleteLater()
             app.processEvents()
 
@@ -126,8 +123,7 @@ os.environ.pop('APPIMAGE', None)
 relaunch()
 """
         with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              text=True) as child, patch('dylathleen.view.qt.systray.UpdateCheck.start'), \
-                patch('dylathleen.view.qt.systray.AppUpdateCheck.start'), \
+                              text=True) as child, \
                 patch('dylathleen.view.qt.systray.Popen') as launch:
             tray = TrayIcon(config, QSize(800, 600), Mock(), child)
             try:
@@ -137,8 +133,9 @@ relaunch()
                 launch.assert_not_called()
             finally:
                 child.communicate('\n', timeout=5)
-                tray.child_timer.stop()
+                tray._reap_windows()
                 tray.deleteLater()
-            tray.show_manage_window()
+            with patch.object(tray, '_watch'):
+                tray.show_manage_window()
             launch.assert_called_once()
             app.processEvents()

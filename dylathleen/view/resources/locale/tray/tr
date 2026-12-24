@@ -1,11 +1,11 @@
 tray.action.manage=Uygulamalar
-tray.action.exit=Çıkış
+tray.action.exit=Tepsiyi gizle
+tray.action.check=Güncellemeleri denetle
 tray.action.about=Hakkında
 tray.action.refreshing=Yenileniyor
 tray.settings=Ayarlar
 notification.update={} güncelleme var
 notification.updates={} güncelleme var
-tray.warning.update_available=Yeni {} sürümü mevcut ({})
 tray.warning.incomplete=Güncelleme denetimi tamamlanmadı.
 tray.warning.appimage_review=Bir AppImage kaynağı veya derleme çeşidi incelenmeli. Seçim yapmak için Dylath-Leen’i açın.
 tray.warning.failed=Güncelleme denetiminin sonuçları alınamadı.

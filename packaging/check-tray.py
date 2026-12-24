@@ -2,30 +2,32 @@
 import logging
 import os
 import subprocess
-from unittest.mock import patch
 
 from PyQt5.QtTest import QTest
 
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.tray import new_tray_icon
 from dylathleen.view.core.config import CoreConfigManager
-from dylathleen.view.qt.systray import AppUpdateCheck, UpdateCheck
+from dylathleen.session.updates import report, notify
 
 if os.getenv('DYLATHLEEN_TEST_CONTAINER') != '1' or os.geteuid() == 0:
     raise SystemExit('Run as an ordinary user in a disposable container.')
 
 config = CoreConfigManager().get_config()
 config['system']['notifications'] = True
-with patch.object(UpdateCheck, 'start'), patch.object(AppUpdateCheck, 'start'):
-    app, tray = new_tray_icon(config, logging.getLogger('tray'))
+app, tray = new_tray_icon(config, logging.getLogger('tray'), subscribe=False)
 tray.show()
 QTest.qWait(500)
 assert tray.isSystemTrayAvailable() and tray.isVisible() and not tray.icon().isNull()
 update = PackageUpdate('test', '2', 'flatpak', 'Editor')
+state = {}
 for _ in range(2):
-    tray.notify_updates([update])
+    state, alert = report(state, ([update], False, False))
+    if alert:
+        notify(state, config['locale'])
+    tray.display_report(dict(state, available=True))
     assert tray.icon().cacheKey() == tray.icon_updates.cacheKey() and '1 available update' in tray.toolTip()
-tray.notify_updates([])
+tray.display_report({})
 assert tray.icon().cacheKey() == tray.icon_default.cacheKey()
 tray.action_about.trigger()
 assert tray.dialog_about.isVisible()

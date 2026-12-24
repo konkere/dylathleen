@@ -29,8 +29,8 @@ def applications(create=False):
         stack.callback(os.close, fd)
         private = False
         system_uid = os.fstat(fd).st_uid
-        for i, part in enumerate(root.parts[1:], 2):
-            if create and i == len(root.parts):
+        for part in root.parts[1:]:
+            if create:
                 try:
                     os.mkdir(part, 0o700, dir_fd=fd)
                 except FileExistsError:

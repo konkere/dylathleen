@@ -15,7 +15,7 @@ from dylathleen.commons.icon_choices import icon_key, _read
 from dylathleen.commons.icons import decode, MAX_LOCAL_BYTES
 from dylathleen.commons.menu_entries import directories, LIMIT, MenuError
 from dylathleen.commons.menu_files import read_at
-from dylathleen.commons.window_files import folder, INSTANCE, Overrides, SIZES, theme
+from dylathleen.commons.window_files import DirectoryError, folder, INSTANCE, Overrides, SIZES, theme, themes
 from dylathleen.commons.window_probe import local_display
 from dylathleen.commons.window_target import identify, same_launcher
 
@@ -24,6 +24,16 @@ from dylathleen.commons.window_target import identify, same_launcher
 class Issue:
     code: str
     path: Path
+    details: str = ''
+
+
+def _ready(current):
+    if current.root == theme():
+        return 'ready'
+    blocked = current.shared
+    if blocked:
+        return Issue('alternate', current.root, f'{blocked.path} ({blocked.details})')
+    return Issue('alternate', current.root)
 
 
 class Limited(ValueError):
@@ -65,7 +75,7 @@ def aliases(model, *, include_label=True):
     return result
 
 
-def _instance(target, windows, previous, candidates):
+def _instance(target, windows, previous, candidates, *, closed_only=False):
     # A name only narrows the search. Never inspect unrelated applications'
     # process environments while waiting for an AppImage.
     possible = [w for w in windows if w['normal'] and (w['instance'] or '').casefold() in candidates]
@@ -101,6 +111,9 @@ def _instance(target, windows, previous, candidates):
         raise Limited('shared')
     if not window['fallback']:
         raise Limited('native')
+    if closed_only:
+        # A window appeared since the session snapshot. Let its owner decide.
+        raise Limited('blocked')
     return name
 
 
@@ -133,7 +146,7 @@ def _consumers(name, target, choice, *, panel_flatpak=False):
         raise Limited('scan', config)
     claimed = {name.casefold(), target.startup.casefold()} - {''}
     icons = {name + suffix for suffix in ('', '.png', '.svg', '.xpm')}
-    icons.update(str(folder(size) / (name + '.png')) for size in SIZES)
+    icons.update(str(folder(size, root) / (name + '.png')) for root in themes() for size in SIZES)
     for root, path, data in desktop_entries(roots, config):
         fields = _FIELD.findall(data.decode())
         for field, raw in fields:
@@ -227,8 +240,8 @@ def _user_icon(name, expected):
     return original
 
 
-def _priority(name, paths, files):
-    expected = {size: str(folder(size) / (name + '.png')) for size in files}
+def _priority(name, paths, current):
+    expected = {size: str(folder(size, current.root) / (name + '.png')) for size in current.files}
     original = _user_icon(name, expected)
     if original:
         # Before publication GTK must actually use this fallback at each unowned size.
@@ -254,13 +267,15 @@ def _current(store, fd, key, choice):
     return True
 
 
-def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
+def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None, reset_only=False, closed=None):
     """Do the expensive discovery outside the store lock. Never replay a stale request."""
     key = icon_key(model)
     if not key:
         return 'identity'
     try:
         choice, image = store.load(key)
+        if choice and (reset_only or (closed is not None and closed.digest != choice.digest)):
+            return 'blocked'
         with store._directory(write=True) as fd:
             if fd is None or not _current(store, fd, key, choice):
                 return
@@ -274,7 +289,7 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
         if not choice:
             if name:
                 try:
-                    if any(str(theme()) + '/' in (p or '') for p in probe(name)['paths'].values()):
+                    if any(str(old.root) + '/' in (p or '') for p in probe(name)['paths'].values()):
                         return 'theme'
                 except Limited:
                     pass
@@ -287,18 +302,22 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
                 raise Limited('identity')
             old.verify()
             candidates = (aliases(model) | {target.startup.casefold()}) - {''}
-            name = _instance(target, windows, previous, candidates)
+            closed_only = closed is not None
+            name = _instance(target, windows, previous, candidates, closed_only=closed_only)
             state = probe(name)
             _consumers(name, target, choice, panel_flatpak=state.get('panel_flatpak', False))
             # Flatpak labels can be shared by unrelated apps. Always check the
             # observed instance against every neighbour alias, including labels.
             if name.casefold() in neighbours or aliases(model, include_label=False).intersection(neighbours):
                 raise Limited('multiple')
-            if (_instance(target, state['windows'], previous, candidates) != name or identify(model, choice) != target
+            if (_instance(target, state['windows'], previous, candidates, closed_only=closed_only) != name
+                    or identify(model, choice) != target
                     or target.binding != binding):
                 raise Limited('identity')
-            original = _priority(name, state['paths'], old.files)
+            original = _priority(name, state['paths'], old)
             reason = None
+        except DirectoryError:
+            raise
         except Limited as error:
             reason = error.status
         except MenuError as error:
@@ -316,28 +335,34 @@ def sync(store, model, *, snapshot=None, neighbours=(), cancelled=None):
                 if current.files:
                     current.withdraw()
                 return reason
+            if closed is not None and not closed.confirm(key):
+                return 'blocked'
             try:
                 if len(current.files) == len(SIZES) and current.data.get('digest') == choice.digest:
                     current.verify()
-                    return 'ready'
+                    return _ready(current)
                 current.publish(name, binding, choice.digest, image)
                 after = probe(name)
-                fallback = _priority(name, after['paths'], current.files)
+                fallback = _priority(name, after['paths'], current)
                 if original != fallback:
                     raise Limited('changed', (original or fallback)[0])
-                if _instance(target, after['windows'], name, candidates) != name:
+                if _instance(target, after['windows'], name, candidates, closed_only=closed_only) != name:
                     raise Limited('identity')
                 _consumers(name, target, choice, panel_flatpak=after.get('panel_flatpak', False))
+                if closed is not None and not closed.confirm(key):
+                    raise Limited('blocked')
                 if cancelled and cancelled.is_set():
                     current.withdraw()
                     return
                 current.verify()
-                return 'ready'
+                return _ready(current)
             except Exception:
                 current.withdraw()
                 raise
     except Limited as error:
         return error.status
+    except DirectoryError as error:
+        return Issue(error.reason, error.path, error.details)
     except Exception:
         logging.getLogger(__name__).debug('Could not verify window icon files', exc_info=True)
         return 'conflict'

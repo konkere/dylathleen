@@ -12,6 +12,16 @@ Download the DEB from [GitHub Releases](https://github.com/konkere/dylathleen/re
 
 Use `dylathleen --offline` to open the local inventory, `dylathleen --settings` to open settings directly, or `dylathleen-tray` for update notifications. Configuration, installed AppImage data and caches use separate dylathleen directories. Install any AppImages previously managed by bauh that you want to manage in Dylath-Leen.
 
+On XFCE/X11 the DEB starts `dylathleen-session` at login. It exits when there is no work. **Settings → General** controls the tray at login and background window icon support independently. Under **Settings → Updates**, choose whether background package checks start when you run `dylathleen-tray` or `dylathleen --tray` (the compatibility default), start at login, or stay off. Showing the tray automatically does not enable checks. Hiding it leaves independently scheduled checks running. The app no longer checks its own GitHub releases. APT and registered deb-get packages keep their normal update paths.
+
+On desktops with a systemd user manager, a temporary service for each X11 session restarts after a crash even if the tray is hidden. Normal shutdown and logout leave it stopped. Four starts within a minute exhaust the automatic restart budget. After resolving the cause, run `dylathleen-session` from the affected desktop to start it again. Without a user manager, the launcher waits for the service and applies the same limit.
+
+### Upgrading from 1.1.0
+
+Finish any package operations, quit the window and tray, then install the new DEB or upgrade through Cloudsmith APT. Open Dylath-Leen as your regular user. On first launch, 1.1.1 moves verified personal icons to `~/.dylathleen/icons` by default and updates the paths in menu entries it manages. If verification fails, the old files stay in place. Select the affected icons again.
+
+To move personal icons later, change **Settings → General → User data directory** and save. Choose a directory you own that stays available at login. Only your account should have write access. Dylath-Leen leaves nonempty directories in place.
+
 ### Upgrading from 0.7.x
 
 Finish any package operations and quit the window and tray. Install the new DEB over the existing package with the same APT command. If you already use the Cloudsmith repository, follow the update instructions below. Start Dylath-Leen again as your regular user. No reset or reimport of managed applications is needed.
@@ -77,7 +87,9 @@ Choose a suggested icon under **Found**, browse **System**, or open a static PNG
 
 **Also use in the applications menu** is off by default. Select it to apply the icon to the menu entry as well. Clear it and save to restore the menu entry while keeping your icon in Dylath-Leen. If another program has edited the entry or the launcher is ambiguous, Dylath-Leen reports the conflict and leaves the entry alone.
 
-On XFCE/X11, the Window Buttons plugin can also pick up your icon when Dylath-Leen can identify the window and the application leaves the icon to the desktop. This works independently of the menu option and requires GTK 3, Wnck and XRes (`gir1.2-gtk-3.0`, `gir1.2-wnck-3.0`, `libxres1`). Check the inspector for limitations. The panel may need a new window to show the change.
+On XFCE/X11, enable **Maintain window icons in the background** under **Settings → General**. The session service applies your choice directly to windows it can match to this installation using XRes 1.2. It works with the main window closed, the tray hidden and package checks off. If the application changes its icon again, the service keeps the application's choice.
+
+The XFCE **Window Buttons** plugin shows one icon per group. The GTK fallback for new windows requires `gir1.2-gtk-3.0`, `gir1.2-wnck-3.0` and `libxres1`. A shared icon name or a pinned launcher can prevent that fallback. Check the inspector for details. If the panel still shows the previous icon after a reset, quit the application completely and reopen it.
 
 For installed Flatpak and Snap applications, the table and inspector use a local application title when available. Sorting by **Name** follows the visible title. The package ID and launch command stay the same.
 
@@ -97,7 +109,7 @@ In **Settings → Backends → AppImage**, change the directory for managed inst
 
 The inspector shows the last attempt and the last complete check of all checkable installations. Unsupported installations, missing or disabled sources and pinned versions stay visible and do not block that timestamp. A failed check keeps the previous timestamp. In `dylathleen-cli updates --format json --with-status`, the optional `issues` list identifies affected installations, their status and the reason. A check mark after an update can confirm the installed build locally. Its tooltip tells you when the source has not been checked again. The tray keeps known updates visible during partial checks and reports a failed check separately.
 
-The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. Set the interval for periodic package checks in **Settings → Updates**. The default is 60 minutes and zero turns periodic checks off. The tray checks user managers and reads the system snapshot. The service checks system bin and deb-get on its own timer. Selected deb-get and system bin updates share one Polkit authorization. [Timer, credentials, system directories and security review](docs/system-service.md)
+The DEB includes the on-demand `dylathleend` service. Refresh checks system bin and deb-get alongside the user managers. An unavailable source leaves its last known data visible. Set the interval for periodic package checks in **Settings → Updates**. The default is 60 minutes and zero turns periodic checks off. The session service checks user managers and reads the system snapshot. The service checks system bin and deb-get on its own timer. Selected deb-get and system bin updates share one Polkit authorization. [Timer, credentials, system directories and security review](docs/system-service.md)
 
 For SSH with X11 forwarding, connect with `ssh -X -t host` and run `dylathleen` in the foreground. If no graphical Polkit agent is available, look for the password prompt in the SSH terminal. [SSH authorization](docs/system-service.md#authorization-over-ssh)
 

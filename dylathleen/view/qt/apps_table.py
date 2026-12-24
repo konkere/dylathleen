@@ -962,8 +962,8 @@ class PackagesTable(PackageTableLayout):
             if row >= 0:
                 self.scrollTo(self._table_model.index(row, PackageColumn.NAME), QAbstractItemView.PositionAtTop)
 
-    def set_download_icons(self, enabled):
-        if self.icons.downloads == enabled:
+    def set_download_icons(self, enabled, *, refresh=False):
+        if not refresh and self.icons.downloads == enabled:
             return
         self.icons.downloads = enabled
         self.icons.reset()

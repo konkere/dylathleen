@@ -776,7 +776,7 @@ class PackageInspector(QScrollArea):
         window_status = self.table.icons.window_status(row)
         if window_status:
             status_label = WrappedLabel(tr['icons.window.' + window_status], 'caption')
-            status_label.setToolTip(self.table.icons.window_tooltip(row))
+            status_label.setToolTip(self.table.icons.window_tooltip(row, tr))
             details.addWidget(status_label)
         self._details(details, row)
         details.addStretch(1)

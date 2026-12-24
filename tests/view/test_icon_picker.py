@@ -141,6 +141,14 @@ class IconDropTest(TestCase):
 class IconPickerTest(IconWindowTest):
     def setUp(self):
         super().setUp()
+        # Use the actual profile layout under an isolated home so the
+        # post-save directory check exercises the same boundary as the owner.
+        from dylathleen.commons.icon_choices import IconChoices, get_profile
+        env = patch.dict(os.environ, HOME=str(self.directory))
+        env.start()
+        self.addCleanup(env.stop)
+        get_profile().data_dir = self.directory / '.local/share/dylathleen'
+        self.icons.choices = IconChoices()
         self.panel = self.full_view()
         self.table.set_download_icons(False)
         self.first = self.row()
@@ -261,6 +269,31 @@ class IconPickerTest(IconWindowTest):
         self.finish_choices()
         self.check_row(Qt.green)
         self.assertIsNone(self.icons.choice(self.first))
+
+    def test_reset_waits_for_receipt_and_explains_a_stale_panel_icon(self):
+        for result in ('deferred', 'blocked', 'dynamic', 'restored'):
+            with self.subTest(result=result), patch('dylathleen.session.feedback.statuses') as statuses:
+                page = self.open()
+                statuses.return_value = {page.key: 'direct'}
+                self.drop(page.target, self.original)
+                page.save.click()
+                self.finish_choices()
+                page = self.open()
+                page.reset.click()
+                statuses.return_value = {page.key: result}
+                page.save.click()
+                self.finish_choices()
+                self.assertIsNone(self.icons.choice(self.first))
+                if result == 'restored':
+                    self.assertIsNone(self.window.current_page)
+                else:
+                    self.assertTrue(page.finalized)
+                    self.assertTrue(page.error.isVisible())
+                    self.assertEqual(page.i18n['icons.window.' + result], page.error.text())
+                    self.assertEqual(Qt.green, center(page.current.pixmap()))
+                    self.assertFalse(page.save.isEnabled())
+                    page.cancel.click()
+                self.check_row(Qt.green)
 
     def test_file_dialog_and_drop_use_the_same_checked_preview(self):
         page = self.open()
@@ -827,6 +860,75 @@ class IconPickerTest(IconWindowTest):
         page.cancel.click()
         self.check_row(Qt.red)
 
+    def test_save_with_no_open_window_checks_storage_and_preserves_choice(self):
+        from dylathleen.commons.icon_choices import IconChoices, get_profile
+        with TemporaryDirectory(dir='/tmp') as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp) / '.local/share'
+            root.mkdir(parents=True)
+            root.chmod(0o775)
+            root.parent.chmod(0o775)
+            Path(tmp).chmod(0o750)
+            get_profile().data_dir = root / 'dylathleen'
+            self.icons.choices = IconChoices()
+            page = self.open()
+            self.drop(page.target, self.original)
+            from dylathleen.session.feedback import Blocked
+            with patch('dylathleen.session.feedback.statuses', return_value={}), patch(
+                    'dylathleen.session.feedback.storage_issue', return_value=Blocked('writable', str(root), '0775')):
+                page.save.click()
+                self.finish_choices()
+            self.assertTrue(page.finalized)
+            self.assertTrue(page.error.isVisible())
+            for value in (page.i18n['icons.menu.saved'], page.i18n['icons.storage_blocked'],
+                          page.i18n['icons.window.writable'], str(root), '0775'):
+                self.assertIn(value, page.error.text())
+            self.assertEqual(Qt.red, self.icons.choices.load(page.key)[1].pixelColor(0, 0))
+            self.assertEqual(0o775, root.stat().st_mode & 0o777)
+            self.assertFalse(page.save.isEnabled())
+            page.cancel.click()
+            self.check_row(Qt.red)
+
+    def test_direct_refusal_shows_details_and_does_not_publish_gtk(self):
+        from dylathleen.session.feedback import Blocked
+        self.window.resize(820, 550)
+        page = self.open()
+        self.drop(page.target, self.original)
+        refusal = Blocked('owner', '/tmp/<x>/data', 'UID 1, GID 2, 0755')
+        with patch('dylathleen.session.feedback.statuses', return_value={page.key: refusal}), \
+                patch('dylathleen.commons.window_icons.sync') as sync:
+            page.save.click()
+            self.finish_choices()
+        sync.assert_not_called()
+        self.assertIn(page.i18n['icons.storage_blocked'], page.error.text())
+        self.assertIn(refusal.path, page.error.text())
+        self.assertIn(refusal.details, page.error.text())
+        self.assertIn('&lt;x&gt;', self.icons.window_tooltip(self.first, page.i18n))
+        self.assertIsNone(self.icons.window_status(self.other))
+        self.assertEqual(0, page.form.horizontalScrollBar().maximum())
+        self.assertEqual(0, page.form.verticalScrollBar().maximum())
+        page.cancel.click()
+        self.check_row(Qt.red)
+
+    def test_dynamic_window_and_menu_conflict_are_reported_together(self):
+        _, target = self.menu_source()
+        target.parent.mkdir(parents=True)
+        target.write_text('user edit')
+        page = self.open()
+        self.drop(page.target, self.original)
+        page.menu.click()
+        with patch('dylathleen.session.feedback.statuses', return_value={page.key: 'dynamic'}), \
+                patch('dylathleen.commons.window_icons.sync') as sync:
+            page.save.click()
+            self.finish_choices()
+        sync.assert_not_called()
+        self.assertIn(page.i18n['icons.menu.saved'], page.error.text())
+        self.assertIn(page.i18n['icons.window.dynamic'], page.error.text())
+        self.assertGreaterEqual(len(page.error.text().splitlines()), 3)
+        self.assertEqual('user edit', target.read_text())
+        self.assertFalse(page.menu.isChecked())
+        page.cancel.click()
+        self.check_row(Qt.red)
+
     def test_window_icon_status_fits_the_picker_and_follows_the_installation(self):
         from dylathleen.commons.window_icons import Issue
 
@@ -846,6 +948,12 @@ class IconPickerTest(IconWindowTest):
             self.icons._window_result(page.key, Issue('launcher', Path('/tmp/a<b.desktop')))
             self.assertIn(page.i18n.current['icons.window.launcher'], page.source.text())
             self.assertIn('a&lt;b.desktop', page.source.toolTip())
+            self.icons._window_result(page.key, Issue('alternate', Path('/tmp/.icons/hicolor'),
+                                                      '/tmp/a<b (UID 1000, GID 1000, 0775)'))
+            self.assertIn(page.i18n.current['icons.window.alternate'], page.source.text())
+            self.assertIn(page.i18n.current['icons.window.writable'], page.source.toolTip())
+            self.assertIn('/tmp/.icons/hicolor', page.source.toolTip())
+            self.assertIn('a&lt;b (UID 1000, GID 1000, 0775)', page.source.toolTip())
             self.icons._window_result(page.key, 'ready')
             self.assertFalse(page.source.toolTip())
             page.cancel.click()

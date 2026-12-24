@@ -65,7 +65,7 @@ class IconChoicesTest(TestCase):
         with patch('dylathleen.commons.icon_choices.get_profile', return_value=preview):
             self.assertEqual((None, None), IconChoices().load(self.key))
         with patch.dict(os.environ, XDG_DATA_HOME='relative'):
-            self.assertEqual(self.root / '.local/share/dylathleen/icons', IconChoices().directory)
+            self.assertEqual(self.root / '.dylathleen/icons', IconChoices().directory)
 
     def test_shared_copy_replace_and_reset_only_affect_one_binding(self):
         other = icon_key(AppImage(name='Plex', install_id='two', installed=True))
