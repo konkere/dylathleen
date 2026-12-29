@@ -28,14 +28,20 @@ class UpdateCheckStatus:
     def from_inventory(cls, result):
         issues = []
         review = False
+        incomplete = result.inventory_state != InventoryState.CHECKED
+        if result.inventory_states:
+            # The combined inventory also contains disabled or unavailable backends.
+            active = set(result.inventory_states.values()) - {InventoryState.UNAVAILABLE}
+            incomplete = active != {InventoryState.CHECKED}
         for pkg in result.installed or ():
             issue = pkg.update_issue
             if issue:
                 review |= issue == UpdateIssue.REVIEW
+                incomplete |= issue.failed
                 issues.append(dict(backend=pkg.get_type(), name=pkg.name, id=getattr(pkg, 'ref', None) or pkg.id,
                                    scope=getattr(pkg, 'installation', None) or getattr(pkg, 'scope', None),
                                    status=issue.category, reason=getattr(pkg, 'source_problem', None) or issue.value))
-        return cls(result.inventory_state != InventoryState.CHECKED, review, tuple(issues))
+        return cls(incomplete, review, tuple(issues))
 
 
 class InventoryState(Enum):
@@ -64,6 +70,9 @@ class SearchResult:
         self.refreshed_types = refreshed_types
         self.inventory_state = inventory_state
         self.inventory_states: dict[type, InventoryState] = {}
+
+    def available_updates(self) -> List[PackageUpdate]:
+        return [pkg.as_update() for pkg in self.installed or () if pkg.update and not pkg.is_update_ignored()]
 
     def update_total(self):
         total = 0
@@ -416,9 +425,9 @@ class SoftwareManager(ABC):
     def system_upgrade_targets(self, requirements: UpgradeRequirements) -> dict:
         return {}
 
-    def _checked_packages(self, result: SearchResult):
+    def _inventory_updates(self, result: SearchResult) -> List[PackageUpdate]:
         self._update_check_status = UpdateCheckStatus.from_inventory(result)
-        return result.installed or []
+        return result.available_updates()
 
     def update_check_status(self) -> UpdateCheckStatus:
         return self._update_check_status

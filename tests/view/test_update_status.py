@@ -6,13 +6,52 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from dylathleen.api.abstract.controller import UpdateCheckStatus
+from dylathleen.api.abstract.controller import InventoryState, SearchResult, UpdateCheckStatus
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.cli.controller import CLIManager
 from dylathleen.session.updates import Check, list_updates, message, report, translations
 
 
 class UpdateStatusTest(TestCase):
+    def test_inventory_uses_cli_identities_and_ignores_only_excluded_updates(self):
+        from dylathleen.gems.appimage.model import AppImage
+        from dylathleen.gems.bin.model import BinApplication
+        from dylathleen.gems.debget.model import DebGetApplication
+        from dylathleen.gems.flatpak.model import FlatpakApplication
+        from dylathleen.gems.snap.model import SnapApplication
+        snap = SnapApplication(id='snap-id', name='tool', version='1', installed=True, rev='5')
+        snap.update, snap.latest_version, snap.target_revision = True, '1', '6'
+        image = AppImage(name='Editor', install_id='installation', installed=True)
+        image.update, image.latest_version = True, '2'
+        binary = BinApplication('/usr/bin/tool', {'version': '1'}, True, {'bin.scope.system': 'system'})
+        binary.update, binary.latest_version = True, '3'
+        deb = DebGetApplication('demo', None, ('1', 'installed'), 'github', '4', ())
+        flatpaks = [FlatpakApplication(id='app', name='Editor', branch='stable', installation=scope,
+                                      update=True, installed=True, latest_version='2', updates_ignored=scope == 'user')
+                    for scope in ('system', 'user')]
+        result = SearchResult([snap, image, binary, deb, *flatpaks], None, 6)
+        self.assertEqual([PackageUpdate('snap-id', '1', 'Snap', 'tool', revision='6'),
+                          PackageUpdate('installation', '2', 'AppImage', 'Editor'),
+                          PackageUpdate('system:/usr/bin/tool', '3', 'bin', 'tool'),
+                          PackageUpdate('demo', '4', 'debget', 'demo'),
+                          PackageUpdate('app:stable:system', '2', 'Flatpak', 'Editor')], result.available_updates())
+
+    def test_combined_check_distinguishes_unavailable_failed_and_review(self):
+        from dylathleen.gems.appimage.model import AppImage
+        from dylathleen.gems.snap.model import SnapApplication
+        image = AppImage(name='Editor', installed=True)
+        result = SearchResult([image], None, 1)
+        result.inventory_states = {AppImage: InventoryState.CHECKED, SnapApplication: InventoryState.UNAVAILABLE}
+        self.assertEqual(UpdateCheckStatus(), UpdateCheckStatus.from_inventory(result))
+        for state in (InventoryState.FAILED, InventoryState.UNCHECKED, InventoryState.INCOMPLETE):
+            result.inventory_states[SnapApplication] = state
+            self.assertTrue(UpdateCheckStatus.from_inventory(result).incomplete)
+        result.inventory_states[SnapApplication] = InventoryState.CHECKED
+        image.source_problem = 'source_review'
+        status = UpdateCheckStatus.from_inventory(result)
+        self.assertTrue(status.incomplete and status.review_required)
+        self.assertEqual('source_review', status.issues[0]['reason'])
+
     def test_russian_tray_count_uses_the_last_two_digits(self):
         i18n = translations('ru_RU')
         for form, counts in (('Доступно {} обновление', (1, 21, 101, 121)),

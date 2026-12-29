@@ -14,7 +14,7 @@ from zipfile import BadZipFile
 import requests
 
 from dylathleen.api.abstract.controller import InventoryState, SearchResult, SettingsController, SettingsView, SoftwareManager, TransactionResult
-from dylathleen.api.abstract.model import CustomSoftwareAction, PackageUpdate
+from dylathleen.api.abstract.model import CustomSoftwareAction
 from dylathleen.api.abstract.view import FormComponent, InputOption, MessageType, PanelComponent, SelectViewType, SingleSelectComponent, TextInputComponent
 from dylathleen.daemon import client as backend
 from dylathleen.api.paths import CONFIG_DIR, CACHE_DIR
@@ -226,9 +226,7 @@ class BinManager(SoftwareManager, SettingsController):
         return self.list_updates_from_snapshot(internet_available, None)
 
     def list_updates_from_snapshot(self, internet_available, system_snapshot):
-        result = self._inventory(internet_available, system_snapshot=system_snapshot)
-        return [PackageUpdate(pkg.id, pkg.latest_version, pkg.get_type(), pkg.name)
-                for pkg in self._checked_packages(result) if pkg.update]
+        return self._inventory_updates(self._inventory(internet_available, system_snapshot=system_snapshot))
 
     def list_warnings(self, internet_available):
         with self.lock:

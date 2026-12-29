@@ -1,6 +1,6 @@
 from typing import Optional, Set, Iterable
 
-from dylathleen.api.abstract.model import SoftwarePackage, CustomSoftwareAction
+from dylathleen.api.abstract.model import SoftwarePackage, CustomSoftwareAction, PackageUpdate
 from dylathleen.commons import resource
 from dylathleen.commons.app_launch import LaunchablePackage
 from dylathleen.gems.snap import ROOT_DIR, snap
@@ -94,6 +94,9 @@ class SnapApplication(LaunchablePackage, SoftwarePackage):
 
     def get_type(self):
         return 'snap'
+
+    def as_update(self):
+        return PackageUpdate(self.id, self.latest_version, 'Snap', self.name, revision=self.target_revision)
 
     def get_default_icon_path(self):
         return resource.get_path('img/snap.svg', ROOT_DIR)

@@ -448,19 +448,8 @@ class FlatpakManager(SoftwareManager, SettingsController):
                              task_icon_path=get_icon_path(), logger=self.logger).start()
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
-        updates = []
         result = self.read_installed(None, internet_available=internet_available, wait_async_data=True)
-        installed = self._checked_packages(result)
-
-        if installed:
-            for p in installed:
-                if isinstance(p, FlatpakApplication) and p.update and not p.is_update_ignored():
-                    updates.append(PackageUpdate(pkg_id=f'{p.id}:{p.branch}:{p.installation}',
-                                                 pkg_type='Flatpak',
-                                                 name=p.name,
-                                                 version=p.latest_version))
-
-        return updates
+        return self._inventory_updates(result)
 
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:
         pass

@@ -177,6 +177,10 @@ class SoftwarePackage(ABC):
     def is_update_ignored(self) -> bool:
         return False
 
+    def as_update(self) -> 'PackageUpdate':
+        """Use the same update identity for the CLI and the installed list."""
+        return PackageUpdate(self.id, self.latest_version, self.get_type(), self.name)
+
     def supports_ignored_updates(self) -> bool:
         return False
 

@@ -13,7 +13,7 @@ import requests
 
 from dylathleen.api.abstract.controller import (InventoryState, SearchResult, SettingsController, SettingsView, SoftwareManager,
                                                 TransactionResult, UpgradeRequirement, UpgradeRequirements)
-from dylathleen.api.abstract.model import PackageUpdate, UpdateIssue
+from dylathleen.api.abstract.model import UpdateIssue
 from dylathleen.api.abstract.view import (UpgradePreview, FileChooserComponent, FormComponent, InputOption, MessageType, MultipleSelectComponent,
                                           PanelComponent, SelectViewType, SingleSelectComponent, TextInputComponent, TextInputType)
 from dylathleen.daemon import client as backend
@@ -211,9 +211,7 @@ class DebGetManager(SoftwareManager, SettingsController):
             return self._available_updates(internet_available)
 
     def _available_updates(self, online):
-        result = self._inventory(online, read_launch=False)
-        return [PackageUpdate(p.id, p.latest_version, p.get_type(), p.name)
-                for p in self._checked_packages(result) if p.update]
+        return self._inventory_updates(self._inventory(online, read_launch=False))
 
     def list_warnings(self, internet_available):
         return [escape(msg) for msg in (self.warning, self.inventory_warning) if msg]

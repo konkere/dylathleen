@@ -2,7 +2,7 @@ import hashlib
 import json
 from typing import Tuple
 
-from dylathleen.api.abstract.model import SoftwarePackage, PackageStatus, CustomSoftwareAction
+from dylathleen.api.abstract.model import SoftwarePackage, PackageStatus, CustomSoftwareAction, PackageUpdate
 from dylathleen.commons import resource
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.gems.flatpak import ROOT_DIR, VERSION_1_2
@@ -75,6 +75,9 @@ class FlatpakApplication(SoftwarePackage):
 
     def get_type(self):
         return 'flatpak'
+
+    def as_update(self):
+        return PackageUpdate(f'{self.id}:{self.branch}:{self.installation}', self.latest_version, 'Flatpak', self.name)
 
     def get_default_icon_path(self):
         return resource.get_path('img/flatpak.svg', ROOT_DIR)

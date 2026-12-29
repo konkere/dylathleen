@@ -969,9 +969,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             CatalogueUpdater(self.catalogue, self.catalogue_adapter, self.i18n, self.logger, task_manager).start()
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
-        installed = self._checked_packages(self.read_installed(None, internet_available=internet_available))
-        return [PackageUpdate(pkg_id=pkg.id, pkg_type='AppImage', version=pkg.latest_version, name=pkg.name)
-                for pkg in installed if pkg.update and not pkg.updates_ignored]
+        return self._inventory_updates(self.read_installed(None, internet_available=internet_available))
 
     def list_warnings(self, internet_available: bool) -> List[str]:
         if internet_available and not self.catalogue.snapshot_info(self.catalogue_adapter.id):

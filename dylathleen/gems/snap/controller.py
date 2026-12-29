@@ -723,10 +723,8 @@ class SnapManager(SoftwareManager, SettingsController):
 
     def list_updates(self, internet_available: bool) -> List[PackageUpdate]:
         if not snap.is_installed() or not snapd.is_running():
-            return self._checked_packages(SearchResult([], None, 0, inventory_state=InventoryState.FAILED))
-        rows = self._checked_packages(self._inventory(SnapdClient(self.logger), internet_available))
-        return [PackageUpdate(pkg_id=pkg.id, name=pkg.name, version=pkg.latest_version, pkg_type='Snap',
-                              revision=pkg.target_revision) for pkg in rows if pkg.update and not pkg.updates_ignored]
+            return self._inventory_updates(SearchResult([], None, 0, inventory_state=InventoryState.FAILED))
+        return self._inventory_updates(self._inventory(SnapdClient(self.logger), internet_available))
 
     def list_warnings(self, internet_available: bool) -> Optional[List[str]]:
         if not snapd.is_running():
