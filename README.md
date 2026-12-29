@@ -16,9 +16,15 @@ On XFCE/X11 the DEB starts `dylathleen-session` at login. It exits when there is
 
 On desktops with a systemd user manager, a temporary service for each X11 session restarts after a crash even if the tray is hidden. Normal shutdown and logout leave it stopped. Four starts within a minute exhaust the automatic restart budget. After resolving the cause, run `dylathleen-session` from the affected desktop to start it again. Without a user manager, the launcher waits for the service and applies the same limit.
 
+### Upgrading to 1.1.2
+
+Finish any package operations, close the window and quit the tray. Install the DEB or upgrade through Cloudsmith APT. On XFCE/X11, save your work and log out and back in once to reload the session service and any tray set to start at login. Reopen Dylath-Leen and start `dylathleen-tray` if you normally run it manually.
+
+**Refresh** now sends the full result to the running session service without a second network check. If the tray still reports an incomplete check, look in the inspector for sources that could not be checked. See the [1.1.2 release notes](https://github.com/konkere/dylathleen/releases/tag/v1.1.2).
+
 ### Upgrading from 1.1.0
 
-Finish any package operations, quit the window and tray, then install the new DEB or upgrade through Cloudsmith APT. Open Dylath-Leen as your regular user. On first launch, 1.1.1 moves verified personal icons to `~/.dylathleen/icons` by default and updates the paths in menu entries it manages. If verification fails, the old files stay in place. Select the affected icons again.
+On first launch after upgrading from 1.1.0, Dylath-Leen moves verified personal icons to `~/.dylathleen/icons` by default and updates the paths in menu entries it manages. If verification fails, the old files stay in place. Select the affected icons again.
 
 To move personal icons later, change **Settings → General → User data directory** and save. Choose a directory you own that stays available at login. Only your account should have write access. Dylath-Leen leaves nonempty directories in place.
 
@@ -95,6 +101,8 @@ For installed Flatpak and Snap applications, the table and inspector use a local
 
 ## AppImage
 
+Update checks skip GitHub releases without AppImages and those offering only other architectures. Dylath-Leen applies your saved filename rule to the first relevant release. A missing or ambiguous match still requires review. The application list can fill in a missing description or publisher from a linked desktop entry or GitHub metadata.
+
 Search uses a local SQLite snapshot of [AppImageHub](https://appimage.github.io/). The last good snapshot is searchable offline. Each installed x86-64 AppImage tracks its own publisher, release channel and filename rule independently of the catalogue. GitHub releases are fetched on demand. You can set `DYLATHLEEN_GITHUB_TOKEN` in the launching environment to increase the GitHub API allowance. The token is sent only to `api.github.com`.
 
 If an AppImageHub entry lacks a usable source, its details explain what is missing. Choose **From source…** in the row or **Backend actions → AppImage → Install AppImage from a source**, then enter the publisher's GitHub repository or a direct HTTPS URL for the file. Use **Install AppImage file** to install a local copy. GitHub provides release history and downgrade candidates. Direct HTTPS sources can detect changes through a strong ETag or Last-Modified value and can be pinned by SHA-256. For detached OpenPGP verification, provide a trusted keyring and have `gpgv` available.
@@ -114,6 +122,8 @@ The DEB includes the on-demand `dylathleend` service. Refresh checks system bin 
 For SSH with X11 forwarding, connect with `ssh -X -t host` and run `dylathleen` in the foreground. If no graphical Polkit agent is available, look for the password prompt in the SSH terminal. [SSH authorization](docs/system-service.md#authorization-over-ssh)
 
 ## bin
+
+The list uses local application descriptions when available. For supported project links, Dylath-Leen can fetch a missing description in the background and reuse it offline.
 
 Install [marcosnils/bin](https://github.com/marcosnils/bin/releases) v0.29.4 or later and make it available in `PATH` or in one of the configured bin directories. Open **Backend actions → bin → Install from a repository (bin)** and enter the HTTPS repository URL. The dialog supports GitHub, Codeberg and GitLab release attachments for `owner/repo` URLs. Pick a release (the latest stable one is selected initially), a file for your OS and architecture, and, when prompted, the executable inside the archive. Sources, checksums and signatures are filtered out. GitLab assets exposed only through the package registry or release descriptions can be installed with the CLI.
 
@@ -156,6 +166,8 @@ If snapd becomes unavailable during an update, Dylath-Leen reconnects to the sam
 To review unused Snap content components, open **Backend actions → Snap → Optional Snap cleanup**. An app removal can also offer cleanup of related components. Choose which eligible components to remove. Dylath-Leen checks dependencies before removing them.
 
 ## Flatpak
+
+**Publisher** shows the developer from the installation's localized AppStream data or, for Flathub applications, cached or newly received Flathub metadata. If the name is missing, the publisher stays unknown. The inspector shows the remote under **Source**. A developer name alone does not grant a verification badge.
 
 Use **Backend actions → Flatpak → Install file** to install a local `.flatpak` bundle or `.flatpakref` file. Choose the user or system installation and review the plan. System Flatpak operations use Flatpak’s own authorization policy. **Clean up unused Flatpak runtimes…** lets you review and select unused runtimes and extensions in the relevant installation.
 

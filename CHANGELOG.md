@@ -1,5 +1,18 @@
 [Русская версия](CHANGELOG.ru.md)
 
+# Dylath-Leen 1.1.2 — 2026-12-29
+
+## Update checks and the tray
+
+- AppImage checks skip GitHub releases with no AppImages or only builds for other architectures. If the saved variant is missing or several files match, Dylath-Leen still asks you to review the choice.
+- **Refresh** shares the full check with the tray immediately, even when the update count stays the same. The tray keeps the warning if a source still fails. A late background response cannot replace a newer result.
+- Russian tray tooltips and notifications now use the correct plural forms for update counts.
+
+## Application details
+
+- Descriptions line up across rows with and without dependency buttons. For `bin`, Dylath-Leen uses local descriptions and caches project summaries fetched in the background. AppImages can fill in a missing description or publisher independently.
+- Flatpak shows the developer as the publisher and the remote as the source. Search ranks matches by the visible title and developer. Late metadata updates the selected row and its inspector.
+
 # Dylath-Leen 1.1.1 — 2026-12-24
 
 ## Window icons and background checks
