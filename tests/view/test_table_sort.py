@@ -1,15 +1,19 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QLabel
 
 from dylathleen.api.abstract.model import PackageStatus
 from dylathleen.gems.appimage.model import AppImage
+from dylathleen.gems.flatpak.controller import FlatpakManager
 from dylathleen.gems.flatpak.model import FlatpakApplication
 from dylathleen.view.qt import qt_utils
+from dylathleen.view.qt.inspector import WrappedLabel
 from dylathleen.view.qt.package_table_model import PackageColumn as Column
 from tests.view.package_window import PackageWindowTest
 
@@ -211,3 +215,64 @@ class TableSortTest(PackageWindowTest):
             if w.pkgs[0].model is late:
                 break
         self.assertIs(late, w.pkgs[0].model)
+
+    def test_flatpak_publisher_reorders_results_without_losing_the_open_inspector(self):
+        panel = self.full_view()
+        table = self.window.table_apps
+        context = Mock(i18n=self.window.i18n)
+        context.cache_factory.new.return_value.get.return_value = None
+        manager = FlatpakManager(context)
+        response = Mock(text='metadata')
+        response.json.return_value = {'id': 'org.example.Video', 'developer_name': 'Studio & Co'}
+        release = Event()
+        context.http_client.get.side_effect = lambda *a, **kw: release.wait(5) and response
+        late, worker = manager._map_to_model(dict(id='org.example.Video', name='Video', origin='flathub'),
+                                              False, None)
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(release.set)
+        first = FlatpakApplication(id='org.example.Alpha', name='Alpha', origin='flathub', description='Studio')
+        self.search_catalogue('studio', new=[late, first])
+        self.assertEqual([first, late], self.models())
+        table.selectRow(1)
+
+        def fields():
+            return [item.text() for item in panel.widget().findChildren(WrappedLabel)]
+
+        self.assertEqual(self.window.i18n['unknown'], table.model().index(1, Column.PUBLISHER).data())
+        self.assertNotIn('Publisher', fields())
+        self.assertIn('flathub', fields())
+        release.set()
+        for _ in range(100):
+            QTest.qWait(20)
+            if self.models()[0] is late:
+                break
+        self.assertEqual([late, first], self.models())
+        self.assertIs(late, table.active_package().model)
+        self.assertIs(late, panel.active.model)
+        self.assertEqual('Studio & Co', fields()[fields().index('Publisher') + 1])
+        self.assertEqual('flathub', fields()[fields().index('Source') + 1])
+        index = table.model().index(0, Column.PUBLISHER)
+        self.assertEqual('Studio & Co', index.data())
+        cell = table.indexWidget(index)
+        label = cell.findChild(QLabel, 'app_publisher')
+        self.assertEqual('Studio & Co', label.text())
+        self.assertIn('Studio &amp; Co', label.toolTip())
+        self.assertIsNone(cell.findChild(QLabel, 'icon_publisher_verified'))
+        context.http_client.get.assert_called_once()
+
+    def test_flatpak_title_and_developer_are_separate_search_and_sort_keys(self):
+        editor, studio, other = (flatpak(name, '1', update=False) for name in ('Editor', 'Studio', 'Tool'))
+        for model in (editor, studio, other):
+            model.origin = 'flathub'
+        editor.local_developer = 'Zulu'
+        studio.id = 'org.example.Video'
+        studio.application_title = 'Video'
+        studio.local_developer = 'Studio'
+        other.application_title = 'Studio Tools'
+        self.refresh_installed([editor, studio, other])
+        self.click(Column.PUBLISHER)
+        self.assertEqual([studio, editor, other], self.models())
+        self.click(Column.PUBLISHER)
+        self.assertEqual([editor, studio, other], self.models())
+        self.search_catalogue('studio', installed=[studio, other])
+        self.assertEqual([other, studio], self.models())

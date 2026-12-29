@@ -5,7 +5,7 @@ import time
 import traceback
 from copy import copy
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from html import escape
 from io import StringIO
 from logging import Logger
@@ -886,8 +886,6 @@ class NotifyPackagesReady(QThread):
         self.work = True
 
     def run(self):
-        timeout = datetime.now() + timedelta(seconds=15)
-
         to_verify = tuple(self.pkgs)
         while to_verify and self.work:
             waiting = []
@@ -899,7 +897,9 @@ class NotifyPackagesReady(QThread):
                 elif pkg.model.status == PackageStatus.READY:
                     if pkg.status == PackageViewStatus.LOADING or pkg.description_pending:
                         self.signal_changed.emit(pkg)
-                elif datetime.now() < timeout:
+                else:
+                    # The Flathub worker owns the request timeout and always
+                    # signals READY, including on failure. Don't drop late answers.
                     waiting.append(pkg)
 
             to_verify = waiting

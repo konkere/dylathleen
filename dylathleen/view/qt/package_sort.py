@@ -71,7 +71,9 @@ def _identity(row):
 
 def _rank(row, query):
     model = row.model
-    name = (model.get_display_name() or '').strip().casefold()
+    # Flatpak's raw name may be the developer, even for an exact match.
+    name = row.application_name if model.get_type() == 'flatpak' else (model.get_display_name() or '').strip()
+    name = name.casefold()
     if name == query:
         return 0
     if name.startswith(query):
