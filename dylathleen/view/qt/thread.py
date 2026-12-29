@@ -881,15 +881,17 @@ class NotifyPackagesReady(QThread):
         timeout = datetime.now() + timedelta(seconds=15)
 
         to_verify = tuple(self.pkgs)
-        while to_verify and self.work and datetime.now() < timeout:
+        while to_verify and self.work:
             waiting = []
             for pkg in to_verify:
                 if not self.work:
                     break
+                elif pkg.description_pending and pkg.model.description_pending:
+                    waiting.append(pkg)
                 elif pkg.model.status == PackageStatus.READY:
-                    if pkg.status == PackageViewStatus.LOADING:
+                    if pkg.status == PackageViewStatus.LOADING or pkg.description_pending:
                         self.signal_changed.emit(pkg)
-                else:
+                elif datetime.now() < timeout:
                     waiting.append(pkg)
 
             to_verify = waiting

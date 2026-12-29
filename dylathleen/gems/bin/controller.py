@@ -25,6 +25,7 @@ from dylathleen.commons.desktop_entry import DesktopCatalogue
 from dylathleen.commons.icon_choices import IconChoices, icon_key
 from dylathleen.gems.bin.archive_icons import ArchiveIcons
 from dylathleen.gems.bin.client import BinCommand, BinRegistry, Cancelled, ChoiceRequired
+from dylathleen.gems.bin.descriptions import Descriptions
 from dylathleen.gems.bin.model import ICON, BinApplication
 from dylathleen.commons.update_schedule import version_cache_seconds
 from dylathleen.gems.bin.registry import BinError, absolute_path, expanded_path, unmanaged_digest, write_json
@@ -51,6 +52,7 @@ class BinManager(SoftwareManager, SettingsController):
         self.registry_errors = {}
         self.update_errors = {}
         self.launcher = ApplicationLauncher(self.i18n)
+        self.descriptions = Descriptions(Path(CACHE_DIR) / 'bin' / 'descriptions')
 
     def can_work(self):
         return (True, None) if self._executable() else (False, self.i18n['bin.unavailable'])
@@ -129,7 +131,6 @@ class BinManager(SoftwareManager, SettingsController):
                             app.update, app.latest_version = True, version
                         if not app.pinned and (warning or update_key in data.get('stale', ())):
                             app.update_error = warning or self.i18n['bin.check_failed']
-                            app.description += ' · ' + self.i18n['bin.check_failed']
                     apps.append(app)
             if apps:
                 desktops = DesktopCatalogue()
@@ -162,7 +163,6 @@ class BinManager(SoftwareManager, SettingsController):
             return {'entry': stamp, 'checked': time.time(), 'update': update.version if update else None}
         except FAILURES as error:
             pkg.update_error = str(error)
-            pkg.description += f" · {self.i18n['bin.check_failed']}"
             self._warn(f'{pkg.name} ({pkg.scope}): {error}')
             return record if record.get('entry') == stamp else None
 
@@ -185,14 +185,16 @@ class BinManager(SoftwareManager, SettingsController):
                 except OSError as error:
                     self._warn(error)
         with self.lock:
-            self.update_errors = {pkg.id: (pkg.name, pkg.description, pkg.update_error)
+            self.update_errors = {pkg.id: (pkg.name, pkg.scope_label, pkg.update_error)
                                   for pkg in apps if pkg.update_error is not None}
         return apps
 
     def read_installed(self, disk_loader, limit, only_apps, pkg_types, internet_available):
         if pkg_types is not None and BinApplication not in pkg_types:
             return SearchResult.empty()
-        return self._inventory(internet_available, limit)
+        result = self._inventory(internet_available, limit)
+        self.descriptions.fill(result.installed, internet_available)
+        return result
 
     def _inventory(self, internet_available, limit=-1, system_snapshot=None):
         apps = self._applications(internet_available, system_snapshot)
@@ -207,7 +209,9 @@ class BinManager(SoftwareManager, SettingsController):
         return SearchResult(installed=apps, new=[], total=len(apps), inventory_state=state)
 
     def read_installed_after_transaction(self, disk_loader, internet_available):
-        return self.read_installed(disk_loader, -1, False, None, False)
+        result = self._inventory(False)
+        self.descriptions.fill(result.installed, internet_available)
+        return result
 
     def search(self, words, disk_loader, limit):
         term = words.strip().casefold()
@@ -215,6 +219,7 @@ class BinManager(SoftwareManager, SettingsController):
                 if term in app.name.casefold() or term in app.source.casefold()]
         if limit > 0:
             apps = apps[:limit]
+        self.descriptions.fill(apps, self.context.is_internet_available())
         return SearchResult(installed=apps, new=[], total=len(apps))
 
     def list_updates(self, internet_available):
@@ -232,7 +237,8 @@ class BinManager(SoftwareManager, SettingsController):
             ]
 
     def get_info(self, pkg):
-        info = {'name': pkg.name, 'version': pkg.version, 'scope': pkg.description,
+        info = {'name': pkg.name, 'version': pkg.version, 'scope': pkg.scope_label,
+                'description': pkg.description, 'updates': self.i18n['bin.pinned'] if pkg.pinned else None,
                 'source': pkg.source, 'provider': pkg.entry.get('provider'),
                 'asset': pkg.entry.get('selected_asset'),
                 'member': pkg.entry.get('package_path'), 'update_error': pkg.update_error}

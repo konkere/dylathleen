@@ -1015,6 +1015,7 @@ class ManageWindow(QWidget):
         if not any(row is pkg for row in self.matched_packages):
             return
         pkg.status = PackageViewStatus.READY
+        pkg.description_pending = False
         self._order_dirty = True
         self._metadata_sort.start(100)
         if any(row is pkg for row in self.pkgs):

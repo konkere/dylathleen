@@ -5,6 +5,7 @@ from pathlib import Path
 from dylathleen.api.abstract.model import CustomSoftwareAction, SoftwarePackage, UpdateIssue
 from dylathleen.commons.app_launch import LaunchablePackage
 from dylathleen.commons.desktop_icons import DesktopIcons, selected_icon
+from dylathleen.commons.desktop_entry import DesktopEntry, localized_value
 from dylathleen.commons.repository import repository_publisher
 from dylathleen.gems.bin.icons import ReleaseIcon
 from dylathleen.gems.bin.registry import BinError, expanded_path
@@ -29,12 +30,25 @@ class BinApplication(LaunchablePackage, SoftwarePackage):
         self.pinned = bool(entry.get('pinned'))
         self.update_error = None
         self.i18n = i18n
-        description = i18n[f'bin.scope.{self.scope}']
-        if self.pinned:
-            description += f" · {i18n['bin.pinned']}"
+        self.scope_label = i18n[f'bin.scope.{self.scope}']
+        self.description_pending = False
         version = entry.get('version')
         super().__init__(id=f'{self.scope}:{key}', name=Path(self.path).name, version=version,
-                         latest_version=version, description=description, installed=True)
+                         latest_version=version, installed=True)
+        for key in ('description', 'summary'):
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip() and value.strip() not in (self.name, self.scope_label):
+                self.description = value.strip()
+                break
+
+    def use_desktop_description(self):
+        if self.description or len(self.launch_choices) != 1:
+            return
+        _, command = self.launch_choices[0]
+        if command.desktop and command.icon is not None:
+            fields = DesktopEntry.fields(Path(command.desktop))
+            if fields:
+                self.description = localized_value(fields, 'Comment', getattr(self.i18n, 'current_key', None)).strip()
 
     def get_type(self):
         return 'bin'
@@ -90,7 +104,12 @@ class BinApplication(LaunchablePackage, SoftwarePackage):
         return repository_publisher((self.source,), self.entry.get('provider'))
 
     def get_name_tooltip(self):
-        return f'{self.name} ({self.description})\n{self.path}'
+        labels = [self.scope_label]
+        if self.pinned:
+            labels.append(self.i18n['bin.pinned'])
+        if self.update_error is not None:
+            labels.append(self.i18n['bin.check_failed'])
+        return f"{self.name} ({' · '.join(labels)})\n{self.path}"
 
     @property
     def update_issue(self):

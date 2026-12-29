@@ -204,6 +204,9 @@ class BinIntegrationTest(unittest.TestCase):
         self.manager.settings_path = self.root / 'settings.json'
         self.manager.launcher.profiles = LaunchProfiles(self.root / 'launch.json')
         self.manager.check_cache = self.root / 'bin-updates.json'
+        self.manager.descriptions.directory = self.root / 'descriptions'
+        self.enterContext(patch.object(self.manager.descriptions, '_fetch', return_value=''))
+        self.addCleanup(self.manager.descriptions.pool.shutdown)
         if not live_backend:
             self.enterContext(patch('dylathleen.gems.bin.controller.backend.refresh', return_value=({}, '')))
         self.watcher = Watcher()

@@ -42,6 +42,7 @@ class PackageView:
 
     def update_model(self, model: SoftwarePackage):
         self.model = model
+        self.description_pending = getattr(model, 'description_pending', False) is True
         # Rows without a stable identity can only be tracked within this view.
         self.key = package_view_key(model) or PackageKey(type(model), (object(),))
         self.status = PackageViewStatus.LOADING if model.status == PackageStatus.LOADING_DATA else PackageViewStatus.READY

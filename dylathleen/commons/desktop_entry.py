@@ -95,13 +95,13 @@ def desktop_argv(line, name, icon, path):
     return tuple(result)
 
 
-def _name(entry, path):
-    language = locale.getlocale(locale.LC_MESSAGES)[0]
+def localized_value(entry, key, language, default=''):
     if language:
         for variant in (language, language.split('_')[0]):
-            if entry.get(f'Name[{variant}]'):
-                return unescape(entry[f'Name[{variant}]'])
-    return unescape(entry.get('Name', path.stem))
+            value = unescape(entry.get(f'{key}[{variant}]', ''))
+            if value.strip():
+                return value
+    return unescape(entry.get(key, default))
 
 
 @dataclass(frozen=True)
@@ -126,8 +126,8 @@ class DesktopEntry:
     cwd: str | None
     icon: str = ''
 
-    @classmethod
-    def read(cls, path):
+    @staticmethod
+    def fields(path):
         parser = configparser.ConfigParser(interpolation=None, delimiters=('=',), strict=False)
         parser.optionxform = str
         try:
@@ -137,7 +137,17 @@ class DesktopEntry:
             entry = parser['Desktop Entry']
             if entry.get('Type') != 'Application' or any(entry.get(key) == 'true' for key in ('Hidden', 'NoDisplay')):
                 return None
-            name = _name(entry, path)
+            return entry
+        except (OSError, UnicodeError, configparser.Error, KeyError, ValueError):
+            return None
+
+    @classmethod
+    def read(cls, path):
+        entry = cls.fields(path)
+        if entry is None:
+            return None
+        try:
+            name = localized_value(entry, 'Name', locale.getlocale(locale.LC_MESSAGES)[0], path.stem)
             icon = unescape(entry.get('Icon', ''))
             return cls(path, name, desktop_argv(entry['Exec'], name, icon, path),
                        unescape(entry.get('TryExec', '')), entry.get('Terminal') == 'true',

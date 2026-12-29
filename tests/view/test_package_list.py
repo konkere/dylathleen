@@ -39,6 +39,24 @@ from tests.view.package_window import PackageWindowTest
 
 
 class PackageListTest(PackageWindowTest):
+    def test_late_bin_description_reaches_the_table_and_active_inspector(self):
+        panel = self.full_view()
+        table = self.window.table_apps
+        app = BinApplication('/opt/tool', {'version': '1'}, True, self.window.i18n)
+        app.description_pending = True
+        self.refresh_installed([app])
+        table.selectRow(0)
+        self.assertFalse(table.model().index(0, PackageColumn.DESCRIPTION).data())
+        app.description = 'Edit files from a terminal'
+        app.description_pending = False
+        for _ in range(50):
+            QTest.qWait(20)
+            if app.description in [label.text() for label in panel.widget().findChildren(WrappedLabel)]:
+                break
+        self.assertIn(app.description, [label.text() for label in panel.widget().findChildren(WrappedLabel)])
+        self.assertEqual(app.description, table.model().index(0, PackageColumn.DESCRIPTION).data())
+        self.assertIsNone(app.update_issue)
+
     def test_batch_removal_confirms_only_selected_removable_apps_and_preserves_other_marks(self):
         window, table = self.window, self.window.table_apps
         panel = self.full_view()
