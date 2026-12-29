@@ -81,6 +81,15 @@ def translations(locale):
     return I18n(*get_locale_keys(locale if isinstance(locale, str) else None, folder), *get_locale_keys('en', folder))
 
 
+def _update_count_key(total, locale):
+    if locale == 'ru' and not 11 <= total % 100 <= 14:
+        if total % 10 == 1:
+            return 'notification.update'
+        if 2 <= total % 10 <= 4:
+            return 'notification.updates.few'
+    return 'notification.update' if total == 1 else 'notification.updates'
+
+
 def message(state, i18n):
     summary = f"{i18n['tray.action.manage']} ({DISPLAY_NAME})"
     if state.get('failed'):
@@ -88,7 +97,7 @@ def message(state, i18n):
     counts = state.get('counts', {})
     total = sum(counts.values())
     if total:
-        summary = i18n['notification.update' if total == 1 else 'notification.updates'].format(total)
+        summary = i18n[_update_count_key(total, getattr(i18n, 'current_key', None))].format(total)
         if len(counts) > 1:
             for kind in sorted(counts, key=str.casefold):
                 summary += f'\n  * {kind} ({counts[kind]})'

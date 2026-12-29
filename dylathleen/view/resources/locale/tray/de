@@ -5,6 +5,7 @@ tray.action.about=Über
 tray.action.refreshing=Wird aktualisiert
 tray.settings=Einstellungen
 notification.update={} Aktualisierung verfügbar
+notification.updates.few={} Aktualisierungen verfügbar
 notification.updates={} Aktualisierungen verfügbar
 tray.warning.incomplete=Aktualisierungsprüfung unvollständig.
 tray.warning.appimage_review=Eine AppImage-Quelle oder Build-Variante muss überprüft werden. Öffnen Sie Dylath-Leen, um sie auszuwählen.

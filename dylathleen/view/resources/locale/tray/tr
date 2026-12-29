@@ -5,6 +5,7 @@ tray.action.about=Hakkında
 tray.action.refreshing=Yenileniyor
 tray.settings=Ayarlar
 notification.update={} güncelleme var
+notification.updates.few={} güncelleme var
 notification.updates={} güncelleme var
 tray.warning.incomplete=Güncelleme denetimi tamamlanmadı.
 tray.warning.appimage_review=Bir AppImage kaynağı veya derleme çeşidi incelenmeli. Seçim yapmak için Dylath-Leen’i açın.

@@ -13,6 +13,21 @@ from dylathleen.session.updates import Check, list_updates, message, report, tra
 
 
 class UpdateStatusTest(TestCase):
+    def test_russian_tray_count_uses_the_last_two_digits(self):
+        i18n = translations('ru_RU')
+        for form, counts in (('Доступно {} обновление', (1, 21, 101, 121)),
+                             ('Доступны {} обновления', (2, 3, 4, 22, 24, 102, 124)),
+                             ('Доступно {} обновлений', (5, 10, 11, 12, 13, 14, 20, 25, 100, 111, 114))):
+            for count in counts:
+                with self.subTest(count=count):
+                    self.assertEqual(form.format(count), message({'counts': {'AppImage': count}}, i18n))
+        state = {'counts': {'Snap': 10, 'Flatpak': 12}, 'incomplete': True, 'review': True}
+        self.assertEqual(['Доступны 22 обновления', '  * Flatpak (12)', '  * Snap (10)',
+                          i18n['tray.warning.incomplete'], i18n['tray.warning.appimage_review']],
+                         message(state, i18n).splitlines())
+        self.assertEqual('21 available updates', message({'counts': {'Snap': 21}}, translations('en')))
+        self.assertEqual('2 available updates', message({'counts': {'Snap': 2}}, translations('en')))
+
     def test_cli_preserves_json_list_and_exposes_explicit_incomplete_status(self):
         manager = Mock()
         manager.list_updates.return_value = []

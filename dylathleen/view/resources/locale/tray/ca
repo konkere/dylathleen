@@ -5,6 +5,7 @@ tray.action.about=Quant a
 tray.action.refreshing=S’està actualitzant
 tray.settings=Configuració
 notification.update={} actualització disponible
+notification.updates.few={} actualitzacions disponibles
 notification.updates={} actualitzacions disponibles
 tray.warning.incomplete=Comprovació d’actualitzacions incompleta.
 tray.warning.appimage_review=Cal revisar la font o la variant de compilació d’una AppImage. Obre Dylath-Leen per triar-la.
