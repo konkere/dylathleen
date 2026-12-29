@@ -81,6 +81,7 @@ appimage.source.source_unavailable=更新源不可用
 appimage.source.source_offline=离线时无法检查更新
 appimage.source.source_current_unknown=无法确认已安装的发布版本
 appimage.source.source_review=需要核对来源或构建变体
+appimage.source.source_no_appimage=在已检查的发行版中未找到适用于此架构的 AppImage。
 appimage.source.source_no_older_release=未找到符合条件的更早版本
 appimage.source.source_unversioned=更新源未提供可用的文件版本标识
 appimage.source.source_pinned=已通过 SHA-256 固定下载文件

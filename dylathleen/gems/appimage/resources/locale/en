@@ -81,6 +81,7 @@ appimage.source.source_unavailable=Update source unavailable
 appimage.source.source_offline=Update check unavailable offline
 appimage.source.source_current_unknown=Installed release could not be confirmed
 appimage.source.source_review=Source or build variant needs review
+appimage.source.source_no_appimage=No AppImage for this architecture was found in the releases checked.
 appimage.source.source_no_older_release=No older matching release was found
 appimage.source.source_unversioned=Source has no usable version validator
 appimage.source.source_pinned=Download pinned by SHA-256

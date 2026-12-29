@@ -81,6 +81,7 @@ appimage.source.source_unavailable=Источник обновлений нед�
 appimage.source.source_offline=Для проверки обновлений нужна сеть
 appimage.source.source_current_unknown=Установленный релиз не подтверждён
 appimage.source.source_review=Требуется уточнить источник или вариант сборки
+appimage.source.source_no_appimage=Среди просмотренных релизов не найдено AppImage для этой архитектуры.
 appimage.source.source_no_older_release=Подходящий более ранний релиз не найден
 appimage.source.source_unversioned=Источник не сообщает признак версии файла
 appimage.source.source_pinned=Файл закреплён по SHA-256

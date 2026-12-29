@@ -7,7 +7,8 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from dylathleen.gems.appimage import artifact
-from dylathleen.gems.appimage.sources import Artifact, GithubReleases, HttpsSource, UpdateSource, asset_mask, matching_assets
+from dylathleen.gems.appimage.sources import (Artifact, GithubReleases, HttpsSource, UpdateSource, asset_mask,
+                                              github_update_release, matching_assets)
 from dylathleen.gems.appimage.transport import SourceError, request
 
 
@@ -80,6 +81,76 @@ class SourcesTest(TestCase):
             self.resolver.releases(self.source, online=True, force=True)
             self.assertEqual(['"repo"', '"releases"'],
                              [call.kwargs['headers']['If-None-Match'] for call in mock.call_args_list[2:]])
+
+    def test_update_pages_stop_before_variant_filter_and_share_history_cache(self):
+        more = {'Link': '<next>; rel="next"'}
+        first = [github_release('sdk', 5, names=['sdk.zip']), github_release('beta', 4, True),
+                 github_release('arm', 3, names=['Demo-arm64.AppImage'])]
+        second = [github_release('v1'), github_release('v2', 2, names=['Changed.AppImage'])]
+        mock = self.setup_responses(response(data=self.identity), response(data=first, headers=more),
+                                    response(data=second, headers=more), response(data=[]))
+        source = UpdateSource('github_releases', 'owner/demo', asset_glob='Demo-*.AppImage', repository_id=7)
+        result = self.resolver.releases(source, online=True, for_update=True)
+        self.assertTrue(result.fresh)
+        release = github_update_release(result.releases)
+        self.assertEqual('v2', release.tag)
+        self.assertFalse(matching_assets(release, source))
+        self.assertEqual(3, mock.call_count)
+        self.assertTrue(mock.call_args.args[0].endswith('releases?per_page=30&page=2'))
+        self.resolver.releases(source, online=True, history=True)
+        self.assertEqual(4, mock.call_count)
+        self.assertTrue(mock.call_args.args[0].endswith('page=3'))
+        self.assertEqual(result, self.resolver.releases(source, online=True, for_update=True))
+        self.assertEqual(4, mock.call_count)
+
+    def test_update_stops_at_four_pages_even_with_next_link(self):
+        pages = [response(data=[github_release('tools', i, names=['tools.zip'])], headers={'Link': 'rel="next"'})
+                 for i in range(1, 5)]
+        mock = self.setup_responses(response(data=self.identity), *pages)
+        result = self.resolver.releases(self.source, online=True, for_update=True)
+        self.assertTrue(result.fresh)
+        self.assertIsNone(github_update_release(result.releases))
+        self.assertEqual(5, mock.call_count)
+        self.assertTrue(mock.call_args.args[0].endswith('releases?per_page=30&page=4'))
+
+    def test_failed_next_page_preserves_the_complete_snapshot(self):
+        first = response(data=[github_release('tools', 2, names=['tools.zip'])], headers={'Link': 'rel="next"'})
+        self.setup_responses(response(data=self.identity), response(data=[github_release('v1')]),
+                             response(data=self.identity), first, response(503))
+        initial = self.resolver.releases(self.source, online=True, for_update=True)
+        failed = self.resolver.releases(self.source, online=True, for_update=True, force=True)
+        self.assertFalse(failed.fresh)
+        self.assertEqual('source_unavailable', failed.problem)
+        self.assertEqual(initial.releases, failed.releases)
+        self.assertEqual(initial.releases, self.resolver.releases(self.source, online=False).releases)
+
+    def test_update_does_not_skip_incomplete_or_untrusted_appimages(self):
+        for invalid in ({'state': 'new'}, {'id': None}, {'size': 0}, {'name': None}, {'name': 'demo.zip'},
+                        {'digest': 'invalid'},
+                        {'browser_download_url': 'https://example.org/Demo.AppImage'}):
+            with self.subTest(invalid=invalid):
+                item = github_release('v2', 2)
+                item['assets'][0].update(invalid)
+                mock = self.setup_responses(response(data=self.identity),
+                                            response(data=[item], headers={'Link': 'rel="next"'}))
+                result = self.resolver.releases(self.source, online=True, force=True, for_update=True)
+                self.assertEqual(2, mock.call_count)
+                self.assertFalse(result.fresh)
+                self.assertEqual('source_invalid_response', result.problem)
+                self.assertFalse(result.releases)
+
+    def test_partial_upload_does_not_replace_snapshot_or_allow_another_build(self):
+        complete = github_release('v1')
+        partial = github_release('v2', 2, names=['Demo-v2.AppImage', 'Demo-GTK-v2.AppImage'])
+        partial['assets'][1]['state'] = 'new'
+        self.setup_responses(response(data=self.identity), response(data=[complete]),
+                             response(data=self.identity), response(data=[partial, complete]))
+        initial = self.resolver.releases(self.source, online=True, for_update=True)
+        result = self.resolver.releases(self.source, online=True, for_update=True, force=True)
+        self.assertEqual('source_invalid_response', result.problem)
+        self.assertFalse(result.fresh)
+        self.assertEqual(initial.releases, result.releases)
+        self.assertEqual(initial.releases, self.resolver.releases(self.source, online=False).releases)
 
     def test_rate_limit_keeps_old_releases_and_suppresses_further_requests(self):
         mock = self.setup_responses(response(data=self.identity), response(data=[github_release('v1')]),

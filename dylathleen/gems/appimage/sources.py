@@ -68,6 +68,7 @@ class Release:
     published_at: datetime | None
     artifacts: tuple[Artifact, ...]
     prerelease: bool = False
+    assets_incomplete: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,7 @@ class ReleaseResolver(ABC):
 
     @abstractmethod
     def releases(self, source: UpdateSource, *, online: bool, history: bool = False,
-                 force: bool = False) -> ReleaseResult:
+                 force: bool = False, for_update: bool = False) -> ReleaseResult:
         """Return releases for the selected source, retaining cached results on failure."""
 
 
@@ -167,6 +168,12 @@ def matching_assets(release, source):
                  and (not mask or fnmatchcase(asset.name, mask)))
 
 
+def github_update_release(releases):
+    """Stop before applying the saved variant, even if the build list is incomplete."""
+    return next((release for release in releases if release.assets_incomplete or
+                 any(architecture_hint(asset.name) != 'other' for asset in release.artifacts)), None)
+
+
 class GithubSourceError(SourceError):
     def __init__(self, problem):
         super().__init__(problem)
@@ -192,7 +199,7 @@ class GithubReleases(ReleaseResolver):
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield self.cache / f'{key}.json'
 
-    def releases(self, source, *, online, history=False, force=False):
+    def releases(self, source, *, online, history=False, force=False, for_update=False):
         slug = github_repository(source.location)
         if not slug or source.channel not in ('stable', 'prerelease'):
             return ReleaseResult((), False, problem='source_invalid')
@@ -203,7 +210,7 @@ class GithubReleases(ReleaseResolver):
                 problem = 'source_offline'
                 if online:
                     try:
-                        return self._refresh(path, slug, source, cached, history, force)
+                        return self._refresh(path, slug, source, cached, history, force, for_update)
                     except GithubSourceError as error:
                         problem = error.problem
                     except (SourceError, OSError):
@@ -212,14 +219,14 @@ class GithubReleases(ReleaseResolver):
                         problem = 'source_invalid_response'
                 try:
                     # Return only the last successful snapshot for this publisher.
-                    return self._result(slug, source, original if isinstance(original, dict) else {},
-                                        False, history, problem)
+                    return self._load_releases(slug, source, original if isinstance(original, dict) else {},
+                                               history, for_update, problem=problem)
                 except (SourceError, ValueError, TypeError, KeyError):
                     return ReleaseResult((), False, problem=problem)
         except OSError:
             return ReleaseResult((), False, problem='source_unavailable')
 
-    def _refresh(self, path, slug, source, cached, history, force):
+    def _refresh(self, path, slug, source, cached, history, force, for_update):
         before = cached.copy()
         cached['identity'] = self._api(f'/repos/{slug}', cached.get('identity'), force, dict, allow_repository_move=True)
         repo_id, _ = self._publisher(slug, source, cached)
@@ -229,18 +236,12 @@ class GithubReleases(ReleaseResolver):
             cached['pages'] = {}
         cached['repository_id'] = repo_id
 
-        pages = dict(cached.get('pages') or {})
-        for page in range(1, (self.history_pages if history else 1) + 1):
-            key = str(page)
-            # The immutable numeric repository path avoids a slug transfer between API calls.
-            record = self._api(f'/repositories/{repo_id}/releases?per_page={self.page_size}&page={page}',
-                               pages.get(key), force, list)
-            pages[key] = record
-            if not record.get('next'):
-                pages = {n: value for n, value in pages.items() if int(n) <= page}
-                break
-        cached['pages'] = pages
-        result = self._result(slug, source, cached, True, history)
+        result = self._load_releases(slug, source, cached, history, for_update, online=True, force=force)
+        if for_update:
+            candidate = github_update_release(result.releases)
+            if candidate and candidate.assets_incomplete:
+                # Do not replace a good snapshot or cache an upload in progress for the full TTL.
+                raise GithubSourceError('source_invalid_response')
         if before != cached:
             write_json(path, cached)
         return result
@@ -267,25 +268,42 @@ class GithubReleases(ReleaseResolver):
             raise GithubSourceError('source_publisher_changed')
         return repo_id, canonical
 
-    def _result(self, slug, source, cached, fresh, history, problem=None):
+    def _load_releases(self, slug, source, cached, history, for_update, *, online=False, force=False, problem=None):
         repo_id, canonical = self._publisher(slug, source, cached)
         if repo_id is None:
             return ReleaseResult((), False, problem=problem)
-        pages = cached.get('pages') or {}
+        pages = dict(cached.get('pages') or {})
         output = {}
-        for page in range(1, (self.history_pages if history else 1) + 1):
-            record = pages.get(str(page))
-            if not record:
+        for page in range(1, (self.history_pages if history or for_update else 1) + 1):
+            key = str(page)
+            record = pages.get(key)
+            if online:
+                # The immutable numeric path avoids a slug transfer between API calls.
+                record = self._api(f'/repositories/{repo_id}/releases?per_page={self.page_size}&page={page}',
+                                   record, force, list)
+                pages[key] = record
+            elif not record:
                 break
             for item in record['value']:
-                release = self._release(canonical, item)
-                if release and release.prerelease == (source.channel == 'prerelease'):
+                if not isinstance(item, dict) or type(item.get('draft')) is not bool:
+                    raise GithubSourceError('source_invalid_response')
+                if item['draft']:
+                    continue
+                if type(item.get('prerelease')) is not bool:
+                    raise GithubSourceError('source_invalid_response')
+                if item['prerelease'] == (source.channel == 'prerelease'):
+                    release = self._release(canonical, item)
                     output.setdefault(release.id, release)
             if not record.get('next'):
+                pages = {n: value for n, value in pages.items() if int(n) <= page}
+                break
+            if for_update and not history and github_update_release(output.values()):
                 break
         ordered = sorted(output.values(), key=lambda r: r.published_at or datetime.min.replace(tzinfo=timezone.utc),
                          reverse=True)
-        return ReleaseResult(tuple(ordered), fresh, repo_id, problem, canonical)
+        if online:
+            cached['pages'] = pages
+        return ReleaseResult(tuple(ordered), online, repo_id, problem, canonical)
 
     def _api(self, path, previous, force, expected_type, *, allow_repository_move=False):
         now = time.time()
@@ -345,12 +363,9 @@ class GithubReleases(ReleaseResolver):
 
     @staticmethod
     def _release(slug, item):
-        if not isinstance(item, dict):
-            raise GithubSourceError('source_invalid_response')
-        if item.get('draft') is True:
-            return None
         tag, pub, release_id = item.get('tag_name'), item.get('published_at'), item.get('id')
-        if not isinstance(tag, str) or not tag or not isinstance(release_id, int) or not isinstance(pub, str):
+        if (not isinstance(tag, str) or not tag or type(release_id) is not int or release_id <= 0
+                or not isinstance(pub, str)):
             raise GithubSourceError('source_invalid_response')
         date = datetime.fromisoformat(pub.replace('Z', '+00:00'))
         if date.tzinfo is None:
@@ -359,30 +374,41 @@ class GithubReleases(ReleaseResolver):
         if not isinstance(files, list) or any(not isinstance(asset, dict) for asset in files):
             raise GithubSourceError('source_invalid_response')
         valid = {}
+        incomplete = False
         for data in files:
             name, url = data.get('name'), data.get('browser_download_url')
-            if (isinstance(name, str) and github_repository(url) == slug and github_tag(url) == (tag, name)
-                    and data.get('state') == 'uploaded'):
-                valid[name] = data
+            if not isinstance(name, str) or not name.strip():
+                incomplete = True
+                continue
+            path = github_tag(url)
+            if (github_repository(url) != slug or path != (tag, name)
+                    or data.get('state') != 'uploaded' or name in valid):
+                if name.strip().lower().endswith('.appimage') or (path and path[1].lower().endswith('.appimage')):
+                    incomplete = True
+                continue
+            valid[name] = data
         artifacts = []
         for name, data in valid.items():
             asset_id, size = data.get('id'), data.get('size')
-            if not name.lower().endswith('.appimage') or not isinstance(asset_id, int) or not isinstance(size, int) or size <= 0:
+            if not name.lower().endswith('.appimage'):
+                continue
+            if type(asset_id) is not int or asset_id <= 0 or type(size) is not int or size <= 0:
+                incomplete = True
                 continue
             raw = data.get('digest')
             digest = checksum(raw[7:]) if isinstance(raw, str) and raw.startswith('sha256:') else None
-            if raw and digest is None:
-                raise SourceError('Invalid SHA-256 in GitHub asset metadata')
+            if raw is not None and digest is None:
+                raise GithubSourceError('source_invalid_response')
             signature = valid.get(name + '.asc') or valid.get(name + '.sig') or {}
             artifacts.append(Artifact(str(asset_id), name, data['browser_download_url'], size,
                                       digest, signature.get('browser_download_url')))
-        return Release(str(release_id), tag, date, tuple(artifacts), item.get('prerelease') is True)
+        return Release(str(release_id), tag, date, tuple(artifacts), item['prerelease'], incomplete)
 
 
 class HttpsSource(ReleaseResolver):
     kind = 'https'
 
-    def releases(self, source, *, online, history=False, force=False):
+    def releases(self, source, *, online, history=False, force=False, for_update=False):
         if not online:
             return ReleaseResult((), False, problem='source_offline')
         try:

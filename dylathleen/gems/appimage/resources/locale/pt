@@ -81,6 +81,7 @@ appimage.source.source_unavailable=Fonte de atualização indisponível
 appimage.source.source_offline=É preciso estar conectado à rede para verificar se há atualizações
 appimage.source.source_current_unknown=Não foi possível confirmar a versão instalada
 appimage.source.source_review=É preciso revisar a fonte ou a variante de compilação
+appimage.source.source_no_appimage=Não foi encontrada nenhuma AppImage para esta arquitetura nas versões verificadas.
 appimage.source.source_no_older_release=Nenhuma versão anterior compatível foi encontrada
 appimage.source.source_unversioned=A fonte não fornece um identificador de versão utilizável
 appimage.source.source_pinned=Arquivo fixado pelo hash SHA-256

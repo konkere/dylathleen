@@ -911,6 +911,49 @@ class ReplacementTest(TestCase):
         self.assertTrue(self.manager.update_check_status().incomplete)
         self.assertEqual('source_invalid', self.manager.update_check_status().issues[0]['reason'])
 
+    def test_update_skips_unrelated_publications_and_preserves_current_build_checks(self):
+        self.keep_rule('Demo-{tag}-x86_64.AppImage')
+        self.ignored.write_text('')
+        sdk = replace(self.new_release, tag='tools', id='4', artifacts=())
+        arm = replace(self.new_release, tag='arm', id='3',
+                      artifacts=(replace(self.new_asset, name='Demo-arm64.AppImage'),))
+        for release, updates, problem in (
+                (self.old_release, [], None),
+                (self.new_release, ['2'], None),
+                (replace(self.old_release, artifacts=(replace(self.old_asset, id='replaced'),)),
+                 [], 'source_republished'),
+                (replace(self.new_release, artifacts=(replace(self.new_asset, name='Other.AppImage'),)),
+                 [], 'source_review')):
+            with self.subTest(release=release):
+                self.manager.resolvers.releases.return_value = ReleaseResult((sdk, arm, release), True, 8)
+                self.assertEqual(updates, [u.version for u in self.manager.list_updates(True)])
+                status = self.manager.update_check_status()
+                self.assertEqual(bool(problem), status.incomplete)
+                self.assertEqual(bool(problem), status.review_required)
+                self.assertEqual([problem] if problem else [], [i['reason'] for i in status.issues])
+                self.manager.resolvers.releases.assert_called_with(self.update_source, online=True, for_update=True)
+        self.download.assert_not_called()
+        self.assertEqual(self.original[self.metadata], self.metadata.read_bytes())
+
+    def test_incomplete_or_exhausted_release_search_is_not_a_variant_review(self):
+        self.keep_rule('Demo-{tag}-x86_64.AppImage')
+        self.ignored.write_text('')
+        for releases, problem in (
+                ((), 'source_no_appimage'),
+                ((replace(self.new_release, artifacts=()),), 'source_no_appimage'),
+                ((replace(self.new_release, assets_incomplete=True), self.old_release), 'source_invalid_response'),
+                ((replace(self.new_release, artifacts=(), assets_incomplete=True), self.old_release),
+                 'source_invalid_response')):
+            with self.subTest(releases=releases):
+                self.manager.resolvers.releases.return_value = ReleaseResult(releases, True, 8)
+                self.assertFalse(self.manager.list_updates(True))
+                status = self.manager.update_check_status()
+                self.assertTrue(status.incomplete)
+                self.assertFalse(status.review_required)
+                self.assertEqual(problem, status.issues[0]['reason'])
+        self.download.assert_not_called()
+        self.assertEqual(self.original[self.metadata], self.metadata.read_bytes())
+
     def test_new_release_without_saved_variant_requires_review_and_never_falls_back(self):
         self.keep_rule('Demo-{version}-x86_64.AppImage')
         self.ignored.write_text('')

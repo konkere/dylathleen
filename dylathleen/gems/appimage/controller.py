@@ -40,7 +40,7 @@ from dylathleen.gems.appimage import appdir, artifact, installation, menu, repla
     APPIMAGE_CACHE_DIR, get_icon_path
 from dylathleen.gems.appimage.catalogue import AppImageHub, CatalogueIndex, github_repository
 from dylathleen.gems.appimage.sources import GithubReleases, HttpsSource, SourceResolvers, UpdateSource, \
-    asset_mask, checksum, github_tag, matching_assets, write_json
+    asset_mask, checksum, github_tag, github_update_release, matching_assets, write_json
 from dylathleen.gems.appimage.transport import SourceError, https_url
 from dylathleen.gems.appimage.config import AppImageConfigManager
 from dylathleen.gems.appimage.launchers import AppImageTarget
@@ -356,7 +356,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             return
         if online is None:
             return
-        result = self.resolvers.releases(source, online=online)
+        result = self.resolvers.releases(source, online=online, for_update=True)
         if not result.fresh:
             pkg.source_problem = ('source_invalid' if result.problem == 'source_missing'
                                   else result.problem or 'source_unavailable')
@@ -367,10 +367,19 @@ class AppImageManager(SoftwareManager, SettingsController):
         if not tracking.same_origin(pkg.current_release, source):
             pkg.source_problem = 'source_current_unknown'
             return
-        if not result.releases:
+        if source.kind == 'github_releases':
+            release = github_update_release(result.releases)
+            if release is None:
+                pkg.source_problem = 'source_no_appimage'
+                return
+            if release.assets_incomplete:
+                pkg.source_problem = 'source_invalid_response'
+                return
+        elif result.releases:
+            release = result.releases[0]
+        else:
             pkg.source_problem = 'source_review'
             return
-        release = result.releases[0]
         assets = matching_assets(release, source)
         if len(assets) != 1:
             pkg.source_problem = 'source_review'

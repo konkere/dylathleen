@@ -81,6 +81,7 @@ appimage.source.source_unavailable=La font d’actualització no està disponibl
 appimage.source.source_offline=Cal connexió per comprovar si hi ha actualitzacions
 appimage.source.source_current_unknown=No s’ha pogut confirmar la versió instal·lada
 appimage.source.source_review=Cal revisar la font o la variant de compilació
+appimage.source.source_no_appimage=No s’ha trobat cap AppImage per a aquesta arquitectura a les versions consultades.
 appimage.source.source_no_older_release=No s’ha trobat cap versió anterior que compleixi els requisits
 appimage.source.source_unversioned=La font no proporciona cap indicador de versió útil
 appimage.source.source_pinned=Fitxer fixat mitjançant la suma SHA-256

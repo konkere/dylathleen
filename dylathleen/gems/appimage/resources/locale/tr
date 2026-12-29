@@ -81,6 +81,7 @@ appimage.source.source_unavailable=Güncelleme kaynağına erişilemiyor
 appimage.source.source_offline=Çevrimdışıyken güncellemeler denetlenemiyor
 appimage.source.source_current_unknown=Kurulu sürüm doğrulanamadı
 appimage.source.source_review=Kaynak veya derleme çeşidi incelenmeli
+appimage.source.source_no_appimage=İncelenen sürümlerde bu mimari için AppImage bulunamadı.
 appimage.source.source_no_older_release=Eşleşen daha eski bir sürüm bulunamadı
 appimage.source.source_unversioned=Kaynak, dosya sürümünü doğrulamaya yarayan bir bilgi sunmuyor
 appimage.source.source_pinned=İndirilecek dosya SHA-256 ile sabitlendi
