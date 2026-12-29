@@ -78,6 +78,7 @@ class ReleaseResult:
     repository_id: int | None = None
     problem: str | None = None
     canonical_repository: str | None = None
+    description: str | None = None
 
 
 class ReleaseResolver(ABC):
@@ -97,6 +98,10 @@ class SourceResolvers:
         if source and (resolver := self.by_kind.get(source.kind)):
             return resolver.releases(source, **kwargs)
         return ReleaseResult((), False, problem='source_missing')
+
+    def cached_description(self, source):
+        """Only for views without an update check, e.g. immediately after installation."""
+        return self.releases(source, online=False).description
 
 
 def read_json(path):
@@ -303,7 +308,14 @@ class GithubReleases(ReleaseResolver):
                          reverse=True)
         if online:
             cached['pages'] = pages
-        return ReleaseResult(tuple(ordered), online, repo_id, problem, canonical)
+        # Identity (including a missing description) is already cached and
+        # validated against the pinned repository. Never fetch it twice.
+        description = cached['identity']['value'].get('description')
+        summary = None
+        if (isinstance(description, str) and (canonical == slug or source.repository_id == repo_id)
+                and problem not in ('source_identity_changed', 'source_publisher_changed')):
+            summary = ' '.join(description.split())[:2048]
+        return ReleaseResult(tuple(ordered), online, repo_id, problem, canonical, summary)
 
     def _api(self, path, previous, force, expected_type, *, allow_repository_move=False):
         now = time.time()

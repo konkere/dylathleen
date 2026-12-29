@@ -29,6 +29,7 @@ from dylathleen.api.paths import DESKTOP_ENTRIES_DIR
 from dylathleen.api.progress import Outcome, Phase, Progress, StopMode
 from dylathleen.commons.app_launch import start_application
 from dylathleen.commons.command_launcher import LauncherError
+from dylathleen.commons.desktop_entry import DesktopEntry, desktop_argv, localized_value
 from dylathleen.commons.launcher_settings import LauncherSettings
 from dylathleen.commons.installed_files import InstalledFiles
 from dylathleen.commons.html import bold
@@ -256,7 +257,8 @@ class AppImageManager(SoftwareManager, SettingsController):
                                                     else selected_artifact.name.removesuffix('.AppImage')),
                                     repository='https://github.com/' + source.location if source.kind == 'github_releases' else None,
                                     catalogue_id=pkg.catalogue_id if pkg else None,
-                                    description=pkg.description if pkg else None, i18n=self.i18n)
+                                    description=pkg.native_description if pkg else None,
+                                    author=pkg.author if pkg else None, i18n=self.i18n)
             self._set_artifact(installation, source, release, selected_artifact)
             return self._install(installation, watcher).success
         except (SourceError, OSError, ValueError) as error:
@@ -304,6 +306,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             pkg.update_source = source
             pkg.update_candidate = None
             pkg.update = False
+            self._fill_description(pkg, read_cache=True)
             return True
         except (SourceError, OSError, ValueError) as error:
             self._report_source_error(watcher, error)
@@ -357,6 +360,8 @@ class AppImageManager(SoftwareManager, SettingsController):
         if online is None:
             return
         result = self.resolvers.releases(source, online=online, for_update=True)
+        if result.description and source.kind == 'github_releases':
+            pkg.project_description = source, result.description
         if not result.fresh:
             pkg.source_problem = ('source_invalid' if result.problem == 'source_missing'
                                   else result.problem or 'source_unavailable')
@@ -509,6 +514,28 @@ class AppImageManager(SoftwareManager, SettingsController):
             found = found[:max(0, limit - len(installed))]
         return SearchResult(installed, found, len(installed) + len(found))
 
+    def _desktop_description(self, pkg):
+        try:
+            desktop = Path(self._gen_desktop_entry_path(pkg))
+            if desktop.is_symlink() or not (fields := DesktopEntry.fields(desktop)):
+                return
+            argv = desktop_argv(fields.get('Exec', ''), pkg.name, '', desktop)
+            if argv[0] == str(installation.installed_image(Path(pkg.install_dir), None)):
+                return localized_value(fields, 'Comment', getattr(self.i18n, 'current_key', None)).strip()
+        except (OSError, ValueError, TypeError, SourceError):
+            return
+
+    def _fill_description(self, pkg, *, read_cache=False):
+        if read_cache:
+            pkg.project_description = None
+        if pkg.native_description:
+            return
+        pkg.desktop_description = self._desktop_description(pkg)
+        if read_cache and not pkg.desktop_description and pkg.github_project():
+            summary = self.resolvers.cached_description(pkg.update_source)
+            if isinstance(summary, str) and summary:
+                pkg.project_description = pkg.update_source, summary
+
     def read_installed(self, disk_loader: Optional[DiskCacheLoader], limit: int = -1, only_apps: bool = False,
                        pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
                        internet_available: Optional[bool] = None) -> SearchResult:
@@ -542,6 +569,7 @@ class AppImageManager(SoftwareManager, SettingsController):
             pkg.ambiguous_install_id = counts[pkg.install_id] > 1
             if data.get('update_source') is not None and not pkg.update_source and not pkg.updates_ignored:
                 pkg.source_problem = 'source_invalid'
+                self._fill_description(pkg)
                 continue
             if not pkg.update_source and internet_available and not pkg.updates_ignored:
                 try:
@@ -550,6 +578,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                     self.logger.warning('Could not save the update source of %s', pkg.name)
             if not pkg.updates_ignored:
                 self._check_updates(pkg, internet_available)
+            self._fill_description(pkg, read_cache=pkg.updates_ignored or internet_available is None)
         packages = [pkg for pkg, _, _ in installed]
         state = InventoryState.UNCHECKED
         if not complete:
@@ -665,6 +694,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                     binding = menu.linked(pkg, desktop, image)
                     replacement.publish(work, image, desktop, contents, binding=binding)
                 pkg.__dict__.update(vars(candidate))
+                self._fill_description(pkg, read_cache=True)
                 watcher.print(self.i18n['appimage.operation.completed'])
                 return True
         except artifact.Cancelled as error:
@@ -795,6 +825,10 @@ class AppImageManager(SoftwareManager, SettingsController):
 
     def get_info(self, pkg: AppImage) -> dict:
         data = pkg.get_data_to_cache()
+        if pkg.description:
+            data['description'] = pkg.description
+        if publisher := pkg.get_publisher():
+            data['author'] = publisher
         for key in ('categories', 'update_source', 'current_release', 'schema_version', 'install_id', 'desktop_entry',
                     'desktop_hash', 'catalogue_id'):
             data.pop(key, None)
@@ -897,6 +931,7 @@ class AppImageManager(SoftwareManager, SettingsController):
                         write_json(out / 'data.json', pkg.get_data_to_cache())
                 except OSError:
                     self.logger.warning('Could not save the AppImage command link for %s', pkg.name)
+                self._fill_description(pkg, read_cache=True)
                 watcher.print(self.i18n['appimage.operation.completed'])
                 return TransactionResult(success=True, installed=[pkg], removed=[])
         except artifact.Cancelled as error:

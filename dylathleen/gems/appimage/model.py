@@ -6,7 +6,9 @@ from typing import Optional, Iterable, Tuple
 from dylathleen.api.abstract.model import UpdateIssue, SoftwarePackage, CustomSoftwareAction
 from dylathleen.commons import resource
 from dylathleen.commons.html import description_text
+from dylathleen.commons.repository import repository_publisher
 from dylathleen.gems.appimage import ROOT_DIR, INSTALLATION_DIR
+from dylathleen.gems.appimage.catalogue import github_repository
 from dylathleen.gems.appimage.sources import UpdateSource
 from dylathleen.view.util.translation import I18n
 
@@ -97,6 +99,8 @@ class AppImage(SoftwarePackage):
         self.update_candidate = None
         self.selected_artifact = None
         self.source_problem = None
+        self.desktop_description = None
+        self.project_description = None
 
     def __repr__(self):
         return f"{self.__class__.__name__} (name={self.name}, repository={self.repository})"
@@ -146,7 +150,8 @@ class AppImage(SoftwarePackage):
         data = {}
 
         for a in self.cached_attrs():
-            val = getattr(self, a)
+            # Localized and repository fallbacks must never become user metadata.
+            val = self.native_description if a == 'description' else getattr(self, a)
             if val:
                 data[a] = val
 
@@ -180,8 +185,28 @@ class AppImage(SoftwarePackage):
     def can_be_run(self) -> bool:
         return self.installed
 
+    @property
+    def description(self):
+        if self.native_description or self.desktop_description:
+            return self.native_description or self.desktop_description
+        if self.project_description and self.project_description[0] == self.update_source:
+            return self.project_description[1]
+
+    @description.setter
+    def description(self, value):
+        self.native_description = value
+
+    def github_project(self):
+        source = self.update_source
+        if source and source.kind == 'github_releases' and source.channel in ('stable', 'prerelease'):
+            return github_repository(source.location)
+
     def get_publisher(self) -> str:
-        return self.author
+        if isinstance(self.author, str) and self.author.strip():
+            return self.author
+        project = self.github_project()
+        if project:
+            return repository_publisher((f'https://github.com/{project}',))
 
     def get_disk_cache_path(self) -> str:
         if self.install_dir:

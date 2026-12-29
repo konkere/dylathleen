@@ -288,6 +288,70 @@ class ReplacementTest(TestCase):
         self.assertNotIn('categories', self.manager.get_info(installed))
         self.assertEqual(previous_data, json.loads(self.metadata.read_text()))
 
+    def test_missing_fields_are_independent_display_fallbacks(self):
+        self.ignored.write_text('')
+        self.manager.resolvers.releases.return_value = replace(
+            self.manager.resolvers.releases.return_value, description='Project summary')
+        for author in ('Publisher', '  ', None):
+            for description in ('User summary', '  ', None):
+                with self.subTest(author=author, description=description):
+                    metadata = dict(self.pkg.get_data_to_cache(), author=author, description=description)
+                    self.metadata.write_text(json.dumps(metadata))
+                    app, = self.manager.read_installed(None, internet_available=True).installed
+                    self.assertEqual((author or '').strip() or 'example', app.get_publisher())
+                    self.assertEqual((description or '').strip() or 'Project summary', app.description)
+                    self.assertFalse(app.is_trustable())
+                    self.assertTrue(app.update)
+                    self.assertIsNone(app.update_issue)
+                    info = self.manager.get_info(app)
+                    self.assertEqual(app.description, info['description'])
+                    self.assertEqual(app.get_publisher(), info['author'])
+                    self.assertNotEqual('Project summary', app.get_data_to_cache().get('description'))
+                    self.assertNotEqual('example', app.get_data_to_cache().get('author'))
+                    self.assertEqual(metadata, json.loads(self.metadata.read_text()))
+
+    def test_installed_launcher_must_target_this_image_to_supply_a_localized_comment(self):
+        from dylathleen.view.util.translation import I18n
+        self.manager.i18n = I18n('ru', {}, 'en', {})
+        self.manager.resolvers.cached_description.return_value = 'Project summary'
+        for target, expected in ((self.image, 'Редактор'), (self.source, 'Project summary')):
+            self.desktop.write_text(f'[Desktop Entry]\nType=Application\nName=Demo\nExec="{target}" %U\n'
+                                    'Comment=Editor\nComment[ru]=Редактор\n')
+            app, = self.manager.read_installed(None, internet_available=False).installed
+            self.assertEqual(expected, app.description)
+            self.assertNotIn('description', app.get_data_to_cache())
+        self.manager.resolvers.releases.assert_not_called()
+
+    def test_missing_or_changed_source_never_inherits_a_project_description_or_owner(self):
+        self.manager.resolvers.cached_description.return_value = 'Project summary'
+        app, = self.manager.read_installed(None).installed
+        self.assertEqual('Project summary', app.description)
+        app.repository = 'https://github.com/example/demo'
+        app.update_source = UpdateSource('github_releases', 'second/demo', repository_id=9)
+        self.assertEqual('second', app.get_publisher())
+        self.assertFalse(app.description)
+        for source in (None, UpdateSource('https', self.old_asset.url),
+                       UpdateSource('github_releases', 'invalid'), UpdateSource('unknown', 'example/demo')):
+            app.update_source = source
+            self.assertFalse(app.description)
+            self.assertFalse(app.get_publisher())
+
+    def test_new_github_install_uses_display_metadata_without_writing_it_to_the_manifest(self):
+        self.prepare_candidate()
+        self.watcher.request_confirmation.return_value = True
+        self.manager.resolvers.cached_description.return_value = 'Project summary'
+        with patch.object(self.manager, '_source_form', return_value=(self.update_source, 'New')), \
+                patch.object(controller.artifact, 'probe_x86_64'), \
+                patch.object(controller.SymlinksVerifier, 'create_symlink'), \
+                patch.object(self.manager, '_install', wraps=self.manager._install) as install:
+            self.assertTrue(self.manager.install_source(None, self.watcher))
+        app = install.call_args.args[0]
+        self.assertEqual('Project summary', app.description)
+        self.assertEqual('example', app.get_publisher())
+        data = json.loads((Path(app.install_dir) / 'data.json').read_text())
+        self.assertNotIn('author', data)
+        self.assertNotIn('description', data)
+
     def test_ignored_installation_is_excluded_from_gui_and_tray_updates(self):
         pkg, = self.manager.read_installed(None, internet_available=True).installed
         self.assertTrue(pkg.is_update_ignored())

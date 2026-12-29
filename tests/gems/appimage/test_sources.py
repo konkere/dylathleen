@@ -59,6 +59,27 @@ class SourcesTest(TestCase):
         context.__exit__ = Mock(return_value=False)
         return context
 
+    def test_description_uses_the_validated_identity_without_additional_requests(self):
+        mock = self.setup_responses(response(data={**self.identity, 'description': '  An editor  '}),
+                                    response(data=[github_release('v1')]))
+        self.assertIsNone(self.resolver.releases(self.source, online=False).description)
+        mock.assert_not_called()
+        for online in (True, True, False):
+            self.assertEqual('An editor', self.resolver.releases(self.source, online=online).description)
+        for source in (UpdateSource('github_releases', 'owner/demo', repository_id=9),
+                       UpdateSource('github_releases', 'another/demo', repository_id=7)):
+            self.assertIsNone(self.resolver.releases(source, online=False).description)
+        self.assertEqual(2, mock.call_count)
+
+    def test_empty_project_summary_is_cached_with_the_release(self):
+        mock = self.setup_responses(response(data={**self.identity, 'description': None}),
+                                    response(data=[github_release('v1')]))
+        for online in (True, True, False):
+            result = self.resolver.releases(self.source, online=online)
+            self.assertIsNone(result.description)
+            self.assertEqual('v1', result.releases[0].tag)
+        self.assertEqual(2, mock.call_count)
+
     def test_cache_offline_and_separate_channels(self):
         mock = self.setup_responses(response(data=self.identity, headers={'ETag': '"repo"'}),
                                     response(data=[github_release('v1'), github_release('v2-beta', 2, True)],

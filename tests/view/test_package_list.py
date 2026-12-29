@@ -39,6 +39,20 @@ from tests.view.package_window import PackageWindowTest
 
 
 class PackageListTest(PackageWindowTest):
+    def test_appimage_publisher_and_description_match_in_table_and_inspector(self):
+        panel = self.full_view()
+        table = self.window.table_apps
+        app = AppImage(name='Demo', installed=True, version='1', i18n=self.window.i18n,
+                       update_source={'kind': 'github_releases', 'location': 'studio/demo', 'repository_id': 7})
+        app.project_description = app.update_source, 'A drawing application'
+        self.refresh_installed([app])
+        table.selectRow(0)
+        labels = [label.text() for label in panel.widget().findChildren(WrappedLabel)]
+        for column, expected in ((PackageColumn.PUBLISHER, 'studio'), (PackageColumn.DESCRIPTION, app.description)):
+            self.assertEqual(expected, table.model().index(0, column).data())
+            self.assertIn(expected, labels)
+        self.assertFalse(app.is_trustable())
+
     def test_late_bin_description_reaches_the_table_and_active_inspector(self):
         panel = self.full_view()
         table = self.window.table_apps
