@@ -7,10 +7,12 @@ from PyQt5.QtGui import QMouseEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QPushButton, QStyle, QStyleOptionButton
 
+from dylathleen.api.abstract.controller import InventoryState, SearchResult
 from dylathleen.api.abstract.view import MessageType
 from dylathleen.api.progress import Phase, Progress, QueueProgress
 from dylathleen.gems.appimage.model import AppImage
 from dylathleen.gems.flatpak.model import FlatpakApplication
+from dylathleen.session.updates import manual_inventory, read_state
 from dylathleen.view.qt.package_table_model import PackageColumn
 from dylathleen.view.qt.progress import OperationLog
 from dylathleen.view.qt.workspace_style import WORKSPACE_PALETTES, apply_workspace_style
@@ -18,6 +20,43 @@ from tests.view.package_window import PackageWindowTest
 
 
 class OperationAreaTest(PackageWindowTest):
+    def test_refresh_button_replaces_incomplete_report_even_with_unchanged_updates(self):
+        w = self.window
+        refresh = w.findChild(QPushButton, 'bt_refresh')
+        apps = [FlatpakApplication(id=name, name=name, installed=True, branch='stable', update=True,
+                                   version='1', latest_version='2') for name in ('Alpha', 'Beta')]
+        result = SearchResult(apps, None, len(apps))
+        result.inventory_states = {FlatpakApplication: InventoryState.INCOMPLETE}
+        with TemporaryDirectory() as folder, \
+                patch('dylathleen.session.updates.active_update_directory', return_value=Path(folder)), \
+                patch('dylathleen.session.updates.TRAY_CHECK_FILE', str(Path(folder) / 'marker')), \
+                patch('dylathleen.session.updates.list_updates') as cli, \
+                patch.object(w.manager, 'read_installed', return_value=result) as read:
+            path = Path(folder) / 'report.json'
+            manual_inventory(lambda: result)
+            before = read_state(path)
+            self.assertTrue(before['incomplete'])
+            result.inventory_states[FlatpakApplication] = InventoryState.CHECKED
+            with patch.object(w.manager.context.internet_checker, 'offline', False):
+                refresh.click()
+                self.wait_for_action()
+                read.assert_called_once()
+                after = read_state(path)
+                self.assertEqual(before['keys'], after['keys'])
+                self.assertEqual({'Flatpak': 2}, after['counts'])
+                self.assertFalse(after['incomplete'])
+                self.assertEqual(before['generation'] + 1, after['generation'])
+                self.assertGreater(after['checked'], before['checked'])
+                for kwargs in ({}, {'pkg_types': {FlatpakApplication}}, {'after_transaction': True}):
+                    w.begin_refresh_packages(**kwargs)
+                    self.wait_for_action()
+                    self.assertEqual(after, read_state(path))
+            # The test window is offline again. Explicit refresh must remain local.
+            refresh.click()
+            self.wait_for_action()
+            self.assertEqual(after, read_state(path))
+            cli.assert_not_called()
+
     def test_update_notification_uses_the_translated_count_position(self):
         w = self.window
         with patch.object(w, '_can_notify_user', return_value=True), patch.object(w, '_finish_action'), \

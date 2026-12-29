@@ -397,7 +397,7 @@ class ManageWindow(QWidget):
         bt_ref.setCursor(QCursor(Qt.PointingHandCursor))
         bt_ref.setToolTip(i18n['manage_window.bt.refresh.tooltip'])
         bt_ref.setText(self.i18n['manage_window.bt.refresh.text'])
-        bt_ref.clicked.connect(self.begin_refresh_packages)
+        bt_ref.clicked.connect(lambda: self.begin_refresh_packages(manual=True))
         commands_layout.addWidget(bt_ref)
         self.comp_manager.register_component(BT_REFRESH, bt_ref)
 
@@ -1114,7 +1114,7 @@ class ManageWindow(QWidget):
             self._snapshot = None
 
     def begin_refresh_packages(self, pkg_types: Optional[Set[Type[SoftwarePackage]]] = None,
-                               after_transaction: bool = False):
+                               after_transaction: bool = False, *, manual: bool = False):
         self.table_apps.stop_file_downloader()
         if not self._settings_refresh:
             self.search_bar.clear()
@@ -1144,6 +1144,7 @@ class ManageWindow(QWidget):
         self.inspector.render(force=True)
         self.thread_refresh.pkg_types = pkg_types
         self.thread_refresh.after_transaction = after_transaction
+        self.thread_refresh.manual = manual
         self.thread_refresh.start()
 
     def _finish_refresh_packages(self, res: dict, as_installed: bool = True):

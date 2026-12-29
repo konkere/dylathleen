@@ -17,6 +17,7 @@ from PyQt5.QtCore import QProcess, QThread
 from dylathleen import __app_name__, DISPLAY_NAME
 from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.commons.update_schedule import current_minutes
+from dylathleen.session.ipc import active_update_directory
 from dylathleen.view.core.tray_client import TRAY_CHECK_FILE
 from dylathleen.view.util import resource
 from dylathleen.view.util.translation import I18n, get_locale_keys
@@ -136,7 +137,7 @@ def read_state(path):
     try:
         state = json.loads(path.read_bytes())
         if (isinstance(state, dict) and type(state['generation']) is int
-                and 0 <= state['checked'] <= time.monotonic() and isinstance(state['keys'], list)
+                and 0 <= state.get('started', 0) <= state['checked'] <= time.monotonic() and isinstance(state['keys'], list)
                 and all(isinstance(key, str) for key in state['keys'])
                 and isinstance(state.get('counts', {}), dict)
                 and all(type(n) is int and n > 0 for n in state.get('counts', {}).values())):
@@ -157,6 +158,59 @@ def publish(path, state):
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def finish_report(directory, started, result):
+    """Serialize only publication. An earlier CLI can still be running when the GUI finishes."""
+    path = directory / 'report.json'
+    with (directory / 'report.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = read_state(path)
+        if previous.get('started', previous.get('checked', 0)) > started:
+            return previous, False
+        state, alert = report(previous, result)
+        state.update(started=started, checked=time.monotonic(), generation=previous.get('generation', 0) + 1)
+        publish(path, state)
+        return state, alert
+
+
+def manual_inventory(read):
+    """Share an explicit full GUI check without running the CLI or showing a second notification."""
+    # Keep the application context and HTTP client out of the resident session service.
+    from dylathleen.api.abstract.controller import UpdateCheckStatus
+
+    directory = active_update_directory()
+    if not directory:
+        return read()
+    try:
+        lock = (directory / 'updates.lock').open('a')
+    except OSError:
+        return read()
+    with lock:
+        started = time.monotonic()
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # A timer or a simultaneous tray request can join this check. Changes
+            # during the read still leave a marker for the next pass.
+            Path(TRAY_CHECK_FILE).unlink(missing_ok=True)
+        except BlockingIOError:
+            # The GUI needs installed models, which an in-flight CLI cannot supply.
+            pass
+        except OSError:
+            LOG.warning('Could not reserve the update check', exc_info=True)
+        inventory = None
+        try:
+            inventory = read()
+            return inventory
+        finally:
+            try:
+                result = None
+                if inventory is not None and inventory.installed is not None:
+                    status = UpdateCheckStatus.from_inventory(inventory)
+                    result = inventory.available_updates(), status.incomplete, status.review_required
+                finish_report(directory, started, result)
+            except (OSError, ValueError, TypeError, AttributeError):
+                LOG.warning('Could not share the manual update check', exc_info=True)
 
 
 class Check(QThread):
@@ -198,6 +252,7 @@ class Check(QThread):
             self.delay = 300
 
     def check(self, fd):
+        started = time.monotonic()
         path = self.directory / 'report.json'
         previous = self.state = read_state(path)
         generation = previous.get('generation', 0)
@@ -217,9 +272,6 @@ class Check(QThread):
             result = None
         if self.isInterruptionRequested():
             return
-        state, alert = report(previous, result)
-        state.update(checked=time.monotonic(), generation=generation + 1)
-        publish(path, state)
-        self.state, self.alert = state, alert
-        self.delay = interval or None
+        self.state, self.alert = finish_report(self.directory, started, result)
+        self.delay = self.state['checked'] + interval - time.monotonic() if interval else None
         self.retry_marker = bool(interval and marker.is_file())

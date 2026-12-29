@@ -10,10 +10,13 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from dylathleen.api.abstract.controller import InventoryState, SearchResult
+from dylathleen.api.abstract.model import PackageUpdate
 from dylathleen.commons.icon_choices import IconChoices
-from dylathleen.session.ipc import Scope, identity
+from dylathleen.gems.appimage.model import AppImage
+from dylathleen.session.ipc import Scope, active_update_directory, identity
 from dylathleen.session.service import Session, hidden
-from dylathleen.session.updates import Check, read_state
+from dylathleen.session.updates import Check, manual_inventory, read_state
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.tray_client import notify_tray
 
@@ -207,3 +210,130 @@ class SessionTest(TestCase):
         cli.assert_not_called()
         Check(self.root, 0).run()
         cli.assert_called_once()
+
+    @patch('dylathleen.session.ipc.launch')
+    @patch('dylathleen.session.ipc.Scope.connect')
+    def test_only_share_with_an_active_owner_without_awaking_or_enabling_it(self, connect, launch):
+        response = connect.return_value.__enter__.return_value.recv
+        read = Mock(return_value=SearchResult.empty())
+        with patch.dict(os.environ, XDG_SESSION_TYPE='x11'):
+            with patch.object(sys, 'argv', ['gui', '--offline']):
+                self.assertIsNone(active_update_directory())
+            with patch('dylathleen.session.ipc.get_profile', return_value=Mock(preview=True)):
+                self.assertIsNone(active_update_directory())
+            connect.assert_not_called()
+            response.return_value = b'{"checks":false}'
+            self.assertIs(read.return_value, manual_inventory(read))
+            self.assertFalse((Scope().directory / 'report.json').exists())
+            response.return_value = b'{"checks":true}'
+            self.assertEqual(Scope().directory, active_update_directory())
+            connect.side_effect = ConnectionRefusedError()
+            self.assertIs(read.return_value, manual_inventory(read))
+        self.assertEqual(2, read.call_count)
+        self.assertTrue(all(call.args == (b'status',) for call in connect.call_args_list))
+        launch.assert_not_called()
+
+    @patch('dylathleen.session.updates.active_update_directory')
+    def test_manual_report_keeps_candidates_review_and_last_complete_on_errors(self, directory):
+        directory.return_value = self.root
+        path = self.root / 'report.json'
+        first = AppImage(name='First', installed=True, install_id='one')
+        first.update, first.latest_version = True, '2'
+        second = AppImage(name='Second', installed=True, install_id='two')
+        inventory = SearchResult([first, second], None, 2, inventory_state=InventoryState.CHECKED)
+        manual_inventory(lambda: inventory)
+        original = read_state(path)
+        second.source_problem = 'source_review'
+        manual_inventory(lambda: inventory)
+        partial = read_state(path)
+        self.assertTrue(partial['incomplete'] and partial['review'])
+        self.assertEqual({'AppImage': 1}, partial['counts'])
+        self.assertEqual(original['updates'], partial['last_complete'])
+        with self.assertRaises(OSError):
+            manual_inventory(Mock(side_effect=OSError('unavailable')))
+        failure = read_state(path)
+        self.assertTrue(failure['failed'])
+        self.assertEqual(partial['keys'], failure['keys'])
+        self.assertEqual(partial['last_complete'], failure['last_complete'])
+        manual_inventory(lambda: SearchResult(None, None, 0))
+        self.assertTrue(read_state(path)['failed'])
+        manual_inventory(lambda: SearchResult([], None, 0, inventory_state=InventoryState.CHECKED))
+        final = read_state(path)
+        self.assertEqual(5, final['generation'])
+        self.assertFalse(final['incomplete'] or final['review'] or final.get('failed'))
+        self.assertEqual({}, final['counts'])
+        self.assertEqual([], final['last_complete'])
+
+    @patch('dylathleen.session.updates.active_update_directory')
+    @patch('dylathleen.session.updates.current_minutes')
+    @patch('dylathleen.session.updates.list_updates')
+    def test_timer_and_tray_join_manual_inventory_even_at_zero_interval(self, cli, interval, directory):
+        directory.return_value = self.root
+
+        def read():
+            for requested in (None, generation):
+                joining = Check(self.root, requested)
+                joining.run()
+                self.assertTrue(joining.busy)
+            return SearchResult([], None, 0, inventory_state=InventoryState.CHECKED)
+
+        for generation, minutes in enumerate((60, 0)):
+            interval.return_value = minutes
+            self.marker.touch()
+            manual_inventory(read)
+            self.assertFalse(self.marker.exists())
+            for requested in (generation, None):
+                joining = Check(self.root, requested)
+                joining.run()
+                self.assertEqual(generation + 1, joining.state['generation'])
+                self.assertFalse(joining.alert)
+                self.assertEqual(minutes == 0, joining.delay is None)
+            cli.assert_not_called()
+
+    @patch('dylathleen.session.updates.active_update_directory')
+    @patch('dylathleen.session.updates.current_minutes', return_value=60)
+    @patch('dylathleen.session.updates.list_updates', return_value=([], False, False))
+    def test_change_during_manual_read_triggers_a_single_followup(self, cli, interval, directory):
+        directory.return_value = self.root
+
+        def read():
+            for _ in range(3):
+                notify_tray()
+            return SearchResult([], None, 0, inventory_state=InventoryState.CHECKED)
+
+        manual_inventory(read)
+        self.assertTrue(self.marker.exists())
+        for _ in range(3):
+            Check(self.root).run()
+        cli.assert_called_once()
+        self.assertFalse(self.marker.exists())
+
+    @patch('dylathleen.session.updates.active_update_directory')
+    @patch('dylathleen.session.updates.current_minutes', return_value=60)
+    @patch('dylathleen.session.updates.list_updates')
+    def test_late_cli_cannot_replace_the_newer_manual_report_or_alert(self, cli, interval, directory):
+        directory.return_value = self.root
+
+        def old_check(*args, **kwargs):
+            manual_inventory(lambda: SearchResult([], None, 0, inventory_state=InventoryState.CHECKED))
+            return [PackageUpdate('old', '2', 'bin', 'old')], True, True
+
+        cli.side_effect = old_check
+        old = Check(self.root)
+        old.run()
+        cli.assert_called_once()
+        self.assertFalse(old.alert)
+        self.assertEqual(1, old.state['generation'])
+        self.assertFalse(old.state['incomplete'] or old.state['review'] or old.state['keys'])
+        self.assertEqual(old.state, read_state(self.root / 'report.json'))
+
+    @patch('dylathleen.session.updates.notify')
+    def test_queued_worker_completion_cannot_regress_the_client_generation(self, notify):
+        worker = Mock(state={'generation': 1}, busy=False, alert=True, requested=None, delay=1, retry_marker=False)
+        worker.isInterruptionRequested.return_value = False
+        owner = Mock(worker=worker, stopping=False, checks=True, requested=None, reschedule=False,
+                     report={'generation': 2}, peers={'tray': True}, config={'system': {'notifications': True}})
+        Session.finished(owner)
+        self.assertEqual({'generation': 2}, owner.report)
+        owner.send.assert_not_called()
+        notify.assert_not_called()

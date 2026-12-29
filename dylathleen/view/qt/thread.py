@@ -31,6 +31,7 @@ from dylathleen.commons.internet import InternetChecker
 from dylathleen.commons.system import ProcessHandler, SimpleProcess
 from dylathleen.commons.view_utils import get_human_size_str
 from dylathleen.daemon.client import AuthorizationDenied, UpgradeCancelled
+from dylathleen.session.updates import manual_inventory
 from dylathleen.view.core.config import CoreConfigManager
 from dylathleen.view.core.profile import get_profile
 from dylathleen.view.qt.package_actions import select_upgrade_targets, upgrade_build
@@ -499,12 +500,18 @@ class RefreshApps(AsyncAction):
         self.manager = manager
         self.pkg_types = pkg_types
         self.after_transaction = False
+        self.manual = False
         self.upgraded = {}
+
+    def _read(self):
+        return self.manager.read_installed(pkg_types=self.pkg_types, disk_loader=None, only_apps=False,
+                                           internet_available=True, limit=-1, after_transaction=self.after_transaction)
 
     def run(self):
         try:
-            res = self.manager.read_installed(pkg_types=self.pkg_types, disk_loader=None, only_apps=False,
-                                              internet_available=True, limit=-1, after_transaction=self.after_transaction)
+            share = (self.manual and not self.pkg_types and not self.after_transaction
+                     and not self.manager.context.internet_checker.offline)
+            res = manual_inventory(self._read) if share else self._read()
             refreshed_types = res.refreshed_types
             if refreshed_types is None and self.pkg_types:
                 # The requested types are refreshed even when their new inventory is empty.
@@ -520,6 +527,7 @@ class RefreshApps(AsyncAction):
         finally:
             self.pkg_types = None
             self.after_transaction = False
+            self.manual = False
             self.upgraded = {}
 
 

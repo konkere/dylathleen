@@ -84,6 +84,22 @@ class Scope:
             raise
 
 
+def active_update_directory():
+    """Ask the existing owner from a worker thread. Never activate a session or change its policy."""
+    if (get_profile().preview or '--offline' in sys.argv or os.getenv('XDG_SESSION_TYPE', 'x11') != 'x11'
+            or not local_display(os.environb.get(b'DISPLAY'))):
+        return
+    try:
+        scope = Scope()
+        with scope.connect(b'status') as peer:
+            peer.settimeout(0.5)
+            state = json.loads(peer.recv(65536))
+            if isinstance(state, dict) and state.get('checks') is True:
+                return scope.directory
+    except (OSError, ValueError, KeyError, RecursionError):
+        return
+
+
 def launch(name, *args, separate_scope=False):
     executable = Path(sys.argv[0]).absolute().with_name(name)
     if not os.access(executable, os.X_OK):

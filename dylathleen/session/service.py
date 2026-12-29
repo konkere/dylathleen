@@ -340,12 +340,15 @@ class Session:
         if not worker.busy:
             if self.requested == worker.requested:
                 self.requested = None
-            self.report = worker.state
-            if worker.alert and isinstance(self.config['system'], dict) and self.config['system'].get('notifications'):
-                from dylathleen.session.updates import notify
-                notify(self.report, self.config['locale'])
-            for peer in list(self.peers):
-                self.send(peer)
+            # The file watcher may have delivered a newer GUI report while this
+            # worker's finished signal was queued.
+            if worker.state.get('generation', 0) >= self.report.get('generation', 0):
+                self.report = worker.state
+                if worker.alert and isinstance(self.config['system'], dict) and self.config['system'].get('notifications'):
+                    from dylathleen.session.updates import notify
+                    notify(self.report, self.config['locale'])
+                for peer in list(self.peers):
+                    self.send(peer)
         if worker.delay is not None:
             self.deadline.start(max(1, int(worker.delay * 1000)))
         if self.reschedule or (not worker.busy and (self.requested is not None or worker.retry_marker)):
