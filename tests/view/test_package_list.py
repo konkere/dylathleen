@@ -974,6 +974,49 @@ class PackageListTest(PackageWindowTest):
             self.assertNotEqual(rendered_icon(0), rendered_icon(1))
             self.assertFalse(rendered_icon(0).isNull())
 
+    def test_description_text_aligns_with_and_without_dependency_buttons(self):
+        window, table = self.window, self.window.table_apps
+        links = (DependencyLink('Editor', 'app/org.example.Editor/x86_64/stable', 'user', ('runtime',)),)
+        summary = 'Hello ' * 60
+        apps = [FlatpakApplication(id=f'org.example.App{i}', name=f'App{i}', installed=True,
+                                   description='  ' + summary + '\nFull details & notes',
+                                   dependencies=links if i else None, dependents=links if i == 2 else None)
+                for i in range(3)]
+        window.resize(1500, 620)
+        self.refresh_installed(apps)
+        table.clearFocus()
+        for width in (1500, 1160, 820):
+            window.resize(width, 620)
+            self.wait_for_table_layout()
+            self.wait_for_fitted_columns()
+            starts = []
+            for row in range(3):
+                index = table.model().index(row, PackageColumn.DESCRIPTION)
+                self.assertEqual(summary.strip(), index.data())
+                self.assertIn('Full details &amp; notes', index.data(Qt.ToolTipRole))
+                rect = table.visualRect(index)
+                self.assertEqual(table.rowHeight(0), rect.height())
+                editor = table.indexWidget(index)
+                if editor:
+                    label = editor.findChild(ElidedLabel, 'app_description')
+                    self.assertEqual(index.data(Qt.ToolTipRole), label.toolTip())
+                    buttons = editor.findChildren(QToolButton)
+                    self.assertEqual(row, len(buttons))
+                    for button in buttons:
+                        self.assertTrue(button.accessibleName())
+                        self.assertTrue(editor.rect().contains(button.geometry()))
+                    if width > 820:
+                        self.assertTrue(label.displayed_text().endswith('…'))
+                if width > 820:
+                    # Measure the first visible stroke, including both the delegate and label margins.
+                    image = table.viewport().grab(rect).toImage()
+                    band = range(image.height() // 4, image.height() * 3 // 4)
+                    starts.append(next(x for x in range(image.width())
+                                       if any(abs(image.pixelColor(x, y).lightness() -
+                                                  image.pixelColor(0, y).lightness()) > 36 for y in band)))
+            if starts:
+                self.assertLessEqual(max(starts) - min(starts), 1, starts)
+
     def test_runtime_controls_keep_their_tooltips_and_dispatch(self):
         window = self.window
         window.resize(1150, 620)
@@ -991,7 +1034,7 @@ class PackageListTest(PackageWindowTest):
         usage = details.findChild(QToolButton, 'flatpak_runtime_apps')
         self.assertIn('24.08', version.findChild(QLabel, 'app_version').text())
         description = details.findChild(QLabel, 'app_description')
-        self.assertEqual(runtime.description, description.text())
+        self.assertEqual(runtime.description.strip(), description.text())
         self.assertIn('…', description.displayed_text())
         self.assertIn(runtime.description, description.toolTip())
         self.assertIn(runtime.ref, usage.toolTip())

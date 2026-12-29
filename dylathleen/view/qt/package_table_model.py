@@ -102,7 +102,7 @@ class PackageTableModel(QAbstractTableModel):
                 return pkg.display_name
             if column == PackageColumn.DESCRIPTION:
                 if model.description is not None or not model.is_application() or model.status == PackageStatus.READY:
-                    return strip_html(model.description.split('\n', 1)[0]) if model.description else ''
+                    return strip_html(model.description.strip().split('\n', 1)[0]).strip() if model.description else ''
                 return '...'
             if column == PackageColumn.VERSION:
                 preview = model.update_version_label(self.i18n) if model.update and not model.is_update_ignored() else None

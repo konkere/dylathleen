@@ -5,7 +5,7 @@ from typing import Iterable, List, Optional
 from PyQt5.QtCore import QEvent, QRectF, QItemSelectionModel, Qt, QSize, QSignalBlocker, QTimer, pyqtSignal
 from PyQt5.QtGui import QFontMetrics, QContextMenuEvent, QIcon, QCursor, QPainter, QPainterPath, QPalette, QPen
 from PyQt5.QtWidgets import QAbstractItemView, QApplication, QTableView, QMenu, QToolButton, QWidget, \
-    QStyle, QStyleOptionToolButton, QHeaderView, QLabel, QHBoxLayout, QSizePolicy
+    QStyle, QStyleOptionToolButton, QStyleOptionViewItem, QHeaderView, QLabel, QHBoxLayout, QSizePolicy
 
 from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.stylesheet import LIGHT
@@ -693,6 +693,15 @@ class PackagesTable(PackageTableLayout):
         label.setToolTip(label.text())
         return label
 
+    def _description_inset(self):
+        # Match the styled item's content rectangle and Qt's inner text margin.
+        option = self.viewOptions()
+        option.rect = self.viewport().rect()
+        option.features |= QStyleOptionViewItem.HasDisplay
+        style = self.style()
+        text = style.subElementRect(QStyle.SE_ItemViewItemText, option, self)
+        return text.left() - option.rect.left() + style.pixelMetric(QStyle.PM_FocusFrameHMargin, option, self) + 1
+
     def _dependency_widget(self, pkg, description, tooltip):
         model = pkg.model
         item = ElidedLabel()
@@ -705,6 +714,8 @@ class PackagesTable(PackageTableLayout):
         item.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
         toolbar = QCustomToolbar(spacing=8, alignment=Qt.AlignVCenter)
+        # Only the text yields space when the dependency buttons need the entire cell.
+        item.setContentsMargins(self._description_inset(), 0, 0, 0)
         toolbar.layout().addWidget(item, 1)
         directions = dependency_directions(model)
         if not directions and is_installed_runtime(pkg) and model.dependents is None:
@@ -828,6 +839,7 @@ class PackagesTable(PackageTableLayout):
 
     def _fit_row_heights(self):
         default_height = self.verticalHeader().defaultSectionSize()
+        inset = self._description_inset()
         for row in range(self._table_model.rowCount()):
             height = default_height
             columns = self.CONTROL_COLUMNS
@@ -839,6 +851,8 @@ class PackagesTable(PackageTableLayout):
             for column in columns:
                 editor = self.indexWidget(self._table_model.index(row, column))
                 if editor is not None:
+                    if column == PackageColumn.DESCRIPTION:
+                        editor.findChild(ElidedLabel, 'app_description').setContentsMargins(inset, 0, 0, 0)
                     height = max(height, editor.minimumHeight(), editor.sizeHint().height())
             if self.rowHeight(row) != height:
                 self.setRowHeight(row, height)
