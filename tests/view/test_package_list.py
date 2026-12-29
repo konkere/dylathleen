@@ -45,7 +45,10 @@ class PackageListTest(PackageWindowTest):
         app = BinApplication('/opt/tool', {'version': '1'}, True, self.window.i18n)
         app.description_pending = True
         self.refresh_installed([app])
-        table.selectRow(0)
+        self.wait_for_table_layout()
+        self.assertEqual(1, table.model().rowCount())
+        table.setCurrentIndex(table.model().index(0, PackageColumn.NAME))
+        self.assertIs(app, panel.active.model)
         self.assertFalse(table.model().index(0, PackageColumn.DESCRIPTION).data())
         app.description = 'Edit files from a terminal'
         app.description_pending = False

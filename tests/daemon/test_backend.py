@@ -106,7 +106,10 @@ class CacheTest(unittest.TestCase):
             rows = manager._applications()
         self.assertEqual([(r.id, r.version, r.latest_version) for r in rows],
                          [('user:' + key, '1', '1'), ('system:' + key, '2', '3')])
-        self.assertIn('stale', rows[1].description)
+        self.assertFalse(any(row.description for row in rows))
+        self.assertIsNone(rows[0].update_error)
+        self.assertEqual('Service unavailable', rows[1].get_update_check_message())
+        self.assertIn('stale', rows[1].get_name_tooltip())
 
     def test_system_updates_match_inventory_and_tray_with_pins_and_removed_rows(self):
         from collections import defaultdict
