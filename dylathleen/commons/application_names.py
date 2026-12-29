@@ -11,7 +11,7 @@ from dylathleen.commons.icons import confined_file
 from dylathleen.commons.menu_entries import read_source
 
 
-def _title(value):
+def metadata_name(value):
     if isinstance(value, str):
         value = value.strip()
         if value and len(value) <= 256 and value.isprintable():
@@ -28,10 +28,10 @@ def _desktop(path, language, identifier, identity):
                 or any(entry.get(key) != value for key, value in identity.items())):
             return
         for suffix in (f'[{language}]', ''):
-            name = _title(unescape(entry.get('Name' + suffix, '')))
+            name = metadata_name(unescape(entry.get('Name' + suffix, '')))
             if name:
                 # Only drop a category if the remaining text matches the package.
-                generic = _title(unescape(entry.get('GenericName' + suffix, '')))
+                generic = metadata_name(unescape(entry.get('GenericName' + suffix, '')))
                 if generic:
                     short = name.removeprefix(generic + ' ').removesuffix(' ' + generic)
                     if short.casefold() == identifier.casefold():
@@ -41,7 +41,7 @@ def _desktop(path, language, identifier, identity):
         return
 
 
-def _appstream(path, app_id, language):
+def _appstream(path, app_id):
     # Read only this deployment's component, never the whole remote catalogue.
     limit = 1024 * 1024
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
@@ -53,13 +53,20 @@ def _appstream(path, app_id, language):
     if not decoder.eof or len(data) > limit or b'\x00' in data or b'<!DOCTYPE' in data:
         return
     root = ElementTree.fromstring(data.decode('utf-8'))
-    components = [c for c in root.findall('component') if c.findtext('id') in (app_id, app_id + '.desktop')]
-    if len(components) != 1:
-        return
-    # A descendant search would also find developer/name.
-    names = {node.get('{http://www.w3.org/XML/1998/namespace}lang'): _title(node.text)
-             for node in components[0].findall('name')}
-    return names.get(language) or names.get(None)
+    entries = [root] if root.tag == 'component' else root.findall('component')
+    matches = [c for c in entries if c.findtext('id') in (app_id, app_id + '.desktop')]
+    if len(matches) == 1:
+        return matches[0]
+
+
+def _localized(component, field, language):
+    def locale_key(value):
+        return value.replace('-', '_').casefold() if isinstance(value, str) else ''
+
+    names = {locale_key(node.get('{http://www.w3.org/XML/1998/namespace}lang')): metadata_name(node.text)
+             for node in component.findall(field)}
+    key = locale_key(language)
+    return names.get(key) or names.get(key.partition('_')[0]) or names.get('')
 
 
 def _short_title(name, identifier):
@@ -74,29 +81,41 @@ def _short_title(name, identifier):
     return name
 
 
-def flatpak_title(model, language):
+def flatpak_names(model, language):
+    """Read both labels from one deployment, even when the desktop file already supplies the title."""
     from dylathleen.gems.flatpak.icons import installation_root
     from dylathleen.gems.flatpak.launchers import FlatpakTarget
 
     if not model.installed or not model.is_application():
-        return
+        return None, None
+    title = None
     try:
         target = FlatpakTarget.for_package(model)
         root = installation_root(target.installation)
         if not root.is_absolute() or (model.ref and model.ref.removeprefix('app/') != target.ref):
-            return
+            return None, None
         branch = root.resolve() / 'app' / target.ref
         active = (branch / 'active').resolve(strict=True)
         if active.parent != branch or (model.commit and not active.name.startswith(model.commit)):
-            return
+            return None, None
         desktop = confined_file(active / 'export/share/applications' / (target.id + '.desktop'), active)
         name = desktop and _desktop(desktop, language, target.command_hint, {'X-Flatpak': target.id})
-        if not name:
-            xml = confined_file(active / 'files/share/app-info/xmls' / (target.id + '.xml.gz'), active)
-            name = xml and _appstream(xml, target.id, language)
-        return _short_title(name, target.command_hint)
+        title = _short_title(name, target.command_hint)
+        xml = confined_file(active / 'files/share/app-info/xmls' / (target.id + '.xml.gz'), active)
+        component = xml and _appstream(xml, target.id)
+        if component is not None:
+            if not title:
+                title = _short_title(_localized(component, 'name', language), target.command_hint)
+            developer = (_localized(component, 'developer/name', language)
+                         or _localized(component, 'developer_name', language))
+            return title, developer
     except (OSError, RuntimeError, ValueError, ElementTree.ParseError, zlib.error):
-        return
+        pass
+    return title, None
+
+
+def flatpak_title(model, language):
+    return flatpak_names(model, language)[0]
 
 
 def snap_title(model, language):

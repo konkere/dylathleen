@@ -19,7 +19,7 @@ from dylathleen.api.abstract.model import PackageHistory, PackageUpdate, Softwar
 from dylathleen.api.abstract.view import MessageType, FileChooserComponent, FormComponent, SingleSelectComponent, \
     InputOption, SelectViewType, PanelComponent, ViewComponentAlignment
 from dylathleen.api.progress import Outcome, Phase, Progress
-from dylathleen.commons.application_names import flatpak_title
+from dylathleen.commons.application_names import flatpak_names
 from dylathleen.commons.boot import CreateConfigFile
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.commons.html import strip_html, bold
@@ -60,28 +60,31 @@ class FlatpakManager(SoftwareManager, SettingsController):
 
         app = FlatpakApplication(**app_json, i18n=self.i18n)
         app.installed = installed
-        app.application_title = flatpak_title(app, getattr(self.i18n, 'current_key', None))
+        if not app.is_application():
+            return app, None
+        app.application_title, app.local_developer = flatpak_names(app, getattr(self.i18n, 'current_key', None))
         api_data = self.api_cache.get(app.get_cache_key())
-
-        expired_data = api_data and api_data.get('expires_at') and api_data['expires_at'] <= datetime.utcnow()
-
-        data_loader: Optional[FlatpakAsyncDataLoader] = None
-
-        if not api_data or expired_data:
-            if not app.runtime:
-                if disk_loader:
-                    disk_loader.fill(app)  # preloading cached disk data
-
-                if internet and app.origin == 'flathub':
-                    data_loader = FlatpakAsyncDataLoader(app=app, api_cache=self.api_cache, manager=self,
-                                                         context=self.context)
-                    data_loader.start()
-
-        else:
+        expires = api_data.get('expires_at') if isinstance(api_data, dict) else None
+        if isinstance(api_data, dict) and (expires is None or isinstance(expires, datetime) and expires > datetime.utcnow()):
             app.fill_cached_data(api_data)
-            app.status = PackageStatus.READY
+            # Old disk entries can populate memory during an offline read.
+            # A missing key differs from a fresh API answer with no developer.
+            if app.local_developer or 'developer_name' in api_data:
+                return app, None
+        elif disk_loader and installed:
+            # Finish reading this deployment before the API worker can replace it.
+            try:
+                disk_loader.fill(app, sync=True)
+            except (OSError, ValueError):
+                self.logger.warning('Could not read Flatpak metadata for %s', app.id)
 
-        return app, data_loader
+        if internet and app.origin == 'flathub':
+            data_loader = FlatpakAsyncDataLoader(app=app, api_cache=self.api_cache, manager=self,
+                                                 context=self.context)
+            app.status = PackageStatus.LOADING_DATA
+            data_loader.start()
+            return app, data_loader
+        return app, None
 
     def _get_search_remote(self) -> str:
         remotes = flatpak.list_remotes()

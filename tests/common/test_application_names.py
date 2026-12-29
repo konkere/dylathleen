@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from dylathleen.commons.application_names import flatpak_title, snap_title
+from dylathleen.commons.application_names import flatpak_names, flatpak_title, snap_title
 from dylathleen.commons.icon_choices import icon_key
 from dylathleen.commons.window_icons import aliases
 from dylathleen.gems.flatpak.controller import FlatpakManager
@@ -80,9 +80,54 @@ class ApplicationNamesTest(TestCase):
                 path.write_bytes(gzip.compress(xml.encode()))
                 self.assertEqual(title, flatpak_title(app, 'de'))
                 self.assertEqual('Редактор', flatpak_title(app, 'ru'))
+                self.assertEqual(('Редактор', developer), flatpak_names(app, 'ru'))
                 for bad in (b'bad', gzip.compress(b'<broken'), gzip.compress(b' ' * 1100000)):
                     path.write_bytes(bad)
                     self.assertIsNone(flatpak_title(app, 'en'))
+
+    def test_developer_uses_the_deployed_component_even_with_a_desktop_title(self):
+        app, active = self.deploy('org.example.Editor', 'Original')
+        self.desktop(app, active, 'Editor')
+        path = active / 'files/share/app-info/xmls/org.example.Editor.xml.gz'
+        path.parent.mkdir(parents=True)
+
+        def metadata(fields):
+            xml = f'<component><id>{app.id}</id><name>AppStream</name>{fields}</component>'
+            path.write_bytes(gzip.compress(xml.encode()))
+
+        metadata('<developer id="org.example"><name>Team</name><name xml:lang="ru">Команда</name>'
+                 '<name xml:lang="pt-BR">Equipe</name></developer><developer_name>Legacy</developer_name>')
+        for language, developer in (('ru_RU', 'Команда'), ('pt_BR', 'Equipe'), ('de', 'Team')):
+            self.assertEqual(('Editor', developer), flatpak_names(app, language))
+        metadata('<developer_name>Legacy</developer_name><developer_name xml:lang="ru">Автор</developer_name>')
+        self.assertEqual(('Editor', 'Автор'), flatpak_names(app, 'ru'))
+        self.assertEqual(('Editor', 'Legacy'), flatpak_names(app, 'fr'))
+        metadata('<developer id="org.example"><name xml:lang="de">Entwickler</name></developer>')
+        self.assertEqual(('Editor', None), flatpak_names(app, 'ru'))
+        path.write_bytes(b'bad gzip')
+        self.assertEqual(('Editor', None), flatpak_names(app, 'ru'))
+
+    def test_developer_cannot_cross_deployment_or_component_boundaries(self):
+        app, active = self.deploy('org.example.Player', 'Original')
+        path = active / 'files/share/app-info/xmls/org.example.Player.xml.gz'
+        path.parent.mkdir(parents=True)
+        entry = f'<component><id>{app.id}</id><developer_name>Studio</developer_name></component>'
+        path.write_bytes(gzip.compress(entry.encode()))
+        self.assertEqual((None, 'Studio'), flatpak_names(app, 'en'))
+        for field, change in (('installed', False), ('commit', 'ffff'), ('installation', 'user'),
+                              ('branch', 'beta'), ('arch', 'i386'), ('ref', 'runtime/' + app.ref[4:]),
+                              ('partial', True), ('runtime', True), ('update_component', True)):
+            with self.subTest(field=field), patch.object(app, field, change):
+                self.assertEqual((None, None), flatpak_names(app, 'en'))
+        for xml in (entry.replace(app.id, 'org.example.Other'), f'<components>{entry}{entry}</components>',
+                    '<!DOCTYPE component>' + entry, ' ' * 1100000 + entry):
+            path.write_bytes(gzip.compress(xml.encode()))
+            self.assertEqual((None, None), flatpak_names(app, 'en'))
+        outside = self.root / 'foreign.gz'
+        outside.write_bytes(gzip.compress(entry.encode()))
+        path.unlink()
+        path.symlink_to(outside)
+        self.assertEqual((None, None), flatpak_names(app, 'en'))
 
     def test_stale_mismatched_and_unrelated_metadata_is_ignored(self):
         app, active = self.deploy('org.example.Editor', 'Original')

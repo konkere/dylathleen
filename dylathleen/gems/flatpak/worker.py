@@ -6,6 +6,7 @@ from dylathleen.api.abstract.cache import MemoryCache
 from dylathleen.api.abstract.context import ApplicationContext
 from dylathleen.api.abstract.controller import SoftwareManager
 from dylathleen.api.abstract.model import PackageStatus
+from dylathleen.commons.application_names import metadata_name
 from dylathleen.gems.flatpak.constants import FLATHUB_API_URL, FLATHUB_URL
 from dylathleen.gems.flatpak.model import FlatpakApplication
 
@@ -23,15 +24,13 @@ class FlatpakAsyncDataLoader(Thread):
 
     def run(self):
         if self.app:
-            self.app.status = PackageStatus.LOADING_DATA
-
             try:
                 res = self.http_client.get(f'{FLATHUB_API_URL}/{self.app.id}', single_call=True)
 
                 if res and res.text:
                     data = res.json()
 
-                    if not data:
+                    if not isinstance(data, dict) or not data or data.get('id', self.app.id) != self.app.id:
                         self.logger.warning("No data returned for id {} ({})".format(self.app.id, self.app.name))
                     else:
                         if not self.app.name:
@@ -40,7 +39,9 @@ class FlatpakAsyncDataLoader(Thread):
                         if not self.app.description:
                             self.app.description = data.get('description', data.get('summary', None))
 
-                        self.app.icon_url = data.get('icon')
+                        if self.app.origin == 'flathub' and self.app.is_application():
+                            self.app.developer_name = metadata_name(data.get('developer_name'))
+                        self.app.icon_url = data.get('icon') or self.app.icon_url
                         if not self.app.installed:
                             self.app.latest_version = self.app.version
                             self.app.version = self.app.latest_version
@@ -59,8 +60,8 @@ class FlatpakAsyncDataLoader(Thread):
                 pass
             except Exception:
                 self.logger.exception("Could not retrieve app data for id '%s'", self.app.id)
-
-            self.app.status = PackageStatus.READY
+            finally:
+                self.app.status = PackageStatus.READY
 
             if self.persist:
                 self.manager.cache_to_disk(pkg=self.app, icon_bytes=None, only_icon=False)

@@ -4,6 +4,7 @@ from typing import Tuple
 
 from dylathleen.api.abstract.model import SoftwarePackage, PackageStatus, CustomSoftwareAction, PackageUpdate
 from dylathleen.commons import resource
+from dylathleen.commons.application_names import metadata_name
 from dylathleen.commons.command_launcher import LauncherError
 from dylathleen.gems.flatpak import ROOT_DIR, VERSION_1_2
 from dylathleen.gems.flatpak.icons import FlatpakIcons
@@ -27,6 +28,8 @@ class FlatpakApplication(SoftwarePackage):
         self.branch = branch
         self.arch = arch
         self.origin = origin
+        self.local_developer = None
+        self.developer_name = None
         self.runtime = runtime
         self.required_runtime = required_runtime
         self.pin_rules = pin_rules
@@ -111,16 +114,25 @@ class FlatpakApplication(SoftwarePackage):
 
     def get_data_to_cache(self):
         if not self.update_component:
-            return {
+            data = {
                 'description': self.description,
                 'icon_url': self.icon_url,
                 'name': self.name
             }
+            # Only cache the API fallback. The deployment's localized name is
+            # resolved in the current UI language each time.
+            if self.origin == 'flathub' and self.is_application():
+                data['developer_name'] = self.developer_name
+            return data
 
     def fill_cached_data(self, data: dict):
-        for attr in self.get_data_to_cache().keys():
-            if data.get(attr) and not getattr(self, attr):
+        if not isinstance(data, dict):
+            return
+        for attr in ('description', 'icon_url', 'name'):
+            if isinstance(data.get(attr), str) and data[attr] and not getattr(self, attr):
                 setattr(self, attr, data[attr])
+        if self.origin == 'flathub' and self.is_application() and not self.developer_name:
+            self.developer_name = metadata_name(data.get('developer_name'))
 
     def update_version_label(self, i18n):
         installed = self.version or '?'
@@ -133,7 +145,8 @@ class FlatpakApplication(SoftwarePackage):
         return self.installed and not self.runtime and not self.partial and not self.update_component
 
     def get_publisher(self):
-        return self.origin
+        if self.is_application():
+            return self.local_developer or self.developer_name
 
     def gen_partial(self, partial_id: str) -> "FlatpakApplication":
         partial = FlatpakApplication()
